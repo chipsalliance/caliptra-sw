@@ -2446,6 +2446,9 @@ will always need to be re-derived after every *cold* reset.
 If a key usage other than HMAC is desired, then the KDF or HKDF
 mailbox functions can be used to derive a key from the returned CMK.
 
+In Runtime, this command is restricted to the PL0 PAUSER authenticated by the
+firmware manifest for all key types.
+
 Note that in Caliptra 2.0 in subsystem mode, derived stable keys, their derivatives, and commands using them will be marked with a FIPS status of invalid since the UDS and FE cannot be completely zeroized.
 
 The command derivation is summarized below:

@@ -2334,6 +2334,8 @@ impl Commands {
         let request = CmDeriveStableKeyReq::ref_from_bytes(cmd_bytes)
             .map_err(|_| CaliptraError::RUNTIME_INTERNAL)?;
 
+        drivers.ensure_pl0()?;
+
         let key_type: CmStableKeyType = request.key_type.into();
 
         let aes_key = match key_type {
