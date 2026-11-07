@@ -433,8 +433,6 @@ fn test_owner_and_vendor_auth_manifests_survive_update_reset() {
 }
 
 #[test]
-// Subsystem OTP provisioning requires the corresponding MCU 2.2 migration.
-#[cfg(not(feature = "fpga_subsystem"))]
 fn test_set_owner_auth_manifest_numeric_svn_floors_are_independent() {
     use crate::test_info::get_fwinfo;
     use caliptra_hw_model::{DeviceLifecycle, SecurityState};
