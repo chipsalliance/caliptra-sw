@@ -350,8 +350,8 @@ impl RtAliasLayer {
             cfi_assert_bool(replaced_matches);
         }
 
-        // FMC ensures that CDIFMC and PrivateKeyFMC are locked to block further usage until the next boot.
-        env.key_vault.set_key_use_lock(auth_priv_key);
+        // FMC ensures that CDIFMC is locked to block further usage until the
+        // next boot.
         env.key_vault.set_key_use_lock(input.cdi);
 
         let _pub_x: [u8; 48] = (&pub_key.x).into();

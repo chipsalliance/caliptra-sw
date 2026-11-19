@@ -316,7 +316,8 @@ The following list of steps are to be performed by FMC on each boot when ROM jum
 1. FMC stores the Cert<sub>RT</sub> signature in the Data Vault.
 1. FMC updates fht.rt_cert_sig_r_dv_hdl and fht.rt_cert_sig_r_dv_hdl in the FHT.
 1. FMC overwrites PrivateKey<sub>FMC</sub> in the Key Vault with PrivateKey<sub>RT</sub>. This slot is the hardware PCR signing key, so PCR quotes are signed by the RT Alias key.
-1. FMC ensures that CDI<sub>FMC</sub> and the fht.fmc_priv_key_kv_hdl slot are locked to block further usage until the next boot.
+1. FMC ensures that CDI<sub>FMC</sub> is locked to block further usage until the next boot. The fht.fmc_priv_key_kv_hdl slot is
+   left unlocked so that Runtime can replace the key in it when attestation is disabled.
 1. FMC locates the Runtime FW Module in ICCM at fht.rt_fw_load_addr.
 1. FMC jumps to the Runtime FW Module entry point at fht.rt_fw_entry_point.
 
@@ -387,8 +388,6 @@ sequenceDiagram
     FMC->>+FIPS: DeriveKeyPair(fht.rt_cdi_kv_hdl, "rt_alias_keygen", fht.fmc_priv_key_kv_hdl)
     FIPS-->>-FMC: return()
     FMC->>+FIPS: LockKey(fht.fmc_cdi_kv_hdl)
-    FIPS-->>-FMC: return()
-    FMC->>+FIPS: LockKey(fht.fmc_priv_key_kv_hdl)
     FIPS-->>-FMC: return()
 
     end %% rect

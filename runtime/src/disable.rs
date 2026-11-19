@@ -16,8 +16,8 @@ use crate::Drivers;
 use caliptra_cfi_derive::cfi_impl_fn;
 use caliptra_common::keyids::KEY_ID_EXPORTED_DPE_CDI;
 use caliptra_drivers::{
-    hmac384_kdf, Array4x12, CaliptraResult, Ecc384Seed, Hmac384Key, Hmac384Tag, KeyId, KeyReadArgs,
-    KeyUsage, KeyWriteArgs,
+    hmac384_kdf, Array4x12, CaliptraResult, Ecc384PubKey, Ecc384Seed, Hmac384Key, Hmac384Tag,
+    KeyId, KeyReadArgs, KeyUsage, KeyWriteArgs,
 };
 use dpe::U8Bool;
 
@@ -36,18 +36,21 @@ impl DisableAttestationCmd {
         Ok(())
     }
 
-    /// Erase the RT CDI and RT Private Key from the key vault
+    /// Erase the RT CDI and both copies of the RT Private Key from the key
+    /// vault.
     ///
     /// # Arguments
     ///
     /// * `drivers` - Drivers
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     fn erase_keys(drivers: &mut Drivers) -> CaliptraResult<()> {
-        let key_id_rt_cdi = Drivers::get_key_id_rt_cdi(&drivers.persistent_data.get().fht)?;
-        let key_id_rt_priv_key =
-            Drivers::get_key_id_rt_priv_key(&drivers.persistent_data.get().fht)?;
+        let fht = &drivers.persistent_data.get().fht;
+        let key_id_rt_cdi = Drivers::get_key_id_rt_cdi(fht)?;
+        let key_id_rt_priv_key = Drivers::get_key_id_rt_priv_key(fht)?;
+        let key_id_pcr_priv_key = Drivers::get_key_id_pcr_priv_key(fht)?;
         drivers.key_vault.erase_key(key_id_rt_cdi)?;
-        drivers.key_vault.erase_key(key_id_rt_priv_key)
+        drivers.key_vault.erase_key(key_id_rt_priv_key)?;
+        drivers.key_vault.erase_key(key_id_pcr_priv_key)
     }
 
     /// Set CDI key vault slot to a KDF of a buffer of 0s.
@@ -87,31 +90,39 @@ impl DisableAttestationCmd {
         Ok(())
     }
 
-    /// Generate a new RT alias key from the zeroed-out RT CDI. Since this new
-    /// key is derived from an empty CDI slot it will not match the key that was
-    /// certified in the RT alias cert.
+    /// Generate a new RT alias key from the zeroed-out RT CDI into both the RT
+    /// Alias and PCR Quote slot.
     ///
     /// # Arguments
     ///
     /// * `drivers` - Drivers
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     fn generate_dice_key(drivers: &mut Drivers) -> CaliptraResult<()> {
-        let key_id_rt_cdi = Drivers::get_key_id_rt_cdi(&drivers.persistent_data.get().fht)?;
-        let key_id_rt_priv_key =
-            Drivers::get_key_id_rt_priv_key(&drivers.persistent_data.get().fht)?;
-        let pub_key = drivers.ecc384.key_pair(
-            &Ecc384Seed::Key(KeyReadArgs::new(key_id_rt_cdi)),
-            &Array4x12::default(),
-            &mut drivers.trng,
-            KeyWriteArgs::new(
-                key_id_rt_priv_key,
-                KeyUsage::default().set_ecc_private_key_en(),
-            )
-            .into(),
-        )?;
+        let fht = &drivers.persistent_data.get().fht;
+        let key_id_rt_cdi = Drivers::get_key_id_rt_cdi(fht)?;
+        let key_id_rt_priv_key = Drivers::get_key_id_rt_priv_key(fht)?;
+        let key_id_pcr_priv_key = Drivers::get_key_id_pcr_priv_key(fht)?;
+        let pub_key = Self::generate_key_into(drivers, key_id_rt_cdi, key_id_rt_priv_key)?;
+        // Key generation from the same seed is deterministic, so both slots
+        // hold the same key.
+        Self::generate_key_into(drivers, key_id_rt_cdi, key_id_pcr_priv_key)?;
         drivers.persistent_data.get_mut().fht.rt_dice_pub_key = pub_key;
 
         Ok(())
+    }
+
+    /// Generate a key pair from the CDI in `cdi` into the `priv_key` slot.
+    fn generate_key_into(
+        drivers: &mut Drivers,
+        cdi: KeyId,
+        priv_key: KeyId,
+    ) -> CaliptraResult<Ecc384PubKey> {
+        drivers.ecc384.key_pair(
+            &Ecc384Seed::Key(KeyReadArgs::new(cdi)),
+            &Array4x12::default(),
+            &mut drivers.trng,
+            KeyWriteArgs::new(priv_key, KeyUsage::default().set_ecc_private_key_en()).into(),
+        )
     }
 
     /// Set CDI bytes to a KDF of a buffer of 0s.

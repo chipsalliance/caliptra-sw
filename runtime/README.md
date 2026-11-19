@@ -581,7 +581,9 @@ surface. It is intended for situations where Caliptra firmware cannot be loaded
 and the SoC must proceed with boot.
 
 Upon receipt of this command, Caliptra's current CDI is replaced with zeroes,
-and the associated DICE key is re-derived from the zeroed CDI.
+and the associated DICE key is re-derived from the zeroed CDI. The re-derived key
+also replaces the PCR quoting key, so `QUOTE_PCRS` signatures no longer verify
+against the RT Alias certificate.
 
 This command is intended to allow the SoC to continue booting for diagnostic
 and error reporting. All attestations produced in this mode are expected to

@@ -15,20 +15,98 @@ use dpe::{
     response::{CertifyKeyResp, Response, SignResp},
 };
 use openssl::{
-    bn::BigNum,
-    ec::{EcGroup, EcKey},
+    bn::{BigNum, BigNumContext},
+    ec::{EcGroup, EcKey, EcPoint},
     ecdsa::EcdsaSig,
     nid::Nid,
+    pkey::{PKey, Public},
     x509::X509,
 };
 use zerocopy::{FromBytes, IntoBytes};
 
 use crate::common::{
-    execute_dpe_cmd, get_rt_alias_cert, run_rt_test, DpeResult, RuntimeTestArgs, TEST_DIGEST,
-    TEST_LABEL,
+    execute_dpe_cmd, get_rt_alias_cert, quote_pcrs, run_rt_test, DpeResult, RuntimeTestArgs,
+    TEST_DIGEST, TEST_LABEL,
 };
 
 const PROFILE: CaliptraDpeProfile = CaliptraDpeProfile::Ecc384;
+
+/// Recovers the P-384 public keys an ECDSA signature over `digest` could have
+/// come from (one per candidate y-coordinate of the nonce point).
+fn recover_p384_pub_keys(digest: &[u8; 48], r: &[u8; 48], s: &[u8; 48]) -> Vec<PKey<Public>> {
+    let group = EcGroup::from_curve_name(Nid::SECP384R1).unwrap();
+    let mut ctx = BigNumContext::new().unwrap();
+    let mut order = BigNum::new().unwrap();
+    group.order(&mut order, &mut ctx).unwrap();
+
+    let r_bn = BigNum::from_slice(r).unwrap();
+    let s_bn = BigNum::from_slice(s).unwrap();
+    let z_bn = BigNum::from_slice(digest).unwrap();
+    let mut r_inv = BigNum::new().unwrap();
+    r_inv.mod_inverse(&r_bn, &order, &mut ctx).unwrap();
+
+    // Q = r^-1 * (s*R - z*G) = (-z * r^-1)*G + (s * r^-1)*R
+    let mut z_r_inv = BigNum::new().unwrap();
+    z_r_inv.mod_mul(&z_bn, &r_inv, &order, &mut ctx).unwrap();
+    let mut u1 = BigNum::new().unwrap();
+    u1.mod_sub(&BigNum::new().unwrap(), &z_r_inv, &order, &mut ctx)
+        .unwrap();
+    let mut u2 = BigNum::new().unwrap();
+    u2.mod_mul(&s_bn, &r_inv, &order, &mut ctx).unwrap();
+
+    [0x02u8, 0x03]
+        .iter()
+        .filter_map(|prefix| {
+            let mut encoded = vec![*prefix];
+            encoded.extend_from_slice(r);
+            let nonce_point = EcPoint::from_bytes(&group, &encoded, &mut ctx).ok()?;
+            let mut q = EcPoint::new(&group).unwrap();
+            q.mul_full(&group, &u1, &nonce_point, &u2, &mut ctx)
+                .unwrap();
+            let key = EcKey::from_public_key(&group, &q).ok()?;
+            PKey::from_ec_key(key).ok()
+        })
+        .collect()
+}
+
+/// With attestation disabled, checks that a PCR quote no longer verifies
+/// against the RT Alias cert, and is signed by the same key as the DPE leaf
+/// cert, i.e. the key re-derived from the zeroed CDI.
+fn assert_quote_uses_disabled_key(model: &mut caliptra_hw_model::DefaultHwModel) {
+    let quote = quote_pcrs(model, [0x5a; 32]);
+    let sig = EcdsaSig::from_private_components(
+        BigNum::from_slice(&quote.signature_r).unwrap(),
+        BigNum::from_slice(&quote.signature_s).unwrap(),
+    )
+    .unwrap();
+
+    let rt_resp = get_rt_alias_cert(model);
+    let rt_cert: X509 = X509::from_der(&rt_resp.data[..rt_resp.data_size as usize]).unwrap();
+    let rt_pub_key = rt_cert.public_key().unwrap().ec_key().unwrap();
+    assert!(!sig.verify(&quote.digest, &rt_pub_key).unwrap());
+
+    let certify_key_cmd = CertifyKeyP384Cmd {
+        handle: ContextHandle::default(),
+        label: TEST_LABEL,
+        flags: CertifyKeyFlags::empty(),
+        format: CertifyKeyCommand::FORMAT_X509,
+    };
+    let resp = execute_dpe_cmd(
+        PROFILE,
+        model,
+        &mut Command::from(&certify_key_cmd),
+        DpeResult::Success,
+    );
+    let Some(Response::CertifyKey(certify_key_resp)) = resp else {
+        panic!("Wrong response type!");
+    };
+    let dpe_leaf_cert: X509 = X509::from_der(certify_key_resp.cert().unwrap()).unwrap();
+
+    let candidates = recover_p384_pub_keys(&quote.digest, &quote.signature_r, &quote.signature_s);
+    assert!(candidates
+        .iter()
+        .any(|key| dpe_leaf_cert.verify(key).unwrap()));
+}
 
 #[test]
 fn test_disable_attestation_cmd() {
@@ -101,6 +179,8 @@ fn test_disable_attestation_cmd() {
     .unwrap();
     // check that signature is unable to be verified by the pub key
     assert!(!sig.verify(&TEST_DIGEST, &ecc_pub_key).unwrap());
+
+    assert_quote_uses_disabled_key(&mut model);
 }
 
 #[test]
@@ -176,6 +256,10 @@ fn test_attestation_disabled_flag_after_update_reset() {
     assert!(!dpe_leaf_cert
         .verify(&rt_cert.public_key().unwrap())
         .unwrap());
+
+    // FMC put the RT Alias key back in the PCR signing slot during the update
+    // reset; the reset flow must have replaced it again.
+    assert_quote_uses_disabled_key(&mut model);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 use crate::common::{
     execute_dpe_cmd, generate_test_x509_cert, get_fmc_alias_cert, get_rt_alias_cert, run_rt_test,
-    run_rt_test_return_fw, wait_for_runtime, DpeResult, RuntimeTestArgs, TEST_LABEL,
+    run_rt_test_return_fw, wait_for_runtime_idle, DpeResult, RuntimeTestArgs, TEST_LABEL,
 };
 use caliptra_builder::firmware::{APP_WITH_UART, FMC_WITH_UART};
 use caliptra_builder::ImageOptions;
@@ -272,16 +272,17 @@ fn test_rt_alias_cert_chains_across_resets() {
         }),
         ..Default::default()
     });
-    wait_for_runtime(&mut model);
+    wait_for_runtime_idle(&mut model);
     let rt_pub_key = assert_rt_alias_cert_chains(&mut model);
 
+    wait_for_runtime_idle(&mut model);
     model.warm_reset_flow().unwrap();
-    wait_for_runtime(&mut model);
+    wait_for_runtime_idle(&mut model);
     let warm_rt_pub_key = assert_rt_alias_cert_chains(&mut model);
     assert!(warm_rt_pub_key.public_eq(&rt_pub_key));
 
     model.upload_firmware(&image.to_bytes().unwrap()).unwrap();
-    wait_for_runtime(&mut model);
+    wait_for_runtime_idle(&mut model);
     let update_rt_pub_key = assert_rt_alias_cert_chains(&mut model);
     assert!(update_rt_pub_key.public_eq(&rt_pub_key));
 }

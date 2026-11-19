@@ -1,6 +1,8 @@
 // Licensed under the Apache-2.0 license
 
-use crate::common::{get_rt_alias_cert, run_rt_test, wait_for_runtime, RuntimeTestArgs};
+use crate::common::{
+    get_rt_alias_cert, quote_pcrs, run_rt_test, wait_for_runtime_idle, RuntimeTestArgs,
+};
 use caliptra_api::SocManager;
 
 use caliptra_common::mailbox_api::{
@@ -25,21 +27,6 @@ fn extend_pcr(current: &[u8; 48], data: &[u8; 48]) -> [u8; 48] {
     let _ = h.update(data);
     let res = h.finish().unwrap();
     res.as_bytes().try_into().unwrap()
-}
-
-fn quote_pcrs(model: &mut DefaultHwModel, nonce: [u8; 32]) -> QuotePcrsResp {
-    let mut cmd = MailboxReq::QuotePcrs(QuotePcrsReq {
-        hdr: MailboxReqHeader { chksum: 0 },
-        nonce,
-    });
-    cmd.populate_chksum().unwrap();
-
-    let resp = model
-        .mailbox_execute(u32::from(CommandId::QUOTE_PCRS), cmd.as_bytes().unwrap())
-        .unwrap()
-        .unwrap();
-
-    QuotePcrsResp::read_from_bytes(resp.as_slice()).unwrap()
 }
 
 /// Checks the quote digest covers the returned PCRs and nonce, and that the
@@ -113,13 +100,14 @@ fn test_pcr_quote_consistent_across_warm_reset() {
         }),
         ..Default::default()
     });
-    wait_for_runtime(&mut model);
+    wait_for_runtime_idle(&mut model);
 
     let before = quote_pcrs(&mut model, NONCE);
     let key_before = assert_quote_valid(&mut model, &before);
 
+    wait_for_runtime_idle(&mut model);
     model.warm_reset_flow().unwrap();
-    wait_for_runtime(&mut model);
+    wait_for_runtime_idle(&mut model);
 
     let after = quote_pcrs(&mut model, NONCE);
     let key_after = assert_quote_valid(&mut model, &after);
