@@ -12,7 +12,7 @@ Abstract:
 
 --*/
 use caliptra_cfi_derive::cfi_impl_fn;
-use caliptra_cfi_lib::{cfi_assert, cfi_assert_bool, cfi_assert_eq, cfi_launder};
+use caliptra_cfi_lib::{cfi_assert, cfi_assert_bool, cfi_assert_eq, cfi_assert_ne, cfi_launder};
 
 use crate::flow::crypto::Crypto;
 use crate::flow::dice::{DiceInput, DiceOutput};
@@ -131,21 +131,20 @@ impl RtAliasLayer {
     ///
     /// * `DiceInput` - DICE Layer Input
     fn dice_input_from_hand_off(env: &mut FmcEnv) -> CaliptraResult<DiceInput> {
-        // In debug mode, the key vault is wiped on warm reset but IDEV, LDEV,
-        // and FMC alias are not re-derived by the ROM. Regenerate a dummy FMC
-        // key pair from the (now-zeroed) FMC CDI slot so that the RT alias
-        // derivation can still proceed.
+        // Only on cold reset does the FMC Alias private key slot hold the key
+        // ROM derived. On warm and update reset ROM does not re-derive it, and
+        // the slot holds the previous boot's RT Alias key (see
+        // `generate_cert_sig`), so it is regenerated from the FMC CDI.
         let reset_reason = env.soc_ifc.reset_reason();
-        let debug_not_locked = !env.soc_ifc.debug_locked();
-        let auth_key_pair = if reset_reason == ResetReason::WarmReset && debug_not_locked {
-            cfi_assert_eq(reset_reason, ResetReason::WarmReset);
-            cfi_assert_bool(debug_not_locked);
-            Self::regenerate_fmc_key_pair(env)?
-        } else {
+        let auth_key_pair = if reset_reason == ResetReason::ColdReset {
+            cfi_assert_eq(reset_reason, ResetReason::ColdReset);
             Ecc384KeyPair {
                 priv_key: HandOff::fmc_priv_key(env),
                 pub_key: HandOff::fmc_pub_key(env),
             }
+        } else {
+            cfi_assert_ne(reset_reason, ResetReason::ColdReset);
+            Self::regenerate_fmc_key_pair(env, reset_reason)?
         };
 
         let auth_serial_number = X509::subj_sn(env, &auth_key_pair.pub_key)?;
@@ -338,8 +337,19 @@ impl RtAliasLayer {
 
         let sig = Crypto::ecdsa384_sign(env, auth_priv_key, auth_pub_key, tbs.tbs());
         let sig = okref(&sig)?;
-        // Clear the authority private key
-        cprintln!("[art] Erasing AUTHORITY.KEYID = {}", auth_priv_key as u8);
+        // Overwrite the FMC Alias private key with the RT Alias private key so
+        // the FMC Alias key no longer exists in the key vault once RT runs.
+        // The CDI is left intact; it is needed to regenerate the FMC Alias key
+        // on the next warm or update reset.
+        cprintln!("[art] Replacing AUTHORITY.KEYID");
+        let replaced = Self::derive_key_pair(env, output.cdi, auth_priv_key)?;
+        let replaced_matches = replaced.pub_key == output.subj_key_pair.pub_key;
+        if !cfi_launder(replaced_matches) {
+            return Err(CaliptraError::FMC_RT_ALIAS_KEY_REPLACE_MISMATCH);
+        } else {
+            cfi_assert_bool(replaced_matches);
+        }
+
         // FMC ensures that CDIFMC and PrivateKeyFMC are locked to block further usage until the next boot.
         env.key_vault.set_key_use_lock(auth_priv_key);
         env.key_vault.set_key_use_lock(input.cdi);
@@ -379,32 +389,54 @@ impl RtAliasLayer {
         Ok(())
     }
 
-    /// Regenerate a dummy FMC alias key pair from the FMC CDI key vault slot.
+    /// Regenerate the FMC Alias key pair from the FMC CDI key vault slot into
+    /// the FMC Alias private key slot.
     ///
-    /// In debug mode, the key vault is wiped on a warm reset, but the ROM
-    /// does not re-derive IDEV, LDEV, or FMC alias keys. This function
-    /// generates a new FMC key pair from the (now-zeroed) CDI slot so that
-    /// the RT alias derivation flow can still execute. The resulting key
-    /// will not match the key certified in the FMC alias certificate.
+    /// This repeats ROM's FMC Alias key derivation, so the result matches the
+    /// key certified in the FMC Alias certificate, which is checked against
+    /// the public key ROM recorded in the hand-off.
+    ///
+    /// The exception is a warm reset with debug unlocked: the key vault is
+    /// wiped, so the CDI slot is zeroed and the regenerated key cannot match.
+    /// The check is skipped so that RT alias derivation can still proceed;
+    /// the resulting RT Alias certificate will not chain.
     ///
     /// # Arguments
     ///
     /// * `env` - FMC Environment
+    /// * `reset_reason` - Current reset reason (not cold reset)
     ///
     /// # Returns
     ///
     /// * `Ecc384KeyPair` - Regenerated FMC key pair
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
-    fn regenerate_fmc_key_pair(env: &mut FmcEnv) -> CaliptraResult<Ecc384KeyPair> {
+    fn regenerate_fmc_key_pair(
+        env: &mut FmcEnv,
+        reset_reason: ResetReason,
+    ) -> CaliptraResult<Ecc384KeyPair> {
         let fmc_cdi = HandOff::fmc_cdi(env);
         let fmc_priv_key = HandOff::fmc_priv_key(env);
 
-        cprintln!("[art] Regenerating FMC key pair (debug warm reset)");
+        cprintln!("[art] Regenerating FMC key pair");
         cprintln!("[art] FMC CDI.KEYID = {}", fmc_cdi as u8);
         cprintln!("[art] FMC PRIV_KEY.KEYID = {}", fmc_priv_key as u8);
 
         let key_pair = Crypto::ecc384_key_gen(env, fmc_cdi, b"fmc_alias_keygen", fmc_priv_key)
             .map_err(|_| CaliptraError::FMC_REGENERATE_FMC_KEY_PAIR_FAILED)?;
+
+        let kv_wiped = reset_reason == ResetReason::WarmReset && !env.soc_ifc.debug_locked();
+        if cfi_launder(kv_wiped) {
+            cfi_assert_bool(kv_wiped);
+            cprintln!("[art] Debug warm reset: skipping FMC Alias public key check");
+        } else {
+            cfi_assert_bool(!kv_wiped);
+            let regenerated_matches = key_pair.pub_key == HandOff::fmc_pub_key(env);
+            if !cfi_launder(regenerated_matches) {
+                return Err(CaliptraError::FMC_REGENERATED_FMC_KEY_MISMATCH);
+            } else {
+                cfi_assert_bool(regenerated_matches);
+            }
+        }
 
         cprintln!("[art] Regenerating FMC key pair - Done");
 

@@ -310,10 +310,13 @@ The following list of steps are to be performed by FMC on each boot when ROM jum
 1. FMC derives AliasKeyPair<sub>RT</sub> from CDI<sub>RT</sub>. The Private Key is stored in the Key Vault while the Public Key X and Y coordinates are stored
    in the Data Vault.
 1. FMC updates fht.rt_priv_key_kv_hdl, fht.rt_pub_key_x_dv_hdl, and fht.rt_pub_key_y_dv_hdl in the FHT.
+1. On warm and update reset, FMC regenerates AliasKeyPair<sub>FMC</sub> from CDI<sub>FMC</sub> into the fht.fmc_priv_key_kv_hdl slot
+   and checks it against the FMC Alias Public Key in the Data Vault (skipped on a debug-unlocked warm reset, where the Key Vault is wiped).
 1. FMC generates an x509 certificate with PubKey<sub>RT</sub> as the subject and signed by PrivKey<sub>FMC</sub>.
 1. FMC stores the Cert<sub>RT</sub> signature in the Data Vault.
 1. FMC updates fht.rt_cert_sig_r_dv_hdl and fht.rt_cert_sig_r_dv_hdl in the FHT.
-1. FMC ensures that CDI<sub>FMC</sub> and PrivateKey<sub>FMC</sub> are locked to block further usage until the next boot.
+1. FMC overwrites PrivateKey<sub>FMC</sub> in the Key Vault with PrivateKey<sub>RT</sub>. This slot is the hardware PCR signing key, so PCR quotes are signed by the RT Alias key.
+1. FMC ensures that CDI<sub>FMC</sub> and the fht.fmc_priv_key_kv_hdl slot are locked to block further usage until the next boot.
 1. FMC locates the Runtime FW Module in ICCM at fht.rt_fw_load_addr.
 1. FMC jumps to the Runtime FW Module entry point at fht.rt_fw_entry_point.
 
@@ -381,6 +384,8 @@ sequenceDiagram
     FIPS-->>-FMC: return(fht.rt_priv_key_kv_hdl,<br> fht.rt_pub_key_x_dv_hdl,<br> fht.rt_pub_key_y_dv_hdl)
     FMC->>+FIPS: CertifyKey(fht.rt_pub_key_x_dv_hdl,<br> fht.rt_pub_key_y_dv_hdl,<br> fht.fmc_priv_key_kv_hdl)
     FIPS-->>-FMC: return(fht.rt_cert_sig_r_dv_hdl, fht.rt_cert_sig_s_dv_hdl)
+    FMC->>+FIPS: DeriveKeyPair(fht.rt_cdi_kv_hdl, "rt_alias_keygen", fht.fmc_priv_key_kv_hdl)
+    FIPS-->>-FMC: return()
     FMC->>+FIPS: LockKey(fht.fmc_cdi_kv_hdl)
     FIPS-->>-FMC: return()
     FMC->>+FIPS: LockKey(fht.fmc_priv_key_kv_hdl)

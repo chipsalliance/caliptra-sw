@@ -82,6 +82,16 @@ pub fn run_rt_test_return_fw(args: RuntimeTestArgs) -> (DefaultHwModel, ImageBun
     run_rt_test_base(args, false)
 }
 
+/// Steps until runtime is ready, failing fast with the error code if boot
+/// hits a fatal error instead.
+pub fn wait_for_runtime(model: &mut DefaultHwModel) {
+    model.step_until(|m| {
+        m.soc_ifc().cptra_flow_status().read().ready_for_runtime()
+            || m.soc_ifc().cptra_fw_error_fatal().read() != 0
+    });
+    assert_eq!(model.soc_ifc().cptra_fw_error_fatal().read(), 0);
+}
+
 // Boot the runtime image and wait until it is ready for commands. Shared by
 // the per-command PQC DPE integration tests.
 pub fn run_pqc_rt_test() -> DefaultHwModel {

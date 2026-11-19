@@ -2,7 +2,7 @@
 
 use crate::common::{
     execute_dpe_cmd, generate_test_x509_cert, get_fmc_alias_cert, get_rt_alias_cert, run_rt_test,
-    DpeResult, RuntimeTestArgs, TEST_LABEL,
+    run_rt_test_return_fw, wait_for_runtime, DpeResult, RuntimeTestArgs, TEST_LABEL,
 };
 use caliptra_builder::firmware::{APP_WITH_UART, FMC_WITH_UART};
 use caliptra_builder::ImageOptions;
@@ -11,7 +11,7 @@ use caliptra_common::mailbox_api::{
     GetRtAliasCertResp, MailboxReq, MailboxReqHeader, StashMeasurementReq,
 };
 use caliptra_error::CaliptraError;
-use caliptra_hw_model::{BootParams, DefaultHwModel, HwModel, InitParams};
+use caliptra_hw_model::{BootParams, DefaultHwModel, HwModel, InitParams, SecurityState};
 use caliptra_runtime::CaliptraDpeProfile;
 use dpe::{
     commands::{
@@ -28,7 +28,7 @@ use openssl::{
     ec::{EcGroup, EcKey},
     ecdsa::EcdsaSig,
     nid::Nid,
-    pkey::PKey,
+    pkey::{PKey, Public},
     stack::Stack,
     x509::{
         store::X509StoreBuilder, verify::X509VerifyFlags, X509StoreContext, X509VerifyResult, X509,
@@ -230,17 +230,15 @@ fn test_fmc_alias_cert() {
     );
 }
 
-#[test]
-fn test_rt_alias_cert() {
-    let mut model = run_rt_test(RuntimeTestArgs::default());
-
-    let fmc_resp = get_fmc_alias_cert(&mut model);
+/// Checks that the RT Alias cert is signed by the FMC Alias key and that
+/// subject/issuer names match. Returns the RT Alias public key.
+fn assert_rt_alias_cert_chains(model: &mut DefaultHwModel) -> PKey<Public> {
+    let fmc_resp = get_fmc_alias_cert(model);
     let fmc_cert: X509 = X509::from_der(&fmc_resp.data[..fmc_resp.data_size as usize]).unwrap();
 
-    let rt_resp = get_rt_alias_cert(&mut model);
+    let rt_resp = get_rt_alias_cert(model);
     let rt_cert: X509 = X509::from_der(&rt_resp.data[..rt_resp.data_size as usize]).unwrap();
 
-    // Check that RT Alias is signed by FMC and that subject/issuer names match
     assert!(rt_cert.verify(&fmc_cert.public_key().unwrap()).unwrap());
     assert_eq!(
         rt_cert
@@ -249,6 +247,43 @@ fn test_rt_alias_cert() {
             .unwrap(),
         core::cmp::Ordering::Equal
     );
+    rt_cert.public_key().unwrap()
+}
+
+#[test]
+fn test_rt_alias_cert() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    assert_rt_alias_cert_chains(&mut model);
+}
+
+/// On warm and update reset FMC regenerates the FMC Alias key from the FMC
+/// CDI, since its key vault slot holds the RT Alias key after boot. The RT
+/// Alias cert must still chain to the FMC Alias cert after each reset.
+#[test]
+fn test_rt_alias_cert_chains_across_resets() {
+    let rom = caliptra_builder::rom_for_fw_integration_tests().unwrap();
+    // Debug locked so the key vault survives warm reset.
+    let security_state = *SecurityState::default().set_debug_locked(true);
+    let (mut model, image) = run_rt_test_return_fw(RuntimeTestArgs {
+        init_params: Some(InitParams {
+            rom: &rom,
+            security_state,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    wait_for_runtime(&mut model);
+    let rt_pub_key = assert_rt_alias_cert_chains(&mut model);
+
+    model.warm_reset_flow().unwrap();
+    wait_for_runtime(&mut model);
+    let warm_rt_pub_key = assert_rt_alias_cert_chains(&mut model);
+    assert!(warm_rt_pub_key.public_eq(&rt_pub_key));
+
+    model.upload_firmware(&image.to_bytes().unwrap()).unwrap();
+    wait_for_runtime(&mut model);
+    let update_rt_pub_key = assert_rt_alias_cert_chains(&mut model);
+    assert!(update_rt_pub_key.public_eq(&rt_pub_key));
 }
 
 #[test]

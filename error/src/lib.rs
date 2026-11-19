@@ -1477,6 +1477,16 @@ impl CaliptraError {
             "FMC Error: Invalid FW persistent data version"
         ),
         (
+            FMC_REGENERATED_FMC_KEY_MISMATCH,
+            0x000F0017,
+            "FMC Error: Regenerated FMC Alias key does not match FMC Alias public key"
+        ),
+        (
+            FMC_RT_ALIAS_KEY_REPLACE_MISMATCH,
+            0x000F0018,
+            "FMC Error: RT Alias key written over FMC Alias key slot does not match"
+        ),
+        (
             DRIVER_TRNG_EXT_TIMEOUT,
             0x00100001,
             "TRNG_EXT Error: Timeout"

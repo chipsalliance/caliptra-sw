@@ -635,6 +635,9 @@ Privilege Level: PL0 or PL1; a subset of DPE commands requires PL0 (see [Mailbox
 Generates a signed quote over all Caliptra hardware PCRs that are using the Caliptra PCR quoting key.
 All PCR values are hashed together with the nonce to produce the quote.
 
+The quote is signed by the hardware PCR signing key slot, which holds the RT Alias key while runtime
+firmware is running, so the signature verifies against the RT Alias certificate's public key.
+
 Command Code: `0x5043_5251` ("PCRQ")
 
 Privilege Level: PL0 or PL1
