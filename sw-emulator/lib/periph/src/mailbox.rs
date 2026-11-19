@@ -375,19 +375,28 @@ impl MailboxRegs {
             }
         };
 
-        // Notify soc_reg
-        self.irq = true;
-        self.timer.schedule_poll_in(1);
-
-        let _ = self.state_machine.process_event(event);
+        self.process_event_and_notify(event);
         self.execute.reg.set(val);
         Ok(())
+    }
+
+    /// Process a state machine event, raising the command-available
+    /// notification if it moves the mailbox into MBOX_EXECUTE_UC. The hardware
+    /// sets the notification on the rising edge of being in that state
+    /// (uc_mbox_data_avail in mbox.sv), whichever arc entered it.
+    fn process_event_and_notify(&mut self, event: Events) {
+        let was_exec_uc = matches!(self.state_machine.state(), States::ExecUc);
+        let _ = self.state_machine.process_event(event);
+        if !was_exec_uc && matches!(self.state_machine.state(), States::ExecUc) {
+            self.irq = true;
+            self.timer.schedule_poll_in(1);
+        }
     }
 
     // Todo: Implement write status callback fn
     pub fn write_status(&mut self, _size: RvSize, val: RvData) -> Result<(), BusError> {
         // Send event to state machine.
-        let _ = self.state_machine.process_event(Events::SetStatus);
+        self.process_event_and_notify(Events::SetStatus);
 
         let val = LocalRegisterCopy::<u32, Status::Register>::new(val);
         self.state_machine
