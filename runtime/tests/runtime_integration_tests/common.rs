@@ -444,6 +444,7 @@ pub fn start_rt_test_pqc_model(
             mcu_fw_image,
             encrypted_boot: args.encrypted_boot,
             skip_assert_end_of_stash: args.skip_assert_end_of_stash,
+            simulate_mcu_rom_decrypt: args.successful_reach_rt,
             ..Default::default()
         },
     )
