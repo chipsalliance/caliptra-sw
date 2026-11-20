@@ -466,6 +466,15 @@ pub struct BootParams<'a> {
     /// This gives tests the time to submit measurements while runtime waits to
     /// drain them.
     pub skip_assert_end_of_stash: bool,
+    /// After an encrypted boot, wait for Caliptra RT and decrypt the MCU
+    /// firmware in-place, as MCU ROM does on real hardware. A test that
+    /// expects the recovery flow to fail before RT is ready sets
+    /// `simulate_mcu_rom_decrypt` to false. Caliptra RT reports
+    /// RT_READY_FOR_COMMANDS only after a recovery flow that succeeds. When the
+    /// flow fails with `simulate_mcu_rom_decrypt` true, `boot()` panics at the
+    /// `step_until_boot_status` cycle limit, and the test reports a boot status
+    /// timeout instead of the failure it set up.
+    pub simulate_mcu_rom_decrypt: bool,
 }
 
 impl Default for BootParams<'_> {
@@ -484,6 +493,7 @@ impl Default for BootParams<'_> {
             mcu_fw_image: Default::default(),
             encrypted_boot: false,
             skip_assert_end_of_stash: false,
+            simulate_mcu_rom_decrypt: true,
         }
     }
 }
@@ -1024,9 +1034,11 @@ pub trait HwModel: SocManager {
                     // Simulate what the MCU ROM does on real hardware: wait for
                     // Caliptra RT to be ready, then decrypt the MCU firmware
                     // in-place via CM_IMPORT + CM_AES_GCM_DECRYPT_DMA.
-                    if let Some(mcu_fw) = boot_params.mcu_fw_image {
-                        self.step_until_boot_status(RT_READY_FOR_COMMANDS, true);
-                        self.decrypt_encrypted_mcu_firmware(mcu_fw)?;
+                    if boot_params.simulate_mcu_rom_decrypt {
+                        if let Some(mcu_fw) = boot_params.mcu_fw_image {
+                            self.step_until_boot_status(RT_READY_FOR_COMMANDS, true);
+                            self.decrypt_encrypted_mcu_firmware(mcu_fw)?;
+                        }
                     }
                 } else {
                     self.upload_firmware_rri(
