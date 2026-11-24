@@ -87,13 +87,18 @@ impl GetPcrQuoteCmd {
 
                 resp.signature_r = signature.r.into();
                 resp.signature_s = signature.s.into();
+                // ECC PCR_SIGN does not generate a public key; return ROM's cached identity.
+                // The verifier authenticates these coordinates through the FMC certificate binding.
+                let pub_key = drivers.persistent_data.get().rom.pcr_signing_ecc_pub_key;
+                resp.pub_key_x = pub_key.x.into();
+                resp.pub_key_y = pub_key.y.into();
 
                 Ok(core::mem::size_of::<QuotePcrsEcc384Resp>())
             }
             AlgorithmType::Mldsa87 => {
                 let args = QuotePcrsMldsa87Req::ref_from_bytes(cmd_bytes)
                     .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-                let (mut pcr_hash, signature) =
+                let (mut pcr_hash, (signature, pub_key)) =
                     drivers
                         .sha2_512_384
                         .with_pcr_hash(args.nonce.into(), |pcr_digest| {
@@ -114,6 +119,8 @@ impl GetPcrQuoteCmd {
 
                 resp.digest.copy_from_slice(pcr_hash.0.as_bytes());
                 resp.signature = signature.into();
+                // Return the generated key for verification against the FMC certificate binding.
+                resp.pub_key = pub_key.into();
 
                 Ok(core::mem::size_of::<QuotePcrsMldsa87Resp>())
             }
