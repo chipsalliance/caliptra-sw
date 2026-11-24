@@ -16,7 +16,7 @@ Abstract:
 #![no_main]
 
 use caliptra_cfi_lib::CfiCounter;
-use caliptra_drivers::{Array4x16, Array4x8, Sha3};
+use caliptra_drivers::{Array4x16, Array4x8, Array4xN, CaliptraError, Sha3};
 use caliptra_kat::Shake256Kat;
 use caliptra_registers::kmac::Kmac as KmacReg;
 
@@ -249,6 +249,51 @@ fn test_shake256_streaming_session_state() {
     assert!(!sha3.has_active_streaming_session());
 }
 
+fn assert_kmac_returns_to_idle() {
+    let kmac = unsafe { KmacReg::new() };
+    let mut idle = false;
+    for _ in 0..1024 {
+        if kmac.regs().status().read().sha3_idle() {
+            idle = true;
+            break;
+        }
+    }
+    assert!(idle, "KMAC hardware did not return to idle after error");
+    assert!(!kmac.regs().status().read().sha3_squeeze());
+}
+
+fn test_shake256_rate_boundary_and_cleanup() {
+    let mut sha3 = unsafe { Sha3::new(KmacReg::new()) };
+    let expected_prefix = [
+        0x46, 0xb9, 0xdd, 0x2b, 0x0b, 0xa8, 0x8d, 0x13, 0x23, 0x3b, 0x3f, 0xeb, 0x74, 0x3e, 0xeb,
+        0x24, 0x3f, 0xcd, 0x52, 0xea, 0x62, 0xb8, 0x1b, 0x82, 0xb5, 0x0c, 0x27, 0x64, 0x6e, 0xd5,
+        0x76, 0x2f,
+    ];
+
+    // One-shot: 136 bytes (34 words == SHAKE256 rate) succeeds.
+    let oneshot_136: Array4xN<34, 136> = sha3.shake256_digest(&[]).unwrap();
+    let oneshot_bytes: [u8; 136] = oneshot_136.into();
+    assert_eq!(&oneshot_bytes[..32], &expected_prefix);
+
+    // One-shot: 140 bytes (35 words > SHAKE256 rate) fails and returns hardware to idle.
+    let err: Result<Array4xN<35, 140>, _> = sha3.shake256_digest(&[]);
+    assert_eq!(err, Err(CaliptraError::DRIVER_SHA3_DIGEST_EXCEEDS_RATE));
+    assert_kmac_returns_to_idle();
+
+    // Streaming-finalization: 136 bytes succeeds and matches one-shot output.
+    let mut op = sha3.shake256_digest_init().unwrap();
+    op.update(&[]).unwrap();
+    let streaming_136: Array4xN<34, 136> = op.finalize().unwrap();
+    assert_eq!(streaming_136, oneshot_136);
+
+    // Streaming-finalization: 140 bytes fails and returns hardware to idle.
+    let mut op = sha3.shake256_digest_init().unwrap();
+    op.update(&[]).unwrap();
+    let err: Result<Array4xN<35, 140>, _> = op.finalize();
+    assert_eq!(err, Err(CaliptraError::DRIVER_SHA3_DIGEST_EXCEEDS_RATE));
+    assert_kmac_returns_to_idle();
+}
+
 fn test_kat() {
     // Init CFI
     CfiCounter::reset(&mut || Ok((0xdeadbeef, 0xdeadbeef, 0xdeadbeef, 0xdeadbeef)));
@@ -261,6 +306,7 @@ fn test_kat() {
 test_suite! {
     test_kat,
     test_shake256_streaming_session_state,
+    test_shake256_rate_boundary_and_cleanup,
     test_shake256_digest0,
     test_shake256_digest1,
     test_shake256_digest2,
