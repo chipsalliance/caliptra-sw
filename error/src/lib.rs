@@ -2068,6 +2068,16 @@ impl CaliptraError {
             0x000E00BA,
             "Runtime Error: Stash measurement slot size error"
         ),
+        (
+            RUNTIME_CM_SHA_DMA_NOT_SUBSYSTEM_MODE,
+            0x000E00BB,
+            "Runtime Error: SHA DMA requires subsystem mode"
+        ),
+        (
+            RUNTIME_CM_SHA_DMA_RANGE_NOT_ALLOWED,
+            0x000E00BC,
+            "Runtime Error: SHA DMA range overlaps a protected AXI region"
+        ),
         // FMC Errors
         (FMC_GLOBAL_NMI, 0x000F0001, "FMC Error: Global NMI"),
         (
