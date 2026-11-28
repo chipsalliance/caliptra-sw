@@ -28,7 +28,7 @@ use caliptra_emu_types::{RvAddr, RvData, RvSize};
 use caliptra_hw_model_types::{CaliptraHwVersion, EtrngResponse};
 use caliptra_registers::soc_ifc::regs::CptraHwConfigReadVal;
 use caliptra_registers::soc_ifc_trng::regs::{CptraTrngStatusReadVal, CptraTrngStatusWriteVal};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::mpsc;
 use tock_registers::interfaces::{ReadWriteable, Readable, Writeable};
@@ -126,22 +126,6 @@ mod constants {
     pub const STASH_STATUS_START: u32 = 0xf4c;
 }
 use constants::*;
-
-/// State of `INTERNAL_CSR_HMAC_KEY_LOCK`, shared between the SoC interface
-/// registers (which own it) and the HMAC engine (which uses an all-zero key in
-/// CSR mode while it is set).
-#[derive(Clone, Default)]
-pub struct CsrHmacKeyLock(Rc<Cell<bool>>);
-
-impl CsrHmacKeyLock {
-    pub fn is_locked(&self) -> bool {
-        self.0.get()
-    }
-
-    pub(crate) fn set(&self, locked: bool) {
-        self.0.set(locked);
-    }
-}
 
 register_bitfields! [
     u32,
@@ -486,9 +470,11 @@ impl SocRegistersInternal {
         self.regs.borrow_mut().ss_strap_generic = *val;
     }
 
-    /// Handle to the `INTERNAL_CSR_HMAC_KEY_LOCK` state.
-    pub fn csr_hmac_key_lock(&self) -> CsrHmacKeyLock {
-        self.regs.borrow().csr_hmac_key_lock.clone()
+    pub(crate) fn is_csr_hmac_key_locked(&self) -> bool {
+        self.regs
+            .borrow()
+            .internal_csr_hmac_key_lock
+            .unwrap_or(false)
     }
 
     pub fn external_regs(&self) -> SocRegistersExternal {
@@ -606,7 +592,9 @@ impl Bus for SocRegistersExternal {
             }
             // SoC writes to INTERNAL_CSR_HMAC_KEY_LOCK are silently ignored; only the
             // Caliptra core can write it (RDL: swwel = soc_req).
-            INTERNAL_CSR_HMAC_KEY_LOCK_START if self.regs.borrow().csr_hmac_key_lock_supported => {
+            INTERNAL_CSR_HMAC_KEY_LOCK_START
+                if self.regs.borrow().internal_csr_hmac_key_lock.is_some() =>
+            {
                 Ok(())
             }
             // SoC cannot write CPTRA_LOCK.
@@ -955,10 +943,7 @@ struct SocRegistersImpl {
         read_fn = on_read_internal_csr_hmac_key_lock,
         write_fn = on_write_internal_csr_hmac_key_lock
     )]
-    csr_hmac_key_lock: CsrHmacKeyLock,
-
-    /// Whether this hardware version implements INTERNAL_CSR_HMAC_KEY_LOCK
-    csr_hmac_key_lock_supported: bool,
+    internal_csr_hmac_key_lock: Option<bool>,
 
     /// GLOBAL_INTR_EN_R Register
     #[register(offset = 0x0800)]
@@ -1204,8 +1189,8 @@ impl SocRegistersImpl {
             internal_nmi_vector: ReadWriteRegister::new(0),
             internal_rv_mtime_l: ReadOnlyRegister::new(0),
             internal_rv_mtime_h: ReadOnlyRegister::new(0),
-            csr_hmac_key_lock: CsrHmacKeyLock::default(),
-            csr_hmac_key_lock_supported: args.hw_version == CaliptraHwVersion::V2_2,
+            internal_csr_hmac_key_lock: (args.hw_version == CaliptraHwVersion::V2_2)
+                .then_some(false),
             global_intr_en_r: ReadWriteRegister::new(0),
             error_intr_en_r: ReadWriteRegister::new(0),
             notif_intr_en_r: ReadWriteRegister::new(0),
@@ -1610,10 +1595,9 @@ impl SocRegistersImpl {
     }
 
     fn on_read_internal_csr_hmac_key_lock(&mut self, _size: RvSize) -> Result<u32, BusError> {
-        if !self.csr_hmac_key_lock_supported {
-            return Err(LoadAccessFault);
-        }
-        Ok(u32::from(self.csr_hmac_key_lock.is_locked()))
+        self.internal_csr_hmac_key_lock
+            .map(u32::from)
+            .ok_or(LoadAccessFault)
     }
 
     fn on_write_internal_csr_hmac_key_lock(
@@ -1621,13 +1605,12 @@ impl SocRegistersImpl {
         _size: RvSize,
         val: RvData,
     ) -> Result<(), BusError> {
-        if !self.csr_hmac_key_lock_supported {
-            return Err(StoreAccessFault);
-        }
+        let locked = self
+            .internal_csr_hmac_key_lock
+            .as_mut()
+            .ok_or(StoreAccessFault)?;
         // Write-1-to-set; only a warm or cold reset clears it.
-        if val & 1 != 0 {
-            self.csr_hmac_key_lock.set(true);
-        }
+        *locked |= val & 1 != 0;
         Ok(())
     }
 
@@ -1767,7 +1750,9 @@ impl SocRegistersImpl {
 
         // The CSR HMAC key lock is on cptra_rst_b: cleared by warm reset, but
         // not by update reset.
-        self.csr_hmac_key_lock.set(false);
+        if let Some(locked) = self.internal_csr_hmac_key_lock.as_mut() {
+            *locked = false;
+        }
 
         self.reset_common();
     }
@@ -2675,13 +2660,13 @@ mod tests {
     #[test]
     fn test_csr_hmac_key_lock() {
         let mut reg = new_soc_reg(CaliptraHwVersion::V2_2);
-        let lock = reg.csr_hmac_key_lock();
+        let lock = reg.clone();
         let read = |reg: &mut SocRegistersInternal| {
             reg.read(RvSize::Word, INTERNAL_CSR_HMAC_KEY_LOCK_START)
                 .unwrap()
         };
         assert_eq!(read(&mut reg), 0);
-        assert!(!lock.is_locked());
+        assert!(!lock.is_csr_hmac_key_locked());
 
         // SoC writes are ignored.
         reg.external_regs()
@@ -2698,7 +2683,7 @@ mod tests {
         reg.write(RvSize::Word, INTERNAL_CSR_HMAC_KEY_LOCK_START, 1)
             .unwrap();
         assert_eq!(read(&mut reg), 1);
-        assert!(lock.is_locked());
+        assert!(lock.is_csr_hmac_key_locked());
 
         // Firmware can't clear it.
         reg.write(RvSize::Word, INTERNAL_CSR_HMAC_KEY_LOCK_START, 0)
@@ -2708,12 +2693,12 @@ mod tests {
         // Kept across update reset.
         reg.update_reset();
         assert_eq!(read(&mut reg), 1);
-        assert!(lock.is_locked());
+        assert!(lock.is_csr_hmac_key_locked());
 
         // Cleared by warm reset.
         reg.warm_reset();
         assert_eq!(read(&mut reg), 0);
-        assert!(!lock.is_locked());
+        assert!(!lock.is_csr_hmac_key_locked());
     }
 
     #[test]
@@ -2732,6 +2717,6 @@ mod tests {
                 .write(RvSize::Word, INTERNAL_CSR_HMAC_KEY_LOCK_START, 1),
             Err(BusError::StoreAccessFault)
         );
-        assert!(!reg.csr_hmac_key_lock().is_locked());
+        assert!(!reg.is_csr_hmac_key_locked());
     }
 }

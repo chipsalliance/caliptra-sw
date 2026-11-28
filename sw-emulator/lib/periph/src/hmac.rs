@@ -13,7 +13,7 @@ Abstract:
 --*/
 
 use crate::helpers::bytes_from_words_le;
-use crate::{CsrHmacKeyLock, KeyUsage, KeyVault};
+use crate::{KeyUsage, KeyVault, SocRegistersInternal};
 use caliptra_emu_bus::{ActionHandle, BusError, Clock, ReadOnlyRegister, ReadWriteRegister, Timer};
 use caliptra_emu_crypto::EndianessTransform;
 use caliptra_emu_crypto::{Hmac512, Hmac512Interface, Hmac512Mode};
@@ -227,8 +227,8 @@ pub struct HmacSha {
     /// CSR Key
     csr_key: [u32; HMAC_KEY_SIZE_DWORD_512],
 
-    /// INTERNAL_CSR_HMAC_KEY_LOCK; when set, CSR mode uses an all-zero key
-    csr_key_lock: CsrHmacKeyLock,
+    /// SoC interface registers supplying the CSR HMAC key lock state.
+    soc_reg: Option<SocRegistersInternal>,
 }
 
 impl HmacSha {
@@ -250,12 +250,11 @@ impl HmacSha {
     ///
     /// * `clock` - Clock
     /// * `key_vault` - Key Vault
-    /// * `csr_key_lock` - CSR HMAC key lock state (owned by the SoC interface)
     ///
     /// # Returns
     ///
     /// * `Self` - Instance of HMAC-SHA-384 Engine
-    pub fn new(clock: &Clock, key_vault: KeyVault, csr_key_lock: CsrHmacKeyLock) -> Self {
+    pub fn new(clock: &Clock, key_vault: KeyVault) -> Self {
         Self {
             last_block: false,
             hmac: Box::new(Hmac512::<HMAC_KEY_SIZE_BYTES_512>::new(Hmac512Mode::Sha512)),
@@ -285,8 +284,19 @@ impl HmacSha {
             op_block_read_complete_action: None,
             op_tag_write_complete_action: None,
             csr_key: DEFAULT_CSR_HMAC_KEY,
-            csr_key_lock,
+            soc_reg: None,
         }
+    }
+
+    pub(crate) fn with_soc_reg(mut self, soc_reg: SocRegistersInternal) -> Self {
+        self.soc_reg = Some(soc_reg);
+        self
+    }
+
+    fn is_csr_key_locked(&self) -> bool {
+        self.soc_reg
+            .as_ref()
+            .is_some_and(SocRegistersInternal::is_csr_hmac_key_locked)
     }
 
     fn read_access_fault(&mut self, _size: RvSize, _index: usize) -> Result<u32, BusError> {
@@ -370,7 +380,7 @@ impl HmacSha {
             // If CSR mode is set, use the pre-defined key, or an all-zero key
             // once ROM has set INTERNAL_CSR_HMAC_KEY_LOCK.
             if self.control.reg.is_set(Control::CSR_MODE) {
-                self.key = if self.csr_key_lock.is_locked() {
+                self.key = if self.is_csr_key_locked() {
                     [0; HMAC_KEY_SIZE_DWORD_512]
                 } else {
                     self.csr_key
@@ -788,11 +798,13 @@ impl HmacSha {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::key_vault;
+    use crate::{key_vault, CaliptraRootBus, CaliptraRootBusArgs};
     use caliptra_emu_bus::Bus;
     use caliptra_emu_crypto::EndianessTransform;
     use caliptra_emu_types::RvAddr;
+    use caliptra_hw_model_types::CaliptraHwVersion;
     use sha2::{Digest, Sha384, Sha512};
+    use std::rc::Rc;
     use tock_registers::registers::InMemoryRegister;
 
     /// HMAC384 Tag Size
@@ -869,7 +881,7 @@ mod tests {
         let block = padded_message(data);
         for mode512 in [false, true] {
             let clock = Clock::new();
-            let mut hmac = HmacSha::new(&clock, KeyVault::new(), CsrHmacKeyLock::default());
+            let mut hmac = HmacSha::new(&clock, KeyVault::new());
             let key_len = if mode512 { 64 } else { 48 };
             let key = vec![0x0b; key_len];
             let mode = if mode512 {
@@ -944,7 +956,7 @@ mod tests {
                 let data = vec![b'a'; length];
                 let padded = padded_message(&data);
                 let clock = Clock::new();
-                let mut hmac = HmacSha::new(&clock, KeyVault::new(), CsrHmacKeyLock::default());
+                let mut hmac = HmacSha::new(&clock, KeyVault::new());
                 write_be_words(&mut hmac, OFFSET_KEY, &key);
                 for (index, block) in padded.chunks_exact(HMAC_BLOCK_SIZE).enumerate() {
                     write_be_words(&mut hmac, OFFSET_BLOCK, block);
@@ -977,7 +989,7 @@ mod tests {
     #[test]
     fn test_final_command_uses_live_outer_key() {
         let clock = Clock::new();
-        let mut hmac = HmacSha::new(&clock, KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&clock, KeyVault::new());
         let inner_key = [0x0b; 48];
         let outer_key = [0x1c; 48];
         let data = [b'a'; 130];
@@ -1019,7 +1031,7 @@ mod tests {
     #[test]
     fn test_last_alone_and_busy_commands_do_not_advance_hash() {
         let clock = Clock::new();
-        let mut hmac = HmacSha::new(&clock, KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&clock, KeyVault::new());
         hmac.write(RvSize::Word, OFFSET_CONTROL, Control::LAST::SET.value)
             .unwrap();
         clock.increment_and_process_timer_actions(INIT_TICKS, &mut hmac);
@@ -1053,7 +1065,7 @@ mod tests {
         usage.set_hmac_data(true);
         let sentinel = [0x5a; 48];
         vault.write_key(4, &sentinel, u32::from(usage)).unwrap();
-        let mut hmac = HmacSha::new(&clock, vault.clone(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&clock, vault.clone());
         let key = [0x0b; 48];
         let data = [b'a'; 130];
         let padded = padded_message(&data);
@@ -1104,7 +1116,7 @@ mod tests {
 
     #[test]
     fn test_six_word_write_only_lfsr_seed_bank() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
         for index in 0..12 {
             let address = 0x140 + index * 4;
             let result = hmac.write(RvSize::Word, address, index);
@@ -1130,7 +1142,7 @@ mod tests {
 
     #[test]
     fn test_name() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
 
         let name0 = hmac.read(RvSize::Word, OFFSET_NAME0).unwrap();
         let name0 = String::from_utf8_lossy(&name0.to_le_bytes()).to_string();
@@ -1143,7 +1155,7 @@ mod tests {
 
     #[test]
     fn test_version() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
 
         let version0 = hmac.read(RvSize::Word, OFFSET_VERSION0).unwrap();
         let version0 = String::from_utf8_lossy(&version0.to_le_bytes()).to_string();
@@ -1156,19 +1168,19 @@ mod tests {
 
     #[test]
     fn test_control() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
         assert_eq!(hmac.read(RvSize::Word, OFFSET_CONTROL).unwrap(), 0);
     }
 
     #[test]
     fn test_status() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
         assert_eq!(hmac.read(RvSize::Word, OFFSET_STATUS).unwrap(), 1);
     }
 
     #[test]
     fn test_key() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
         for addr in (OFFSET_KEY..(OFFSET_KEY + HMAC_KEY_SIZE_384 as u32)).step_by(4) {
             assert_eq!(hmac.write(RvSize::Word, addr, 0xFF).ok(), Some(()));
             assert_eq!(
@@ -1180,7 +1192,7 @@ mod tests {
 
     #[test]
     fn test_block() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
         for addr in (OFFSET_BLOCK..(OFFSET_BLOCK + HMAC_BLOCK_SIZE as u32)).step_by(4) {
             assert_eq!(hmac.write(RvSize::Word, addr, u32::MAX).ok(), Some(()));
             assert_eq!(
@@ -1192,7 +1204,7 @@ mod tests {
 
     #[test]
     fn test_tag() {
-        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new(), CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&Clock::new(), KeyVault::new());
         for addr in (OFFSET_TAG..(OFFSET_TAG + HMAC_TAG_SIZE_384 as u32)).step_by(4) {
             assert_eq!(hmac.read(RvSize::Word, addr).ok(), Some(0));
             assert_eq!(
@@ -1215,14 +1227,7 @@ mod tests {
                     .unwrap();
             }
         }
-        for i in (0..HMAC_BLOCK_SIZE).step_by(4) {
-            hmac.write(
-                RvSize::Word,
-                OFFSET_BLOCK + i as RvAddr,
-                0x5a5a_0000 | i as u32,
-            )
-            .unwrap();
-        }
+        write_be_words(hmac, OFFSET_BLOCK, &padded_message(b"CSR HMAC key lock"));
         // LAST makes the engine apply the outer hash, so the tag is a full HMAC.
         let mut control = Control::INIT::SET + Control::LAST::SET + Control::MODE::HMAC512;
         if key.is_none() {
@@ -1250,24 +1255,52 @@ mod tests {
 
     #[test]
     fn test_csr_mode_key_lock() {
-        let clock = Clock::new();
-        let lock = CsrHmacKeyLock::default();
-        let mut hmac = HmacSha::new(&clock, KeyVault::new(), lock.clone());
+        let clock = Rc::new(Clock::new());
+        let mut bus = CaliptraRootBus::new(CaliptraRootBusArgs {
+            hw_version: CaliptraHwVersion::V2_2,
+            clock: clock.clone(),
+            ..Default::default()
+        });
 
-        let zero_key_tag = single_block_hmac512(&mut hmac, &clock, Some(&[0; 16]));
-        let csr_key_tag = single_block_hmac512(&mut hmac, &clock, Some(&DEFAULT_CSR_HMAC_KEY));
+        let zero_key_tag = single_block_hmac512(&mut bus.hmac, &clock, Some(&[0; 16]));
+        let csr_key_tag = single_block_hmac512(&mut bus.hmac, &clock, Some(&DEFAULT_CSR_HMAC_KEY));
         assert_ne!(zero_key_tag, csr_key_tag);
+        assert_eq!(
+            zero_key_tag
+                .iter()
+                .flat_map(|word| word.to_be_bytes())
+                .collect::<Vec<_>>(),
+            reference_hmac::<Sha512>(&[0; 64], b"CSR HMAC key lock")
+        );
 
         // Unlocked: CSR mode uses the CSR HMAC key.
-        assert_eq!(single_block_hmac512(&mut hmac, &clock, None), csr_key_tag);
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
+            csr_key_tag
+        );
 
         // Locked: CSR mode uses an all-zero key.
-        lock.set(true);
-        assert_eq!(single_block_hmac512(&mut hmac, &clock, None), zero_key_tag);
+        bus.soc_reg.write(RvSize::Word, 0x668, 1).unwrap();
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
+            zero_key_tag
+        );
 
         // Non-CSR mode is unaffected by the lock.
         assert_eq!(
-            single_block_hmac512(&mut hmac, &clock, Some(&DEFAULT_CSR_HMAC_KEY)),
+            single_block_hmac512(&mut bus.hmac, &clock, Some(&DEFAULT_CSR_HMAC_KEY)),
+            csr_key_tag
+        );
+
+        bus.soc_reg.update_reset();
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
+            zero_key_tag
+        );
+
+        bus.soc_reg.warm_reset();
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
             csr_key_tag
         );
     }
@@ -1453,7 +1486,7 @@ mod tests {
             );
         }
 
-        let mut hmac = HmacSha::new(&clock, key_vault, CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&clock, key_vault);
 
         if tag_to_kv {
             // Instruct tag to be read from key-vault.
@@ -2140,7 +2173,7 @@ mod tests {
 
         key_vault.write_key(key_id, key, 0x3F).unwrap();
 
-        let mut hmac = HmacSha::new(&clock, key_vault, CsrHmacKeyLock::default());
+        let mut hmac = HmacSha::new(&clock, key_vault);
 
         // Instruct key to be read from key-vault.
         let key_ctrl = InMemoryRegister::<u32, KeyReadControl::Register>::new(0);

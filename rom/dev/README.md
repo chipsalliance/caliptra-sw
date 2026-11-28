@@ -604,7 +604,7 @@ Initial Device ID Layer is used to generate Manufacturer CDI & Private Keys. Thi
 
     `IDevIdCsrMac = hmac512_mac(HmacKey::CsrMode(), Marker || Size || EccCsrSize || EccCsr || MldsaCsrSize || MldsaCsr, HmacMode::Hmac512)`
 
-    **Note**: Only ROM can use the CSR HMAC key. ROM sets `INTERNAL_CSR_HMAC_KEY_LOCK` before handing off to FMC (see [Locking of memory regions and registers](#locking-of-memory-regions-and-registers)), after which `HMAC512_CTRL.CSR_MODE` uses an all-zero key. This prevents FMC and Runtime firmware from computing CSR envelope MACs.
+    **Note**: Only ROM can use the silicon CSR HMAC key. ROM sets `INTERNAL_CSR_HMAC_KEY_LOCK` before handing off to FMC (see [Locking of memory regions and registers](#locking-of-memory-regions-and-registers)), after which `HMAC512_CTRL.CSR_MODE` uses an all-zero key when debug is locked. Debug-unlocked operation uses the public debug key instead of the silicon key. This prevents FMC and Runtime firmware from computing authentic CSR envelope MACs.
 
 11. Upload the CSR(s) to mailbox and wait for JTAG to read the CSR out of the mailbox. Format of the CSR payload is documented below:
 
@@ -1214,7 +1214,7 @@ Alias FMC Layer includes the measurement of the FMC and other security states. T
  - **ICCM**
 
  - **CSR HMAC key** (Caliptra 2.2+)
- ROM sets `INTERNAL_CSR_HMAC_KEY_LOCK`, which removes the CSR HMAC key from the HMAC engine (`HMAC512_CTRL.CSR_MODE` then uses an all-zero key). Firmware cannot clear the lock. It is cleared on a Warm or Cold Reset and persists across an Update Reset.
+ ROM sets `INTERNAL_CSR_HMAC_KEY_LOCK`, which removes the silicon CSR HMAC key from the HMAC engine (`HMAC512_CTRL.CSR_MODE` then uses an all-zero key when debug is locked). Firmware cannot clear the lock. It is cleared on a Warm or Cold Reset and persists across an Update Reset.
 
 ### Launch FMC
 The ROM initializes and populates the Firmware Handoff Table (FHT) to relay essential parameters to the FMC. The format of the FHT is documented [here](https://github.com/chipsalliance/caliptra-sw/blob/main/fmc/README.md#firmware-handoff-table). Upon successful population, the ROM transfers execution control to the FMC.
