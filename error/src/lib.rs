@@ -403,21 +403,6 @@ impl CaliptraError {
             "Driver Error: ML-KEM hardware error"
         ),
         (
-            DRIVER_MLKEM_READ_MSG_KV_READ,
-            0x00059004,
-            "Driver Error: ML-KEM read message KV read"
-        ),
-        (
-            DRIVER_MLKEM_READ_MSG_KV_WRITE,
-            0x00059005,
-            "Driver Error: ML-KEM read message KV write"
-        ),
-        (
-            DRIVER_MLKEM_READ_MSG_KV_UNKNOWN,
-            0x00059006,
-            "Driver Error: ML-KEM read message KV unknown"
-        ),
-        (
             DRIVER_MLKEM_KEYGEN_PAIRWISE_CONSISTENCY_FAILURE,
             0x00059007,
             "Driver Error: ML-KEM key generation pairwise consistency failure"
@@ -980,11 +965,6 @@ impl CaliptraError {
             IMAGE_VERIFIER_ERR_RUNTIME_ENTRY_POINT_NOT_AT_LOAD_ADDR,
             0x000b0068,
             "Image Verifier Error: Runtime entry point must equal load address"
-        ),
-        (
-            IMAGE_VERIFIER_ERR_IMAGE_SOURCE_UNALIGNED,
-            0x000b0069,
-            "Image Verifier Error: Image source address, offset or size is not word-aligned"
         ),
         (
             DRIVER_LMS_INVALID_LMS_ALGO_TYPE,
@@ -2073,6 +2053,21 @@ impl CaliptraError {
             0x000E00B6,
             "Runtime Error: Invalid or unsupported autonomous self-test configuration"
         ),
+        (
+            RUNTIME_STASH_MEASUREMENT_BANK_INVALID_STATUS,
+            0x000E00B8,
+            "Runtime Error: Stash measurement bank status is invalid"
+        ),
+        (
+            RUNTIME_STASH_MEASUREMENT_SLOT_OUT_OF_BOUNDS,
+            0x000E00B9,
+            "Runtime Error: Stash measurement slot out of bounds"
+        ),
+        (
+            RUNTIME_STASH_MEASUREMENT_SLOT_SIZE_ERROR,
+            0x000E00BA,
+            "Runtime Error: Stash measurement slot size error"
+        ),
         // FMC Errors
         (FMC_GLOBAL_NMI, 0x000F0001, "FMC Error: Global NMI"),
         (
@@ -2211,16 +2206,6 @@ impl CaliptraError {
             DRIVER_TRNG_UPDATE_NOT_SUPPORTED,
             0x00100003,
             "TRNG_EXT Error: Update not supported"
-        ),
-        (
-            DRIVER_SOC_IFC_INVALID_ICCM_REGION,
-            0x00100004,
-            "SOC_IFC driver Error: Invalid ICCM boot region"
-        ),
-        (
-            DRIVER_SOC_IFC_ICCM_REGION_COMMIT_FAILURE,
-            0x00100005,
-            "SOC_IFC driver Error: ICCM boot region commit failed"
         ),
         (
             DRIVER_SOC_IFC_INVALID_SOC_MANIFEST_SVN,
@@ -2553,21 +2538,6 @@ impl CaliptraError {
             ROM_INVALID_ROM_PERSISTENT_DATA_VERSION,
             0x01050012,
             "ROM Error: Invalid ROM persistent data version"
-        ),
-        (
-            ROM_ICCM_MEASUREMENT_UNSUPPORTED,
-            0x01050013,
-            "ROM Error: ICCM measurement unavailable for production passive mode"
-        ),
-        (
-            ROM_ICCM_MEASUREMENT_MISMATCH,
-            0x01050014,
-            "ROM Error: Hardware ICCM write measurement mismatch"
-        ),
-        (
-            ROM_ICCM_MEASUREMENT_TIMEOUT,
-            0x01050015,
-            "ROM Error: Hardware ICCM write measurement did not complete"
         ),
         (
             KAT_SHA256_DIGEST_FAILURE,

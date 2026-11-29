@@ -62,8 +62,6 @@ mod report_hek_metadata;
 mod ri_download_firmware;
 mod self_test;
 mod shutdown;
-#[cfg(not(feature = "stash-measurement-registers"))]
-mod stash_measurement;
 mod version;
 mod zeroize_uds_fe;
 
@@ -80,8 +78,6 @@ use report_hek_metadata::OcpLockReportHekMetadataCmd;
 use ri_download_firmware::RiDownloadFirmwareCmd;
 use self_test::{SelfTestGetResultsCmd, SelfTestStartCmd};
 use shutdown::ShutdownCmd;
-#[cfg(not(feature = "stash-measurement-registers"))]
-use stash_measurement::StashMeasurementCmd;
 use version::VersionCmd;
 use zeroize_uds_fe::ZeroizeUdsFeCmd;
 
@@ -222,8 +218,9 @@ impl FirmwareProcessor {
         )?;
         report_boot_status(FwProcessorExtendPcrComplete.into());
 
+        // Load the image, then verify the loaded ICCM contents against the manifest in DCCM.
         Self::load_image(manifest, txn.as_deref_mut(), &mut env.soc_ifc, &mut env.dma)?;
-        env.soc_ifc.set_iccm_lock(true);
+        crate::flow::loaded_image::verify_fmc_and_runtime(manifest, &mut env.sha2_512_384)?;
 
         // Complete the mailbox transaction indicating success.
         if let Some(ref mut txn) = txn {
@@ -274,7 +271,7 @@ impl FirmwareProcessor {
     /// This prevents a race condition where the SoC reads FW_ERROR_NON_FATAL
     /// immediately after the mailbox transaction fails,
     /// but before caliptra has set the FW_ERROR_NON_FATAL register.
-    #[cfg_attr(feature = "stash-measurement-registers", allow(unused_variables))]
+    #[allow(unused_variables)]
     fn process_mailbox_commands<'a>(
         soc_ifc: &mut SocIfc,
         mbox: &'a mut Mailbox,
@@ -320,10 +317,7 @@ impl FirmwareProcessor {
                     // failure) or by a manual complete call upon success.
                     let txn = ManuallyDrop::new(txn.start_txn());
                     let image_size_bytes = txn.dlen();
-                    if image_size_bytes == 0
-                        || image_size_bytes > IMAGE_BYTE_SIZE as u32
-                        || !image_size_bytes.is_multiple_of(4)
-                    {
+                    if image_size_bytes == 0 || image_size_bytes > IMAGE_BYTE_SIZE as u32 {
                         cprintln!("Invalid Image of size {} bytes", image_size_bytes);
                         return Err(CaliptraError::FW_PROC_INVALID_IMAGE_SIZE);
                     }
@@ -407,26 +401,6 @@ impl FirmwareProcessor {
                     }
                     CommandId::MLDSA87_SIGNATURE_VERIFY => {
                         MldsaVerifyCmd::execute(cmd_bytes, env.mldsa87, resp)?
-                    }
-                    #[cfg(not(feature = "stash-measurement-registers"))]
-                    CommandId::STASH_MEASUREMENT => {
-                        if persistent_data.rom.fht.meas_log_index == MEASUREMENT_MAX_COUNT as u32 {
-                            cprintln!("[fwproc] Max # of measurements received.");
-                            txn.complete(false)?;
-
-                            // Raise a fatal error on hitting the max. limit.
-                            // This ensures that any SOC ROM/FW couldn't send a stash measurement
-                            // that wasn't properly stored within Caliptra.
-                            return Err(CaliptraError::FW_PROC_MAILBOX_STASH_MEASUREMENT_MAX_LIMIT);
-                        }
-
-                        StashMeasurementCmd::execute(
-                            cmd_bytes,
-                            pcr_bank,
-                            env.sha2_512_384,
-                            persistent_data,
-                            resp,
-                        )?
                     }
                     CommandId::GET_IDEV_ECC384_CSR => {
                         GetIdevEcc384CsrCmd::execute(cmd_bytes, persistent_data, resp)?
@@ -959,7 +933,7 @@ impl FirmwareProcessor {
         );
 
         // Load FMC from MCU SRAM
-        let fmc_size_words = manifest.fmc.size as usize / 4;
+        let fmc_size_words = manifest.fmc.size.div_ceil(4) as usize;
         let fmc_words = unsafe {
             core::slice::from_raw_parts_mut(manifest.fmc.load_addr as *mut u32, fmc_size_words)
         };
@@ -973,7 +947,7 @@ impl FirmwareProcessor {
         );
 
         // Load Runtime from MCU SRAM
-        let runtime_size_words = manifest.runtime.size as usize / 4;
+        let runtime_size_words = manifest.runtime.size.div_ceil(4) as usize;
         let runtime_words = unsafe {
             core::slice::from_raw_parts_mut(
                 manifest.runtime.load_addr as *mut u32,

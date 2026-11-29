@@ -177,6 +177,7 @@ func (s *CptraModel) PowerOn() error {
 
 	bundleBuf.data = (*C.uchar)(cBundle)
 	bundleBuf.len = C.uintptr_t(len(fwBundle))
+	C.caliptra_assert_end_of_stash()
 	C.caliptra_upload_fw(&bundleBuf, false)
 
 	return nil
