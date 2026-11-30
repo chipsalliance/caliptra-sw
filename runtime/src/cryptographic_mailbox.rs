@@ -47,6 +47,7 @@ use caliptra_common::{
         MLKEM1024_SHARED_KEY_SIZE,
     },
 };
+use caliptra_drivers::sha2_512_384::ShaMode;
 use caliptra_drivers::{
     cmac_kdf, hkdf_expand, hkdf_extract, hmac_kdf,
     sha2_512_384::{Sha2DigestOpTrait, SHA512_BLOCK_BYTE_SIZE, SHA512_HASH_SIZE},
@@ -900,48 +901,43 @@ impl Commands {
         let start = u64::from(source);
         let len = u64::from(length);
         let soc_ifc = &drivers.soc_ifc;
-        if axi_range_overlaps(
-            start,
-            len,
-            soc_ifc.caliptra_base_axi_addr(),
-            CALIPTRA_AXI_APERTURE_SIZE,
-        ) || axi_range_overlaps(
-            start,
-            len,
-            soc_ifc.ocp_lock_get_key_release_addr(),
-            u64::from(soc_ifc.ocp_lock_get_key_size()),
-        ) {
+        let caliptra_base = soc_ifc.caliptra_base_axi_addr();
+        if axi_range_overlaps(start, len, caliptra_base, CALIPTRA_AXI_APERTURE_SIZE)
+            || axi_range_overlaps(
+                start,
+                len,
+                soc_ifc.ocp_lock_get_key_release_addr(),
+                u64::from(soc_ifc.ocp_lock_get_key_size()),
+            )
+        {
             return Err(CaliptraError::RUNTIME_CM_SHA_DMA_RANGE_NOT_ALLOWED);
         }
 
         let dma = DmaRecovery::new(
             soc_ifc.recovery_interface_base_addr().into(),
-            soc_ifc.caliptra_base_axi_addr().into(),
+            caliptra_base.into(),
             soc_ifc.mci_base_addr().into(),
             &drivers.dma,
         );
         let resp = mutrefbytes::<CmShaDmaResp>(resp)?;
         resp.hdr = MailboxRespHeaderVarSize::default();
-        if algorithm == CmHashAlgorithm::Sha384 {
-            let digest = dma.sha384_image(
-                &mut drivers.sha2_512_384_acc,
-                source,
-                length,
-                AesDmaMode::None,
-            )?;
-            resp.hash[..SHA384_DIGEST_BYTE_SIZE]
-                .copy_from_slice(&<[u8; SHA384_DIGEST_BYTE_SIZE]>::from(digest));
-            resp.hdr.data_len = SHA384_DIGEST_BYTE_SIZE as u32;
+        let mode = match algorithm {
+            CmHashAlgorithm::Sha384 => ShaMode::Sha384,
+            _ => ShaMode::Sha512,
+        };
+        let digest = dma.sha_image(
+            &mut drivers.sha2_512_384_acc,
+            source,
+            length,
+            AesDmaMode::None,
+            mode,
+        )?;
+        resp.hash = digest.into();
+        resp.hdr.data_len = if matches!(mode, ShaMode::Sha384) {
+            SHA384_DIGEST_BYTE_SIZE as u32
         } else {
-            let digest = dma.sha512_image(
-                &mut drivers.sha2_512_384_acc,
-                source,
-                length,
-                AesDmaMode::None,
-            )?;
-            resp.hash = digest.into();
-            resp.hdr.data_len = SHA512_DIGEST_BYTE_SIZE as u32;
-        }
+            SHA512_DIGEST_BYTE_SIZE as u32
+        };
         resp.partial_len()
     }
 

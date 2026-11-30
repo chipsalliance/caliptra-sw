@@ -16,6 +16,7 @@ Abstract:
 #![no_main]
 
 use caliptra_cfi_lib::CfiCounter;
+use caliptra_drivers::sha2_512_384::ShaMode;
 use caliptra_drivers::{
     AesDmaMode, Array4x16, AxiAddr, CaliptraError, Dma, DmaRecovery, Sha2_512_384, Sha2_512_384Acc,
     ShaAccLockState, SocIfc, StreamEndianness,
@@ -146,6 +147,27 @@ fn test_dma_sha384_empty_data() {
     assert_eq!(
         dma_digest, regular_digest,
         "DMA SHA384 result for empty data should match regular SHA384 result"
+    );
+    let full_digest = DmaRecovery::new(recovery_base, caliptra_base, AxiAddr::from(mci_base), &dma)
+        .sha_image(
+            &mut sha_acc,
+            0u32.into(),
+            0,
+            AesDmaMode::None,
+            ShaMode::Sha384,
+        )
+        .expect("Shared DMA SHA384 with empty data failed");
+    assert_eq!(&full_digest.0[..12], &regular_digest.0);
+    assert_eq!(&full_digest.0[12..], &[0; 4]);
+    assert_eq!(
+        DmaRecovery::new(recovery_base, caliptra_base, AxiAddr::from(mci_base), &dma).sha_image(
+            &mut sha_acc,
+            0u32.into(),
+            0,
+            AesDmaMode::None,
+            ShaMode::Sha512
+        ),
+        Err(CaliptraError::DRIVER_DMA_FIFO_INVALID_SIZE)
     );
 }
 

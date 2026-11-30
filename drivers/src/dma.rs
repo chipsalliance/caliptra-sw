@@ -12,6 +12,7 @@ Abstract:
 
 --*/
 
+use crate::sha2_512_384::ShaMode;
 use crate::{cprintln, Array4x12, Array4x16, Sha2_512_384Acc, ShaAccLockState, SocIfc};
 use bitfield::bitfield;
 use caliptra_api::mailbox::{
@@ -1505,68 +1506,11 @@ impl<'a> DmaRecovery<'a> {
         length: u32,
         aes_mode: AesDmaMode,
     ) -> CaliptraResult<Array4x12> {
-        #[cfg(feature = "fips-test-hooks")]
-        unsafe {
-            crate::FipsTestHook::error_if_hook_set(crate::FipsTestHook::SHA384_DIGEST_FAILURE)?
-        }
+        let full_digest = self.sha_image(sha_acc, source, length, aes_mode, ShaMode::Sha384)?;
+        let mut digest = Array4x12::default();
+        digest.0.copy_from_slice(&full_digest.0[..12]);
 
-        let source = source.checked_offset(0, length as u64)?;
-
-        // the hardware does not support hashing an empty stream
-        if length == 0 {
-            return Ok(SHA384_EMPTY);
-        }
-
-        // This is tricky, because we need to lock and write to several registers over DMA
-        // so that the AXI user is set correctly, but we want the guarantees of the
-        // Sha2_512_384Acc without making that too generic.
-
-        // Lock the SHA accelerator to ensure that the AXI user is set to the DMA user.
-        self.with_sha_acc(|dma_sha| {
-            if dma_sha.lock().read().lock() {
-                return Err(CaliptraError::DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED);
-            }
-
-            // we only use the raw SHA accelerator driver to get the digest at the end.
-            let mut acc_op = sha_acc
-                .try_start_operation(ShaAccLockState::AssumedLocked)?
-                .ok_or(CaliptraError::RUNTIME_INTERNAL)?;
-
-            dma_sha.mode().write(|w| {
-                w.endian_toggle(false) // false means swap endianness to match SHA engine
-                    .mode(|_| ShaCmdE::ShaStream384)
-            });
-
-            dma_sha.dlen().write(|_| length);
-
-            // Safety: the dma_sha is relative to 0, so we can use it to get the offset of the data in register.
-            let write_addr = self.caliptra_base + (dma_sha.datain().ptr as u32 as u64);
-
-            // feed the data into the SHA accelerator (split into <= 1 MiB
-            // DMA transfers; dlen/execute cover the full length).
-            self.chunked_sha_datain(source, length, write_addr, aes_mode)?;
-
-            dma_sha.execute().write(|w| w.execute(true));
-
-            let mut digest = Array4x12::default();
-
-            // this is read-only so is safe to do with acc_op
-            acc_op.stream_wait_for_done_384(&mut digest)?;
-            drop(acc_op); // this causes acc_op to try to drop the lock, but it will fail
-
-            // we have to release the SHA accelerator lock over DMA for it to take effect
-            dma_sha.lock().write(|w| w.lock(true));
-
-            #[cfg(feature = "fips-test-hooks")]
-            let digest = unsafe {
-                crate::FipsTestHook::corrupt_data_if_hook_set(
-                    crate::FipsTestHook::SHA384_CORRUPT_DIGEST,
-                    &digest,
-                )
-            };
-
-            Ok(digest)
-        })?
+        Ok(digest)
     }
 
     /// Hash an image using one four-byte DMA command per source word.
@@ -1647,21 +1591,52 @@ impl<'a> DmaRecovery<'a> {
         length: u32,
         aes_mode: AesDmaMode,
     ) -> CaliptraResult<Array4x16> {
+        let digest = self.sha_image(sha_acc, source, length, aes_mode, ShaMode::Sha512)?;
+        cprintln!(
+            "[dma-image] SHA512 image digest calculation: source = {:08x}{:08x}, length = {}",
+            source.hi,
+            source.lo,
+            length
+        );
+        Ok(digest)
+    }
+
+    /// Hash AXI memory with DMA. SHA-384 occupies the first 12 words; the last four are zero.
+    /// Empty SHA-384 returns its standard digest; empty SHA-512 is rejected before locking.
+    // Keep one DMA SHA implementation in firmware even when both algorithms are used.
+    #[inline(never)]
+    pub fn sha_image(
+        &self,
+        sha_acc: &'a mut Sha2_512_384Acc,
+        source: AxiAddr,
+        length: u32,
+        aes_mode: AesDmaMode,
+        mode: ShaMode,
+    ) -> CaliptraResult<Array4x16> {
         #[cfg(feature = "fips-test-hooks")]
         unsafe {
-            crate::FipsTestHook::error_if_hook_set(
-                crate::FipsTestHook::SHA2_512_384_ACC_DIGEST_512_FAILURE,
-            )?
+            crate::FipsTestHook::error_if_hook_set(match mode {
+                ShaMode::Sha384 => crate::FipsTestHook::SHA384_DIGEST_FAILURE,
+                ShaMode::Sha512 => crate::FipsTestHook::SHA2_512_384_ACC_DIGEST_512_FAILURE,
+            })?
         }
-
         let source = source.checked_offset(0, length as u64)?;
-
+        if length == 0 {
+            return match mode {
+                ShaMode::Sha384 => {
+                    let mut digest = Array4x16::default();
+                    digest.0[..12].copy_from_slice(&SHA384_EMPTY.0);
+                    Ok(digest)
+                }
+                ShaMode::Sha512 => Err(CaliptraError::DRIVER_DMA_FIFO_INVALID_SIZE),
+            };
+        }
         // This is tricky, because we need to lock and write to several registers over DMA
         // so that the AXI user is set correctly, but we want the guarantees of the
         // Sha2_512_384Acc without making that too generic.
 
         // Lock the SHA accelerator to ensure that the AXI user is set to the DMA user.
-        self.with_sha_acc(|dma_sha| {
+        let mut digest = self.with_sha_acc(|dma_sha| {
             if dma_sha.lock().read().lock() {
                 return Err(CaliptraError::DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED);
             }
@@ -1673,19 +1648,14 @@ impl<'a> DmaRecovery<'a> {
 
             dma_sha.mode().write(|w| {
                 w.endian_toggle(false) // false means swap endianness to match SHA engine
-                    .mode(|_| ShaCmdE::ShaStream512)
+                    .mode(|_| match mode {
+                        ShaMode::Sha384 => ShaCmdE::ShaStream384,
+                        ShaMode::Sha512 => ShaCmdE::ShaStream512,
+                    })
             });
             dma_sha.dlen().write(|_| length);
             // Safety: the dma_sha is relative to 0, so we can use it to get the offset of the data in register.
             let write_addr = self.caliptra_base + (dma_sha.datain().ptr as u32 as u64);
-
-            // stream the data in to the SHA accelerator
-            cprintln!(
-                "[dma-image] SHA512 image digest calculation: source = {:08x}{:08x}, length = {}",
-                source.hi,
-                source.lo,
-                length
-            );
 
             // feed the data into the SHA accelerator (split into <= 1 MiB
             // DMA transfers; dlen/execute cover the full length).
@@ -1694,22 +1664,38 @@ impl<'a> DmaRecovery<'a> {
             dma_sha.execute().write(|w| w.execute(true));
 
             let mut digest = Array4x16::default();
+            // Both modes expose this digest bank; SHA-384 uses only its first 12 words.
             acc_op.stream_wait_for_done_512(&mut digest)?;
             drop(acc_op); // this causes acc_op to try to drop the lock, but it will fail
 
             // we have to release the SHA accelerator lock over DMA for it to take effect
             dma_sha.lock().write(|w| w.lock(true));
 
-            #[cfg(feature = "fips-test-hooks")]
-            let digest = unsafe {
-                crate::FipsTestHook::corrupt_data_if_hook_set(
+            Ok(digest)
+        })??;
+        if matches!(mode, ShaMode::Sha384) {
+            digest.0[12..].fill(0);
+        }
+        #[cfg(feature = "fips-test-hooks")]
+        let digest = unsafe {
+            match mode {
+                ShaMode::Sha384 => {
+                    let mut partial = Array4x12::default();
+                    partial.0.copy_from_slice(&digest.0[..12]);
+                    let partial = crate::FipsTestHook::corrupt_data_if_hook_set(
+                        crate::FipsTestHook::SHA384_CORRUPT_DIGEST,
+                        &partial,
+                    );
+                    digest.0[..12].copy_from_slice(&partial.0);
+                    digest
+                }
+                ShaMode::Sha512 => crate::FipsTestHook::corrupt_data_if_hook_set(
                     crate::FipsTestHook::SHA2_512_384_ACC_CORRUPT_DIGEST_512,
                     &digest,
-                )
-            };
-
-            Ok(digest)
-        })?
+                ),
+            }
+        };
+        Ok(digest)
     }
 }
 
