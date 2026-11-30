@@ -2615,7 +2615,7 @@ impl Commands {
         let (mut seed_d, mut seed_z) = Self::decrypt_mlkem_seeds(drivers, &cmd.cmk)?;
         let seeds = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
         let mut ml_kem = MlKem1024::new(drivers.abr.abr_reg());
-        let result = ml_kem.key_pair(seeds, None);
+        let result = ml_kem.key_pair(seeds, &mut drivers.trng, None);
         seed_d.zeroize();
         seed_z.zeroize();
         let (encaps_key, mut decaps_key) = result?;
@@ -2663,6 +2663,7 @@ impl Commands {
         let result = ml_kem.encapsulate(
             &encaps_key,
             MlKem1024MessageSource::Array(&message),
+            &mut drivers.trng,
             MlKem1024SharedKeyOut::Array(&mut shared_key),
         );
         message.zeroize();
@@ -2715,6 +2716,7 @@ impl Commands {
         let result = ml_kem.keygen_decapsulate(
             seeds,
             &ciphertext,
+            &mut drivers.trng,
             MlKem1024SharedKeyOut::Array(&mut shared_key),
         );
         seed_d.zeroize();
