@@ -15,7 +15,7 @@ Abstract:
 
 use crate::{
     cprintln, Array4x16, CaliptraError, CaliptraResult, LEArray4x8, MlKem1024, MlKem1024Seeds,
-    MlKem1024SharedKey, MlKem1024SharedKeyOut, Sha2_512_384,
+    MlKem1024SharedKey, MlKem1024SharedKeyOut, Sha2_512_384, Trng,
 };
 use caliptra_registers::sha512::Sha512Reg;
 use zerocopy::IntoBytes;
@@ -64,22 +64,23 @@ const KAT_IMPLICIT_REJECTION_SK_DIGEST: Array4x16 = Array4x16::new([
     0x61555123, 0xD23478D5, 0xD3EF4509, 0x20220C1A, 0xC6C704CD, 0x5BACF127, 0xB9798D1A, 0x9949F03C,
 ]);
 
-pub fn execute_mlkem1024_kat(mlkem: &mut MlKem1024<'_>) -> CaliptraResult<()> {
+pub fn execute_mlkem1024_kat(mlkem: &mut MlKem1024<'_>, trng: &mut Trng) -> CaliptraResult<()> {
     cprintln!("[kat] MLKEM1024");
     let mut sha2 = unsafe { Sha2_512_384::new(Sha512Reg::new()) };
 
-    kat_keygen_encaps_decaps(mlkem, &mut sha2)?;
+    kat_keygen_encaps_decaps(mlkem, trng, &mut sha2)?;
     Ok(())
 }
 
 fn kat_keygen_encaps_decaps(
     mlkem: &mut MlKem1024<'_>,
+    trng: &mut Trng,
     sha2: &mut Sha2_512_384,
 ) -> CaliptraResult<()> {
     // Generate keypair from seeds
     let seeds = MlKem1024Seeds::Arrays(&KEYGEN_SEED_D, &KEYGEN_SEED_Z);
     let (ek, dk) = mlkem
-        .key_pair(seeds, None)
+        .key_pair(seeds, trng, None)
         .map_err(|_| CaliptraError::KAT_MLKEM1024_KEY_PAIR_GENERATE_FAILURE)?;
 
     // Verify keygen outputs via SHA-512 digests
@@ -97,6 +98,7 @@ fn kat_keygen_encaps_decaps(
         .encapsulate(
             &ek,
             &ENCAPS_M,
+            trng,
             MlKem1024SharedKeyOut::Array(&mut shared_key_enc),
         )
         .map_err(|_| CaliptraError::KAT_MLKEM1024_ENCAPSULATE_FAILURE)?;
@@ -122,6 +124,7 @@ fn kat_keygen_encaps_decaps(
     mlkem.decapsulate(
         &dk,
         &ciphertext,
+        trng,
         MlKem1024SharedKeyOut::Array(&mut shared_key_dec),
     )?;
 
@@ -138,6 +141,7 @@ fn kat_keygen_encaps_decaps(
     mlkem.decapsulate(
         &dk,
         &ciphertext,
+        trng,
         MlKem1024SharedKeyOut::Array(&mut shared_key_dec),
     )?;
 
