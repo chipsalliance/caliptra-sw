@@ -1963,6 +1963,12 @@ impl Commands {
 
         let resp = mutrefbytes::<CmEcdhFinishResp>(resp)?;
         resp.hdr = MailboxRespHeader::default();
+        // The output is the raw shared secret. Only an HMAC CMK can be passed to a KDF
+        // (SP 800-56A section 5.8); any other usage makes it an operational key directly.
+        if key_usage != CmKeyUsage::Hmac {
+            resp.hdr.fips_status =
+                MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET;
+        }
         resp.output = transmute!(encrypted_cmk);
         Ok(core::mem::size_of::<CmEcdhFinishResp>())
     }

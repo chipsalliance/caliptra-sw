@@ -137,6 +137,9 @@ MLDSA and ECDSA keys managed by DPE use the separate `ECDSA384_SIGNATURE_VERIFY`
 * [OCP Attestation v1.1](https://docs.google.com/document/d/1wA0hbJdtCpcQ1NvsVsYr2IeCkwQbgC7e/edit)
 * [RFC 5869 (HKDF)](https://www.rfc-editor.org/rfc/rfc5869.html)
 * [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) Section 7.4.2 & IEEE 1363 (TLS ECDH secret derivation)
+* [NIST SP 800-56A Rev. 3](https://doi.org/10.6028/NIST.SP.800-56Ar3) Section 5.8 (key derivation from an ECDH shared secret)
+* [NIST SP 800-56C Rev. 2](https://doi.org/10.6028/NIST.SP.800-56Cr2) Section 5 (extraction-then-expansion key derivation)
+* [FIPS 140-3 Implementation Guidance](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf) D.F and 2.4.B (key agreement methods and approved protocol KDFs)
 
 ### Contexts
 
@@ -2935,6 +2938,14 @@ The incoming exchange data MUST be the concatenation of the x- and y- coordinate
 
 The produced shared secret is 384 bits.
 
+The output CMK holds the raw shared secret, which must go through a key derivation function before it is used as a key:
+
+* [NIST SP 800-56A Rev. 3, Section 5.8](https://doi.org/10.6028/NIST.SP.800-56Ar3) requires that the shared secret is used only by an approved key-derivation method and for no other purpose.
+* [NIST SP 800-56C Rev. 2, Section 5](https://doi.org/10.6028/NIST.SP.800-56Cr2) specifies the approved extraction-then-expansion method, of which HKDF ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html)) is a version.
+* [FIPS 140-3 Implementation Guidance, D.F](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf) requires the key derivation function of a key agreement scheme to comply with SP 800-56C or to be one of the protocol KDFs listed in IG 2.4.B, which includes the SPDM key schedule.
+
+Request the HMAC key usage and pass the output CMK to `CM_HKDF_EXTRACT`, followed by `CM_HKDF_EXPAND`, to derive keys for other usages. For any other key usage the shared secret becomes an operational key directly, and the command reports `FIPS_NOT_APPROVED_UNDERIVED_SHARED_SECRET`.
+
 Command Code: `0x434D_4546` ("CMEF")
 
 *Table: `CM_ECDH_FINISH` input arguments*
@@ -2951,7 +2962,7 @@ The context used as an input is the same as the output context from `CM_ECDH_GEN
 | **Name**    | **Type** | **Description**                 |
 | ----------- | -------- | ------------------------------- |
 | chksum      | u32      |                                 |
-| fips_status | u32      | FIPS approved or an error       |
+| fips_status | u32      | `FIPS_APPROVED` if the key usage is HMAC, otherwise `FIPS_NOT_APPROVED_UNDERIVED_SHARED_SECRET` |
 | output CMK  | CMK      | Output CMK of the shared secret |
 
 
@@ -3569,6 +3580,7 @@ For successful commands, the firmware responds with a FIPS status indicating whe
 | --------------- | --------------------------- | --------------------------------------------------- |
 | `FIPS_APPROVED` | `0x0000_0000`               | Status of command is FIPS approved                  |
 | `FIPS_NOT_APPROVED_USER_SUPPLIED_DIGEST` | `0x5553_5244` | Command is not FIPS approved because the caller supplied the digest instead of the raw message |
+| `FIPS_NOT_APPROVED_UNDERIVED_SHARED_SECRET` | `0x5544_5353` | Command is not FIPS approved because an ECDH shared secret was output as a non-HMAC key without key derivation |
 | `RESERVED`      | `0x0000_0002 - 0xFFFF_FFFF` | Other values reserved, will not be sent by Caliptra |
 
 ## Runtime Firmware updates

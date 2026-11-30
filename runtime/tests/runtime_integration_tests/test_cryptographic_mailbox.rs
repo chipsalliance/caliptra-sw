@@ -2477,7 +2477,7 @@ fn test_ecdh() {
     let resp = CmEcdhFinishResp::ref_from_bytes(resp_bytes.as_slice()).unwrap();
     assert_eq!(
         resp.hdr.fips_status,
-        MailboxRespHeader::FIPS_STATUS_APPROVED
+        MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET
     );
     let cmk = &resp.output;
 
@@ -2497,6 +2497,59 @@ fn test_ecdh() {
     // check that ciphertext and tags match, meaning the shared secret is the same on both sides
     assert_eq!(ciphertext, rciphertext);
     assert_eq!(tag, rtag);
+}
+
+#[test]
+fn test_ecdh_finish_fips_status() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let generate = |model: &mut DefaultHwModel| {
+        let mut req = MailboxReq::CmEcdhGenerate(CmEcdhGenerateReq::default());
+        req.populate_chksum().unwrap();
+        let resp_bytes = model
+            .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+            .unwrap()
+            .expect("Should have gotten a response");
+        CmEcdhGenerateResp::read_from_bytes(resp_bytes.as_slice()).unwrap()
+    };
+
+    let peer = generate(&mut model);
+
+    for (key_usage, expected_fips_status) in [
+        (CmKeyUsage::Hmac, MailboxRespHeader::FIPS_STATUS_APPROVED),
+        (
+            CmKeyUsage::Aes,
+            MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET,
+        ),
+        (
+            CmKeyUsage::Ecdsa,
+            MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET,
+        ),
+        (
+            CmKeyUsage::Mldsa,
+            MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET,
+        ),
+        (
+            CmKeyUsage::Mlkem,
+            MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET,
+        ),
+    ] {
+        let ours = generate(&mut model);
+        let mut finish = MailboxReq::CmEcdhFinish(CmEcdhFinishReq {
+            context: ours.context,
+            key_usage: key_usage.into(),
+            incoming_exchange_data: peer.exchange_data,
+            ..Default::default()
+        });
+        finish.populate_chksum().unwrap();
+        let resp_bytes = model
+            .mailbox_execute(finish.cmd_code().into(), finish.as_bytes().unwrap())
+            .unwrap()
+            .expect("Should have gotten a response");
+        let resp = CmEcdhFinishResp::ref_from_bytes(resp_bytes.as_slice()).unwrap();
+        assert_eq!(resp.hdr.fips_status, expected_fips_status);
+    }
 }
 
 // We can't do HMAC-SHA-512 on a 384-bit key in HW.
