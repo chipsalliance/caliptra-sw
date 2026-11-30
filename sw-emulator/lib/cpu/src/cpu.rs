@@ -23,6 +23,7 @@ use bit_vec::BitVec;
 use caliptra_emu_bus::{Bus, BusError, Clock, Event, TimerAction};
 use caliptra_emu_types::{RvAddr, RvData, RvException, RvSize};
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
 use std::rc::Rc;
@@ -308,6 +309,10 @@ pub struct Cpu<TBus: Bus> {
     /// Tracks ExtInt events that were deferred while interrupts were masked.
     deferred_ext_int: [bool; 256],
 
+    /// Interrupt actions that fired while they could not be taken. They are
+    /// due again on the next step.
+    deferred_actions: Vec<TimerAction>,
+
     /// Halted state
     halted: bool,
 
@@ -398,6 +403,7 @@ impl<TBus: Bus> Cpu<TBus> {
             global_int_en: false,
             ext_int_en: false,
             deferred_ext_int: [false; 256],
+            deferred_actions: Vec::new(),
             halted: false,
             // TODO: Pass in code_coverage from the outside (as caliptra-emu-cpu
             // isn't supposed to know anything about the caliptra memory map)
@@ -845,11 +851,46 @@ impl<TBus: Bus> Cpu<TBus> {
 
     /// Step a single instruction
     pub fn step(&mut self, instr_tracer: Option<&mut InstrTracer>) -> StepAction {
-        let mut fired_action_types: Vec<TimerAction> = self
+        let fired_actions = self
             .clock
-            .increment_and_process_timer_actions(1, &mut self.bus)
-            .into_iter()
-            .collect();
+            .increment_and_process_timer_actions(1, &mut self.bus);
+        if !fired_actions.is_empty() || !self.deferred_actions.is_empty() {
+            if let Some(step_action) = self.handle_timer_actions(fired_actions) {
+                return step_action;
+            }
+        }
+
+        // handle incoming events for this CPU that might be necessary even if we are halted,
+        // such as writes to our memory
+        self.handle_incoming_events();
+
+        // We are in a halted state. Don't continue executing but poll the bus for interrupts
+        if self.halted {
+            self.set_next_pc(self.pc);
+            return StepAction::Continue;
+        }
+
+        let action = match self.exec_instr(instr_tracer) {
+            Ok(result) => result,
+            Err(exception) => self.handle_exception(exception),
+        };
+
+        // handle incoming events at this point, if there are any
+        self.handle_incoming_events();
+        action
+    }
+
+    /// Handle the timer actions that fired on this step, and the interrupt
+    /// actions deferred by the previous one. Returns the step's result if one
+    /// of them took an interrupt.
+    #[cold]
+    fn handle_timer_actions(&mut self, fired_actions: HashSet<TimerAction>) -> Option<StepAction> {
+        let mut fired_action_types: Vec<TimerAction> = std::mem::take(&mut self.deferred_actions);
+        for action in fired_actions {
+            if !fired_action_types.contains(&action) {
+                fired_action_types.push(action);
+            }
+        }
         fired_action_types.sort_by_key(|a| -a.priority());
         let mut step_action = None;
         let mut saved = vec![];
@@ -922,37 +963,17 @@ impl<TBus: Bus> Cpu<TBus> {
             }
         }
 
+        // Interrupt actions that could not be taken are due again on the
+        // next step. They need nothing from the clock or the bus, so they
+        // are kept here instead of being scheduled on the clock every cycle.
+        self.deferred_actions = saved;
         // reschedule actions that were not processed
-        for action in saved {
-            self.clock.timer().schedule_action_in(1, action);
-        }
         for action in fired_action_types {
             self.clock.timer().schedule_action_in(1, action);
         }
 
         // if we already processed an interrupt, then return immediately
-        if let Some(returned_action) = step_action {
-            return returned_action;
-        }
-
-        // handle incoming events for this CPU that might be necessary even if we are halted,
-        // such as writes to our memory
-        self.handle_incoming_events();
-
-        // We are in a halted state. Don't continue executing but poll the bus for interrupts
-        if self.halted {
-            self.set_next_pc(self.pc);
-            return StepAction::Continue;
-        }
-
-        let action = match self.exec_instr(instr_tracer) {
-            Ok(result) => result,
-            Err(exception) => self.handle_exception(exception),
-        };
-
-        // handle incoming events at this point, if there are any
-        self.handle_incoming_events();
-        action
+        step_action
     }
 
     fn handle_internal_timer_local_interrupt(&mut self, timer_id: u8) -> StepAction {
@@ -2169,5 +2190,42 @@ mod tests {
         assert_eq!(cpu.external_int_counter, 1);
         // the timer value should now be 0
         assert_eq!(cpu.csrs.internal_timers.read_mitcnt0(), 0);
+    }
+
+    #[test]
+    fn test_masked_interrupt_is_taken_when_unmasked() {
+        const RV32_NO_OP: u32 = 0x00000013;
+
+        let clock = Rc::new(Clock::new());
+        let timer = Timer::new(&clock);
+        let mut bus = DynamicBus::new();
+        let rom = Rom::new(
+            std::iter::repeat_n(RV32_NO_OP, 256)
+                .flat_map(u32::to_le_bytes)
+                .collect(),
+        );
+        bus.attach_dev("ROM", 0..=0x3ff, Box::new(rom)).unwrap();
+
+        let pic = Rc::new(Pic::new());
+        let args = CpuArgs::default();
+        let mut cpu = Cpu::new(bus, clock.clone(), pic, args, Rc::new(Cell::new(0)));
+        cpu.csrs.internal_timers.write_mitcnt(0, 100);
+        timer.schedule_action_in(1, TimerAction::InternalTimerLocalInterrupt { timer_id: 0 });
+
+        // Global interrupts are off, so the interrupt stays pending.
+        for _ in 0..10 {
+            assert_eq!(cpu.step(None), StepAction::Continue);
+        }
+        assert_eq!(cpu.internal_timer_local_int_counter, 0);
+        assert_eq!(cpu.read_pc(), 40);
+
+        cpu.global_int_en = true;
+        assert_eq!(cpu.step(None), StepAction::Continue);
+        assert_eq!(cpu.internal_timer_local_int_counter, 1);
+
+        // It is taken once.
+        cpu.global_int_en = true;
+        assert_eq!(cpu.step(None), StepAction::Continue);
+        assert_eq!(cpu.internal_timer_local_int_counter, 1);
     }
 }
