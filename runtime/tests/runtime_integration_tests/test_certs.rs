@@ -25,6 +25,7 @@ use caliptra_dpe::{
     context::ContextHandle,
     response::{CertifyKeyResp, Response},
 };
+use caliptra_drivers::soc_ifc::stash_measurement::StashMeasurementData;
 use caliptra_error::CaliptraError;
 use caliptra_hw_model::{BootParams, DefaultHwModel, Fuses, HwModel, InitParams};
 use caliptra_image_types::FwVerificationPqcKeyType;
@@ -578,8 +579,8 @@ fn cold_reset(
 }
 
 // Provide a measurement to Caliptra using each of the 3 methods
-//      1. Stash measurement at ROM
-//      2. Stash measurement at runtime
+//      1. Stash measurement via register bank (drained at runtime)
+//      2. Stash measurement at runtime (mailbox)
 //      3. DPE derive context (at runtime)
 // Confirm the resulting DPE leaf cert is identical in all three cases
 #[test]
@@ -610,8 +611,8 @@ pub fn test_all_measurement_apis() {
         .unwrap();
 
         //
-        // 1. ROM STASH MEASUREMENT
-        //      Stash a measurement, boot to runtime, then get the DPE cert
+        // 1. STASH MEASUREMENT REGISTER BANK
+        //      Stash a measurement in the register bank, boot to runtime, then get the DPE cert
         //      Start with a fresh cold boot for each method
         //
         let fuses = Fuses {
@@ -630,6 +631,32 @@ pub fn test_all_measurement_apis() {
         )
         .unwrap();
 
+        let stash_measurement_entry = StashMeasurementData {
+            metadata: tci_type,
+            measurement: measurement.0,
+            context: [0u8; 48],
+            svn: 0.into(),
+        };
+        hw.write_stash_measurement_bank(0, stash_measurement_entry.as_bytes())
+            .unwrap();
+        hw.assert_end_of_stash();
+
+        // Get to runtime
+        crate::common::test_upload_firmware(&mut hw, &fw_image, *pqc_key_type);
+        hw.step_until(|m| m.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+
+        // Get DPE cert
+        let dpe_cert_resp = get_dpe_leaf_cert(&mut hw);
+        let stash_reg_dpe_cert = &dpe_cert_resp.cert[..dpe_cert_resp.header.cert_size as usize];
+
+        //
+        // 2. RUNTIME STASH MEASUREMENT
+        //      Boot to runtime, stash a measurement, then get the DPE cert
+        //      Start with a fresh cold boot for each method
+        //
+        hw = cold_reset(hw, &rom, &fw_image, *pqc_key_type);
+        hw.step_until(|m| m.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+
         // Send the stash measurement command
         let mut stash_measurement_payload = MailboxReq::StashMeasurement(StashMeasurementReq {
             hdr: MailboxReqHeader {
@@ -643,31 +670,6 @@ pub fn test_all_measurement_apis() {
             ..Default::default()
         });
         stash_measurement_payload.populate_chksum().unwrap();
-        let _resp = hw
-            .mailbox_execute(
-                u32::from(CommandId::STASH_MEASUREMENT),
-                stash_measurement_payload.as_bytes().unwrap(),
-            )
-            .unwrap()
-            .unwrap();
-
-        // Get to runtime
-        crate::common::test_upload_firmware(&mut hw, &fw_image, *pqc_key_type);
-        hw.step_until(|m| m.soc_ifc().cptra_flow_status().read().ready_for_runtime());
-
-        // Get DPE cert
-        let dpe_cert_resp = get_dpe_leaf_cert(&mut hw);
-        let rom_stash_dpe_cert = &dpe_cert_resp.cert[..dpe_cert_resp.header.cert_size as usize];
-
-        //
-        // 2. RUNTIME STASH MEASUREMENT
-        //      Boot to runtime, stash a measurement, then get the DPE cert
-        //      Start with a fresh cold boot for each method
-        //
-        hw = cold_reset(hw, &rom, &fw_image, *pqc_key_type);
-        hw.step_until(|m| m.soc_ifc().cptra_flow_status().read().ready_for_runtime());
-
-        // Send the stash measurement command
         let _resp = hw
             .mailbox_execute(
                 u32::from(CommandId::STASH_MEASUREMENT),
@@ -718,13 +720,7 @@ pub fn test_all_measurement_apis() {
         // COMPARE CERTS
         // Certs should be exactly the same regardless of method
         //
-        if hw.subsystem_mode() {
-            // Subsystem will measure & store MCU FW _after_ booting into runtime.
-            // This means the certificate won't match the cert produced with the ROM stashed measurement because the ROM measurement is _before_ the MCU FW measurement.
-            assert_eq!(derive_context_dpe_cert, rt_stash_dpe_cert);
-        } else {
-            assert_eq!(rom_stash_dpe_cert, rt_stash_dpe_cert);
-            assert_eq!(rom_stash_dpe_cert, derive_context_dpe_cert);
-        }
+        assert_eq!(stash_reg_dpe_cert, rt_stash_dpe_cert);
+        assert_eq!(stash_reg_dpe_cert, derive_context_dpe_cert);
     }
 }
