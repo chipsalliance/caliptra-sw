@@ -163,7 +163,8 @@ Internally, the unecrypted CMKs have the following structure:
 
 | **Name**      | **Bits** | **Description**                        |
 | ------------- | -------- | -------------------------------------- |
-| version       | 16       | CMK version. Currently always 1.       |
+| version       | 16       | Bits 0-14: CMK version. Currently always 1. |
+|               |          | Bit 15: the key material is an ECDH shared secret that has not been through a KDF |
 | length        | 16       | how many bits of key material are used |
 | key usage     | 8        | represents which kind of key this is   |
 | id            | 24       | ID number                              |
@@ -2460,7 +2461,8 @@ The encrypted and authenticated context's internal structure will be:
 | mode           | u32      |                                |
 | key            | u8[32]   |                                |
 | iv             | u8[16]   |                                |
-| reserved       | u8[76]   | Reserved for additional fields |
+| flags          | u8       | Bit 0: the key is an ECDH shared secret that has not been through a KDF |
+| reserved       | u8[75]   | Reserved for additional fields |
 
 The size of the (encrypted) context is always exactly 156 bytes,
 and we will use the type `AES_CONTEXT` to represent `u8[156]`.
@@ -2600,7 +2602,8 @@ The encrypted and authenticated context's internal structure will be:
 | GHASH state    | u8[16]   |                             |
 | current length | u32      | value mod 16 is buffer size |
 | buffer         | u8[16]   |                             |
-| reserved       | u8[16]   |                             |
+| flags          | u32      | Bit 0: the key is an ECDH shared secret that has not been through a KDF |
+| reserved       | u8[12]   |                             |
 
 The size of the (encrypted) context is always exactly 128 bytes,
 and we will use the type `AES_GCM_CONTEXT` to represent `u8[128]` below.
@@ -2944,7 +2947,7 @@ The output CMK holds the raw shared secret, which must go through a key derivati
 * [NIST SP 800-56C Rev. 2, Section 5](https://doi.org/10.6028/NIST.SP.800-56Cr2) specifies the approved extraction-then-expansion method, of which HKDF ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html)) is a version.
 * [FIPS 140-3 Implementation Guidance, D.F](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf) requires the key derivation function of a key agreement scheme to comply with SP 800-56C or to be one of the protocol KDFs listed in IG 2.4.B, which includes the SPDM key schedule.
 
-Request the HMAC key usage and pass the output CMK to `CM_HKDF_EXTRACT`, followed by `CM_HKDF_EXPAND`, to derive keys for other usages. For any other key usage the shared secret becomes an operational key directly, and the command reports `FIPS_NOT_APPROVED_UNDERIVED_SHARED_SECRET`.
+Request the HMAC key usage and pass the output CMK to `CM_HKDF_EXTRACT`, followed by `CM_HKDF_EXPAND`, to derive keys for other usages. For any other key usage the shared secret becomes an operational key directly. This command then reports `FIPS_NOT_APPROVED_UNDERIVED_SHARED_SECRET`, and so does every later command that uses the output CMK or a context created from it. `CM_DELETE` is the exception, because it does not use the key.
 
 Command Code: `0x434D_4546` ("CMEF")
 
@@ -3580,7 +3583,7 @@ For successful commands, the firmware responds with a FIPS status indicating whe
 | --------------- | --------------------------- | --------------------------------------------------- |
 | `FIPS_APPROVED` | `0x0000_0000`               | Status of command is FIPS approved                  |
 | `FIPS_NOT_APPROVED_USER_SUPPLIED_DIGEST` | `0x5553_5244` | Command is not FIPS approved because the caller supplied the digest instead of the raw message |
-| `FIPS_NOT_APPROVED_UNDERIVED_SHARED_SECRET` | `0x5544_5353` | Command is not FIPS approved because an ECDH shared secret was output as a non-HMAC key without key derivation |
+| `FIPS_NOT_APPROVED_UNDERIVED_SHARED_SECRET` | `0x5544_5353` | Command is not FIPS approved because it produced or used a non-HMAC key that is an ECDH shared secret without key derivation |
 | `RESERVED`      | `0x0000_0002 - 0xFFFF_FFFF` | Other values reserved, will not be sent by Caliptra |
 
 ## Runtime Firmware updates

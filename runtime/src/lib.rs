@@ -372,6 +372,10 @@ fn execute_command(
     // stage the response once on the stack
     let resp = &mut [0u8; MAX_RESP_SIZE][..];
 
+    drivers
+        .cryptographic_mailbox
+        .set_underived_shared_secret(false);
+
     let len = match CommandId::from(cmd_id) {
         CommandId::ACTIVATE_FIRMWARE => {
             activate_firmware::ActivateFirmwareCmd::execute(drivers, cmd_bytes, resp)
@@ -683,6 +687,13 @@ fn execute_command(
     if len > MAX_RESP_SIZE {
         // should be impossible
         return Err(CaliptraError::RUNTIME_INSUFFICIENT_MEMORY);
+    }
+
+    // A key that is an underived ECDH shared secret makes every command that uses it
+    // non-approved, whatever status the command handler reported.
+    if drivers.cryptographic_mailbox.underived_shared_secret() {
+        let hdr = mutrefbytes::<MailboxRespHeader>(resp)?;
+        hdr.fips_status = MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET;
     }
 
     let mbox = &mut drivers.mbox;

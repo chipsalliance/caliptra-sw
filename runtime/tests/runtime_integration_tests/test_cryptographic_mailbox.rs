@@ -2407,7 +2407,7 @@ fn test_ecdh_context_authentication_failure() {
             &[],
             &plaintext,
             MAX_CMB_DATA_SIZE,
-            MailboxRespHeader::FIPS_STATUS_APPROVED,
+            MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET,
         );
         let (expected_tag, expected_ciphertext) =
             rustcrypto_gcm_encrypt(&shared_secret[..32], &iv, &[], &plaintext);
@@ -2489,7 +2489,7 @@ fn test_ecdh() {
         &[],
         &plaintext,
         MAX_CMB_DATA_SIZE,
-        MailboxRespHeader::FIPS_STATUS_APPROVED,
+        MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET,
     );
     // encrypt with RustCrypto and check if everything matches
     let (rtag, rciphertext) = rustcrypto_gcm_encrypt(&shared_secret[..32], &iv, &[], &plaintext);
@@ -2550,6 +2550,224 @@ fn test_ecdh_finish_fips_status() {
         let resp = CmEcdhFinishResp::ref_from_bytes(resp_bytes.as_slice()).unwrap();
         assert_eq!(resp.hdr.fips_status, expected_fips_status);
     }
+}
+
+/// Runs an ECDH exchange against a host-generated peer key. Returns the `CM_ECDH_FINISH`
+/// response and the shared secret computed by the peer.
+fn ecdh_exchange(model: &mut DefaultHwModel, key_usage: CmKeyUsage) -> (CmEcdhFinishResp, Vec<u8>) {
+    let mut ecdh_gen_req = MailboxReq::CmEcdhGenerate(CmEcdhGenerateReq::default());
+    ecdh_gen_req.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(
+            ecdh_gen_req.cmd_code().into(),
+            ecdh_gen_req.as_bytes().unwrap(),
+        )
+        .unwrap()
+        .expect("no response");
+    let ecdh_gen_resp = CmEcdhGenerateResp::read_from_bytes(resp_bytes.as_slice()).unwrap();
+
+    let mut bn_ctx = openssl::bn::BigNumContext::new().unwrap();
+    let curve = openssl::ec::EcGroup::from_curve_name(openssl::nid::Nid::SECP384R1).unwrap();
+    let mut caliptra_public = vec![4];
+
+    caliptra_public.extend_from_slice(&ecdh_gen_resp.exchange_data);
+    let caliptra_point =
+        openssl::ec::EcPoint::from_bytes(&curve, &caliptra_public, &mut bn_ctx).unwrap();
+    let caliptra_key = openssl::ec::EcKey::from_public_key(&curve, &caliptra_point).unwrap();
+    let caliptra_key = openssl::pkey::PKey::from_ec_key(caliptra_key).unwrap();
+
+    let peer_key = openssl::ec::EcKey::generate(&curve).unwrap();
+    let peer_public = peer_key
+        .public_key()
+        .to_bytes(
+            &curve,
+            openssl::ec::PointConversionForm::UNCOMPRESSED,
+            &mut bn_ctx,
+        )
+        .unwrap();
+    let peer_key = openssl::pkey::PKey::from_ec_key(peer_key).unwrap();
+    let mut deriver = openssl::derive::Deriver::new(&peer_key).unwrap();
+    deriver.set_peer(&caliptra_key).unwrap();
+    let shared_secret = deriver.derive_to_vec().unwrap();
+
+    let mut incoming_exchange_data = [0u8; CMB_ECDH_EXCHANGE_DATA_MAX_SIZE];
+    incoming_exchange_data.copy_from_slice(&peer_public[1..]);
+    let mut finish = MailboxReq::CmEcdhFinish(CmEcdhFinishReq {
+        context: ecdh_gen_resp.context,
+        key_usage: key_usage.into(),
+        incoming_exchange_data,
+        ..Default::default()
+    });
+    finish.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(finish.cmd_code().into(), finish.as_bytes().unwrap())
+        .unwrap()
+        .expect("no response");
+    let finish_resp = CmEcdhFinishResp::read_from_bytes(resp_bytes.as_slice()).unwrap();
+
+    (finish_resp, shared_secret)
+}
+
+// A key that is the raw ECDH shared secret must be reported as not FIPS approved
+// by every command that uses it, not only by CM_ECDH_FINISH.
+#[test]
+fn test_ecdh_underived_shared_secret_fips_status() {
+    const NOT_APPROVED: u32 = MailboxRespHeader::FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET;
+
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let (finish_resp, shared_secret) = ecdh_exchange(&mut model, CmKeyUsage::Aes);
+    assert_eq!(finish_resp.hdr.fips_status, NOT_APPROVED);
+    let cmk = &finish_resp.output;
+
+    // Split the data so that the init, update and final commands are all exercised.
+    let plaintext = [0x5a; 4 * AES_BLOCK_SIZE_BYTES];
+    let split = AES_BLOCK_SIZE_BYTES;
+
+    let (iv, tag, ciphertext) =
+        mailbox_gcm_encrypt(&mut model, cmk, &[], &plaintext, split, NOT_APPROVED);
+    let (expected_tag, expected_ciphertext) =
+        rustcrypto_gcm_encrypt(&shared_secret[..32], &iv, &[], &plaintext);
+    assert_eq!(ciphertext, expected_ciphertext);
+    assert_eq!(tag, expected_tag);
+
+    let (tag_verified, decrypted) = mailbox_gcm_decrypt(
+        &mut model,
+        cmk,
+        &iv,
+        &[],
+        &ciphertext,
+        &tag,
+        split,
+        NOT_APPROVED,
+    );
+    assert!(tag_verified);
+    assert_eq!(decrypted, plaintext);
+
+    for mode in [CmAesMode::Cbc, CmAesMode::Ctr] {
+        let (iv, ciphertext) =
+            mailbox_aes_encrypt(&mut model, cmk, &plaintext, split, mode, NOT_APPROVED);
+        let decrypted =
+            mailbox_aes_decrypt(&mut model, cmk, &iv, &ciphertext, split, mode, NOT_APPROVED);
+        assert_eq!(decrypted, plaintext);
+    }
+
+    // Deleting the key does not use it.
+    let mut delete = MailboxReq::CmDelete(CmDeleteReq {
+        hdr: MailboxReqHeader::default(),
+        cmk: cmk.clone(),
+    });
+    delete.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(u32::from(CommandId::CM_DELETE), delete.as_bytes().unwrap())
+        .unwrap()
+        .expect("no response");
+    let resp = MailboxRespHeader::ref_from_bytes(resp_bytes.as_slice()).unwrap();
+    assert_eq!(resp.fips_status, MailboxRespHeader::FIPS_STATUS_APPROVED);
+
+    let (finish_resp, _) = ecdh_exchange(&mut model, CmKeyUsage::Ecdsa);
+    assert_eq!(finish_resp.hdr.fips_status, NOT_APPROVED);
+    let mut public_key = MailboxReq::CmEcdsaPublicKey(CmEcdsaPublicKeyReq {
+        hdr: MailboxReqHeader::default(),
+        cmk: finish_resp.output.clone(),
+    });
+    public_key.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(
+            u32::from(CommandId::CM_ECDSA_PUBLIC_KEY),
+            public_key.as_bytes().unwrap(),
+        )
+        .unwrap()
+        .expect("no response");
+    let resp = CmEcdsaPublicKeyResp::ref_from_bytes(resp_bytes.as_slice()).unwrap();
+    assert_eq!(resp.hdr.fips_status, NOT_APPROVED);
+
+    // The status does not leak into commands that use other keys.
+    let imported_cmk = import_key(&mut model, &[0xaa; 32], CmKeyUsage::Aes);
+    mailbox_gcm_encrypt(
+        &mut model,
+        &imported_cmk,
+        &[],
+        &plaintext,
+        split,
+        MailboxRespHeader::FIPS_STATUS_APPROVED,
+    );
+}
+
+// A key derived from the ECDH shared secret with HKDF is FIPS approved.
+#[test]
+fn test_ecdh_hkdf() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let (finish_resp, shared_secret) = ecdh_exchange(&mut model, CmKeyUsage::Hmac);
+    assert_eq!(
+        finish_resp.hdr.fips_status,
+        MailboxRespHeader::FIPS_STATUS_APPROVED
+    );
+
+    let salt = [0u8; 48];
+    let salt_cmk = import_key(&mut model, &salt, CmKeyUsage::Hmac);
+    let mut extract = MailboxReq::CmHkdfExtract(CmHkdfExtractReq {
+        ikm: finish_resp.output.clone(),
+        hash_algorithm: CmHashAlgorithm::Sha384.into(),
+        salt: salt_cmk,
+        ..Default::default()
+    });
+    extract.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(
+            u32::from(CommandId::CM_HKDF_EXTRACT),
+            extract.as_bytes().unwrap(),
+        )
+        .unwrap()
+        .expect("no response");
+    let extract_resp = CmHkdfExtractResp::ref_from_bytes(resp_bytes.as_slice()).unwrap();
+    assert_eq!(
+        extract_resp.hdr.fips_status,
+        MailboxRespHeader::FIPS_STATUS_APPROVED
+    );
+
+    let label = b"test_ecdh_hkdf AES-256-GCM";
+    let mut expand = CmHkdfExpandReq {
+        prk: extract_resp.prk.clone(),
+        hash_algorithm: CmHashAlgorithm::Sha384.into(),
+        key_usage: CmKeyUsage::Aes.into(),
+        key_size: 32,
+        info_size: label.len() as u32,
+        ..Default::default()
+    };
+    expand.info[..label.len()].copy_from_slice(label);
+    let mut expand = MailboxReq::CmHkdfExpand(expand);
+    expand.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(
+            u32::from(CommandId::CM_HKDF_EXPAND),
+            expand.as_bytes().unwrap(),
+        )
+        .unwrap()
+        .expect("no response");
+    let expand_resp = CmHkdfExpandResp::ref_from_bytes(resp_bytes.as_slice()).unwrap();
+    assert_eq!(
+        expand_resp.hdr.fips_status,
+        MailboxRespHeader::FIPS_STATUS_APPROVED
+    );
+
+    let plaintext = [0x5a; AES_BLOCK_SIZE_BYTES];
+    let (iv, tag, ciphertext) = mailbox_gcm_encrypt(
+        &mut model,
+        &expand_resp.okm,
+        &[],
+        &plaintext,
+        MAX_CMB_DATA_SIZE,
+        MailboxRespHeader::FIPS_STATUS_APPROVED,
+    );
+    let key = rustcrypto_hkdf(CmHashAlgorithm::Sha384, &shared_secret, &salt, label);
+    let (expected_tag, expected_ciphertext) =
+        rustcrypto_gcm_encrypt(&key[..32], &iv, &[], &plaintext);
+    assert_eq!(ciphertext, expected_ciphertext);
+    assert_eq!(tag, expected_tag);
 }
 
 // We can't do HMAC-SHA-512 on a 384-bit key in HW.
