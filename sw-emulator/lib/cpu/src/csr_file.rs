@@ -218,6 +218,17 @@ impl CsrFn {
     }
 }
 
+/// The address range a PMP entry matches, and its configuration.
+#[derive(Clone, Copy)]
+struct PmpRegion {
+    /// First address in the range
+    bottom: u64,
+    /// One past the last address in the range
+    top: u64,
+    /// The entry's PMPiCFG
+    cfg: RvPmpiCfg,
+}
+
 /// Configuration and status register file
 pub struct CsrFile {
     /// CSRS
@@ -226,6 +237,10 @@ pub struct CsrFile {
     timer: Timer,
     /// Maximum set PMPCFGi register
     max_pmpcfgi: Option<usize>,
+    /// The PMP entries that are not off, in priority order. Decoded from the
+    /// PMPCFG and PMPADDR registers when they are written, so that checking
+    /// an address does not decode them again.
+    pmp_regions: Vec<PmpRegion>,
     /// Internal Timers
     pub(crate) internal_timers: InternalTimers,
     /// Reference to PIC
@@ -423,6 +438,7 @@ impl CsrFile {
             csrs,
             timer: Timer::new(&clock),
             max_pmpcfgi: None,
+            pmp_regions: Vec::new(),
             internal_timers: crate::internal_timers::InternalTimers::new(clock.clone()),
             pic,
         }
@@ -434,6 +450,7 @@ impl CsrFile {
             csr.reset();
         }
         self.max_pmpcfgi = None;
+        self.pmp_regions.clear();
     }
 
     /// Allow all reads from the given CSR
@@ -701,7 +718,8 @@ impl CsrFile {
             _ => return Ok(()),
         }
 
-        self.any_write(priv_mode, addr, pmpcfgi.0)
+        self.any_write(priv_mode, addr, pmpcfgi.0)?;
+        self.update_pmp_regions()
     }
 
     /// Perform a write to a PMPADDR register
@@ -733,7 +751,8 @@ impl CsrFile {
             }
         }
 
-        self.any_write(priv_mode, addr, val)
+        self.any_write(priv_mode, addr, val)?;
+        self.update_pmp_regions()
     }
 
     /// Read the specified PMPiCFG status register
@@ -760,37 +779,32 @@ impl CsrFile {
         Ok(result)
     }
 
-    /// Check if an address matches against one PMP register.
-    /// Return the first configuration register that does, or None.
-    ///
-    /// This function performs no other checks.
+    /// The address range that one PMP entry matches.
     ///
     /// # Arguments
     ///
-    /// * `pmpicfg` - PMPiCFG register to check
-    /// * `index` - index of PMPADDR register to check
-    /// * `addr` - Address to check
+    /// * `pmpicfg` - The entry's PMPiCFG register
+    /// * `index` - index of the entry's PMPADDR register
     ///
     /// # Return
     ///
-    /// * `true` if PMP entry matches, otherwise `false`
+    /// * The first address in the range and one past the last, or `None` if
+    ///   the entry is off
     ///
     /// # Error
     ///
     /// * `RvException` - Exception with cause `RvExceptionCause::IllegalRegister`
-    fn pmp_match_one_addr(
+    fn pmp_range(
         &self,
         pmpicfg: RvPmpiCfg,
         index: usize,
-        addr: RvAddr,
-    ) -> Result<bool, RvException> {
+    ) -> Result<Option<(u64, u64)>, RvException> {
         let addr_mode = pmpicfg.addr_mode();
         if addr_mode == RvPmpAddrMode::Off {
             // No need for additional checks
-            return Ok(false);
+            return Ok(None);
         }
 
-        let addr = addr as u64;
         let pmpaddr = self.any_read(RvPrivMode::M, Csr::PMPADDR_START + index as RvAddr)?;
         let pmpaddr_shift = (pmpaddr as u64) << 2;
         let addr_top;
@@ -821,7 +835,33 @@ impl CsrFile {
             }
             _ => unreachable!(),
         }
-        Ok(addr >= addr_bottom && addr < addr_top)
+        Ok(Some((addr_bottom, addr_top)))
+    }
+
+    /// Decode the PMPCFG and PMPADDR registers into `pmp_regions`.
+    ///
+    /// # Error
+    ///
+    /// * `RvException` - Exception with cause `RvExceptionCause::IllegalRegister`
+    fn update_pmp_regions(&mut self) -> Result<(), RvException> {
+        let mut regions = std::mem::take(&mut self.pmp_regions);
+        regions.clear();
+        // Ignore PMP if no registers are set
+        if let Some(max_pmpcfgi) = self.max_pmpcfgi {
+            for i in 0..=max_pmpcfgi {
+                let pmpcfgi =
+                    RvPmpCfgi(self.any_read(RvPrivMode::M, Csr::PMPCFG_START + i as RvAddr)?);
+                // The packed registers, in priority order
+                let cfgs = [pmpcfgi.r1(), pmpcfgi.r2(), pmpcfgi.r3(), pmpcfgi.r4()];
+                for (j, cfg) in cfgs.into_iter().enumerate() {
+                    if let Some((bottom, top)) = self.pmp_range(cfg, (i * 4) + j)? {
+                        regions.push(PmpRegion { bottom, top, cfg });
+                    }
+                }
+            }
+        }
+        self.pmp_regions = regions;
+        Ok(())
     }
 
     /// Check if an address matches against the PMP registers.
@@ -840,34 +880,14 @@ impl CsrFile {
     /// # Error
     ///
     /// * `RvException` - Exception with cause `RvExceptionCause::IllegalRegister`
+    #[inline]
     pub fn pmp_match_addr(&self, addr: RvAddr) -> Result<Option<RvPmpiCfg>, RvException> {
-        let max_pmpcfgi = match self.max_pmpcfgi {
-            // Optimisation: ignore PMP if no registers are set
-            None => return Ok(None),
-            Some(val) => val,
-        };
-
-        for i in 0..=max_pmpcfgi {
-            let pmpcfgi = RvPmpCfgi(self.any_read(RvPrivMode::M, Csr::PMPCFG_START + i as RvAddr)?);
-
-            let pmpicfg_1 = pmpcfgi.r1();
-            let pmpicfg_2 = pmpcfgi.r2();
-            let pmpicfg_3 = pmpcfgi.r3();
-            let pmpicfg_4 = pmpcfgi.r4();
-
-            // Check packed registers
-            if self.pmp_match_one_addr(pmpicfg_1, i * 4, addr)? {
-                return Ok(Some(pmpicfg_1));
-            } else if self.pmp_match_one_addr(pmpicfg_2, (i * 4) + 1, addr)? {
-                return Ok(Some(pmpicfg_2));
-            } else if self.pmp_match_one_addr(pmpicfg_3, (i * 4) + 2, addr)? {
-                return Ok(Some(pmpicfg_3));
-            } else if self.pmp_match_one_addr(pmpicfg_4, (i * 4) + 3, addr)? {
-                return Ok(Some(pmpicfg_4));
-            }
-        }
-
-        Ok(None)
+        let addr = addr as u64;
+        Ok(self
+            .pmp_regions
+            .iter()
+            .find(|region| addr >= region.bottom && addr < region.top)
+            .map(|region| region.cfg))
     }
 
     fn mitcnt_read(&self, priv_mode: RvPrivMode, addr: RvAddr) -> Result<RvData, RvException> {
@@ -1506,5 +1526,57 @@ mod tests {
             csrs.read(RvPrivMode::M, Csr::MCOUNTINHIBIT).ok(),
             Some(0x0000_007D)
         );
+    }
+
+    #[test]
+    fn test_pmp_match_follows_csr_writes() {
+        let clock = Rc::new(Clock::new());
+        let pic = Rc::new(Pic::new());
+        let mut csrs = CsrFile::new(clock, pic);
+        let cfg_at = |csrs: &CsrFile, addr: RvAddr| csrs.pmp_match_addr(addr).unwrap();
+        const NAPOT_RWX: u32 = 0x1f;
+        const TOR_RW: u32 = 0x0b;
+
+        assert_eq!(cfg_at(&csrs, 0x0040_0000), None);
+
+        // Entry 0: NAPOT, 0x0040_0000..0x0040_8000
+        csrs.write(RvPrivMode::M, Csr::PMPADDR_START, 0x0010_0fff)
+            .unwrap();
+        csrs.write(RvPrivMode::M, Csr::PMPCFG_START, NAPOT_RWX)
+            .unwrap();
+        assert_eq!(cfg_at(&csrs, 0x0040_0000), Some(RvPmpiCfg(0x1f)));
+        assert_eq!(cfg_at(&csrs, 0x0040_7fff), Some(RvPmpiCfg(0x1f)));
+        assert_eq!(cfg_at(&csrs, 0x0040_8000), None);
+
+        // Move entry 0 to 0x0080_0000..0x0080_8000
+        csrs.write(RvPrivMode::M, Csr::PMPADDR_START, 0x0020_0fff)
+            .unwrap();
+        assert_eq!(cfg_at(&csrs, 0x0040_0000), None);
+        assert_eq!(cfg_at(&csrs, 0x0080_0000), Some(RvPmpiCfg(0x1f)));
+
+        // Entry 1: TOR, from entry 0's address register to 0x0090_0000
+        csrs.write(RvPrivMode::M, Csr::PMPADDR_START + 1, 0x0090_0000 >> 2)
+            .unwrap();
+        csrs.write(RvPrivMode::M, Csr::PMPCFG_START, (TOR_RW << 8) | NAPOT_RWX)
+            .unwrap();
+        assert_eq!(cfg_at(&csrs, 0x0088_0000), Some(RvPmpiCfg(0x0b)));
+        assert_eq!(cfg_at(&csrs, 0x0090_0000), None);
+
+        // Entry 0's address register is also entry 1's lower bound. Entry 0
+        // becomes 0x0089_0000..0x0089_0008 and has priority there.
+        csrs.write(RvPrivMode::M, Csr::PMPADDR_START, 0x0089_0000 >> 2)
+            .unwrap();
+        assert_eq!(cfg_at(&csrs, 0x0088_0000), None);
+        assert_eq!(cfg_at(&csrs, 0x0089_0000), Some(RvPmpiCfg(0x1f)));
+        assert_eq!(cfg_at(&csrs, 0x0089_0100), Some(RvPmpiCfg(0x0b)));
+
+        // Turn entry 1 off
+        csrs.write(RvPrivMode::M, Csr::PMPCFG_START, NAPOT_RWX)
+            .unwrap();
+        assert_eq!(cfg_at(&csrs, 0x0089_0000), Some(RvPmpiCfg(0x1f)));
+        assert_eq!(cfg_at(&csrs, 0x0089_0100), None);
+
+        csrs.reset();
+        assert_eq!(cfg_at(&csrs, 0x0089_0000), None);
     }
 }
