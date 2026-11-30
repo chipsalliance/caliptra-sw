@@ -942,6 +942,7 @@ impl Abr {
 
     fn mldsa_zeroize(&mut self) {
         self.mldsa_ctrl.reg.set(0);
+        self.abr_entropy = Default::default();
         self.mldsa_seed = Default::default();
         self.mldsa_sign_rnd = Default::default();
         self.mldsa_msg = Default::default();
@@ -1333,6 +1334,7 @@ impl Abr {
 
     fn mlkem_zeroize(&mut self) {
         self.mlkem_ctrl.reg.set(0);
+        self.abr_entropy = Default::default();
         self.mlkem_seed_d = Default::default();
         self.mlkem_seed_z = Default::default();
         self.mlkem_shared_key = Default::default();
@@ -1396,6 +1398,7 @@ impl Abr {
     /// Called by Bus::warm_reset() to indicate a warm reset
     fn warm_reset(&mut self) {
         self.mldsa_zeroize();
+        self.mlkem_zeroize();
     }
 
     /// Called by Bus::update_reset() to indicate an update reset
@@ -2866,6 +2869,66 @@ mod tests {
             RvSize::Word,
             OFFSET_MLKEM_CONTROL,
             MlKemControl::CTRL::KEYGEN_DECAPS.into(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "ABR_ENTROPY registers must be written with non-zero values before MLKEM operations"
+    )]
+    fn test_mlkem_zeroize_clears_entropy() {
+        let clock = Clock::new();
+        let key_vault = KeyVault::new();
+        let sha512 = HashSha512::new(&clock, key_vault.clone());
+
+        let mut abr = Abr::new(&clock, key_vault, sha512);
+        write_abr_entropy(&mut abr);
+
+        // Zeroize clears ABR_ENTROPY in RTL.
+        abr.write(
+            RvSize::Word,
+            OFFSET_MLKEM_CONTROL,
+            MlKemControl::ZEROIZE::SET.into(),
+        )
+        .unwrap();
+        clock.increment_and_process_timer_actions(ML_KEM_OP_TICKS, &mut abr);
+
+        // Starting an ML-KEM op without re-writing entropy must panic.
+        abr.write(
+            RvSize::Word,
+            OFFSET_MLKEM_CONTROL,
+            MlKemControl::CTRL::KEYGEN.into(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "ABR_ENTROPY registers must be written with non-zero values before MLKEM operations"
+    )]
+    fn test_mldsa_zeroize_clears_entropy_for_mlkem() {
+        let clock = Clock::new();
+        let key_vault = KeyVault::new();
+        let sha512 = HashSha512::new(&clock, key_vault.clone());
+
+        let mut abr = Abr::new(&clock, key_vault, sha512);
+        write_abr_entropy(&mut abr);
+
+        // ML-DSA zeroize clears the shared ABR_ENTROPY registers in RTL.
+        abr.write(
+            RvSize::Word,
+            OFFSET_MLDSA_CONTROL,
+            MlDsaControl::ZEROIZE::SET.into(),
+        )
+        .unwrap();
+        clock.increment_and_process_timer_actions(ML_DSA87_OP_TICKS, &mut abr);
+
+        // Starting an ML-KEM op without re-writing entropy must panic.
+        abr.write(
+            RvSize::Word,
+            OFFSET_MLKEM_CONTROL,
+            MlKemControl::CTRL::KEYGEN.into(),
         )
         .unwrap();
     }
