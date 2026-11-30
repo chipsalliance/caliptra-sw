@@ -9,9 +9,7 @@ use std::str::FromStr;
 
 use crate::PROJECT_ROOT;
 
-pub async fn release_checklist(tag_str: &str) -> Result<()> {
-    let tag: ReleaseTag = tag_str.parse()?;
-
+async fn verify_release(tag: &ReleaseTag) -> Result<(GitHubReleaseManager, Release)> {
     info!(
         "Verifying version for {} to be {}.{}.{}\n",
         tag.component, tag.major, tag.minor, tag.patch
@@ -20,43 +18,55 @@ pub async fn release_checklist(tag_str: &str) -> Result<()> {
     let release_files = ReleaseRelevantFiles::new()?;
     match tag.component.as_str() {
         "rom" => {
-            check_rom(&tag, &release_files)?;
+            check_rom(tag, &release_files)?;
         }
         "fmc" => {
-            check_fmc(&tag, &release_files)?;
+            check_fmc(tag, &release_files)?;
         }
         "rt" => {
-            check_rt(&tag, &release_files)?;
+            check_rt(tag, &release_files)?;
         }
         // A combined runtime & fmc release is tagged with "fw"
         "fw" => {
-            check_fmc(&tag, &release_files)?;
-            check_rt(&tag, &release_files)?;
+            check_fmc(tag, &release_files)?;
+            check_rt(tag, &release_files)?;
         }
         _ => bail!(
-            "Unknown component '{}'. Expected 'rom', 'fmc', or 'rt'",
+            "Unknown component '{}'. Expected 'rom', 'fmc', 'rt', or 'fw'",
             tag.component
         ),
     }
 
     check_changelog(&tag.release_name())?;
-    check_frozen_images()?;
+    if tag.rc.is_some() {
+        info!(
+            "Skipping frozen images check for release candidate {}",
+            tag.release_name()
+        );
+    } else {
+        check_frozen_images()?;
+    }
 
-    let meta = GitHubReleaseManager::new(&tag)?;
+    let meta = GitHubReleaseManager::new(tag)?;
     meta.check_nightly_workflow().await?;
+    let release = meta.find_nightly_release().await?;
 
     info!("All checks passed for {}!\n", tag.release_name());
+    Ok((meta, release))
+}
+
+pub async fn release_checklist(tag_str: &str) -> Result<()> {
+    let tag: ReleaseTag = tag_str.parse()?;
+    let _ = verify_release(&tag).await?;
     Ok(())
 }
 
 async fn deploy_async(tag_str: &str) -> Result<()> {
-    release_checklist(tag_str).await?;
-
     let tag: ReleaseTag = tag_str.parse()?;
-    let release_name = tag.release_name();
-    let head_commit = git_stdout(&["rev-parse", "HEAD"])?;
+    let (meta, release) = verify_release(&tag).await?;
 
-    create_tag_if_needed(&release_name, &head_commit)?;
+    let release_name = tag.release_name();
+    create_tag_if_needed(&release_name, &meta.head_commit)?;
 
     info!("Pushing git tag to release-repo: {}", release_name);
     let push_status = Command::new("git")
@@ -69,8 +79,7 @@ async fn deploy_async(tag_str: &str) -> Result<()> {
 
     info!("Successfully deployed tag {}", tag_str);
 
-    let meta = GitHubReleaseManager::new(&tag)?;
-    meta.create_github_release().await?;
+    meta.publish_github_release(&release).await?;
 
     Ok(())
 }
@@ -151,6 +160,52 @@ impl ReleaseTag {
             )
         }
     }
+
+    fn nightly_workflow(&self) -> &'static str {
+        match (self.major, self.minor) {
+            (1, _) => "nightly-release-1.x.yml",
+            (2, 0) => "nightly-release-2.0.yml",
+            (2, 2) => "nightly-release-2.2.yml",
+            _ => "nightly-release.yml",
+        }
+    }
+
+    fn hw_rev(&self) -> Option<&'static str> {
+        match (self.major, self.minor) {
+            (2, 0) => Some("2.0"),
+            (2, 1) => Some("2.1"),
+            (2, 2) => Some("2.2"),
+            _ => None,
+        }
+    }
+
+    fn matches_nightly_tag(&self, candidate: &str) -> bool {
+        if !candidate.starts_with("release_v") {
+            return false;
+        }
+        if self.major == 1 {
+            return !candidate.contains('-');
+        }
+        let exact_suffix = format!("-{}.{}", self.major, self.minor);
+        if candidate.ends_with(&exact_suffix) {
+            return true;
+        }
+        // Legacy 2.0/2.1 nightlies used `-2.x` (or no suffix for early 2.1 runs).
+        self.major == 2
+            && self.minor <= 1
+            && (candidate.ends_with("-2.x") || (self.minor == 1 && !candidate.contains('-')))
+    }
+}
+
+fn select_nightly_tag<'a>(
+    tag: &ReleaseTag,
+    candidates: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    candidates
+        .into_iter()
+        .map(str::trim)
+        .filter(|candidate| tag.matches_nightly_tag(candidate))
+        .max()
 }
 
 impl FromStr for ReleaseTag {
@@ -357,20 +412,18 @@ struct GitHubReleaseManager {
 
 impl GitHubReleaseManager {
     fn new(tag: &ReleaseTag) -> Result<Self> {
-        let head_commit = {
-            let head_output = Command::new("git").args(["rev-parse", "HEAD"]).output()?;
-            String::from_utf8_lossy(&head_output.stdout)
-                .trim()
-                .to_string()
-        };
-        let nightly_tag = {
-            let head_output = Command::new("git")
-                .args(["describe", "--tags", &head_commit])
-                .output()?;
-            String::from_utf8_lossy(&head_output.stdout)
-                .trim()
-                .to_string()
-        };
+        let head_commit = git_stdout(&["rev-parse", "HEAD"])?;
+        let tags_at_head = git_stdout(&["tag", "--points-at", &head_commit])?;
+        let nightly_tag = select_nightly_tag(tag, tags_at_head.lines())
+            .ok_or_else(|| {
+                anyhow!(
+                    "No matching nightly release tag pointing at commit {} (expected release_v* for {}.{})",
+                    head_commit,
+                    tag.major,
+                    tag.minor
+                )
+            })?
+            .to_string();
 
         let crab = {
             let token =
@@ -416,14 +469,15 @@ impl GitHubReleaseManager {
     }
 
     async fn check_nightly_workflow(&self) -> Result<()> {
+        let workflow = self.tag.nightly_workflow();
         info!(
-            "Checking if nightly release workflow passed for commit {}...",
-            self.head_commit
+            "Checking if nightly release workflow '{}' passed for commit {}...",
+            workflow, self.head_commit
         );
 
         let url = format!(
-            "/repos/{}/{}/actions/workflows/nightly-release.yml/runs?head_sha={}",
-            self.owner, self.repo, self.head_commit
+            "/repos/{}/{}/actions/workflows/{}/runs?head_sha={}",
+            self.owner, self.repo, workflow, self.head_commit
         );
         let runs: WorkflowRuns = self.crab.get(url, None::<&()>).await?;
 
@@ -433,40 +487,23 @@ impl GitHubReleaseManager {
             .any(|run| run.conclusion == Some("success".to_owned()));
         if !passed_nightly {
             bail!(
-                "No passing nightly workflow run found for commit {}",
+                "No passing nightly workflow run ('{}') found for commit {}",
+                workflow,
                 self.head_commit
             )
         };
         Ok(())
     }
 
-    async fn create_github_release(&self) -> Result<()> {
+    async fn find_nightly_release(&self) -> Result<Release> {
         info!(
-            "Searching for an existing GitHub release matching commit {}...",
-            self.head_commit
+            "Searching for existing GitHub release matching nightly tag {} (commit {})...",
+            self.nightly_tag, self.head_commit
         );
+        self.find_release_by_tag(&self.nightly_tag).await
+    }
 
-        let start = std::time::Instant::now();
-        let timeout = std::time::Duration::from_secs(300);
-        let poll_interval = std::time::Duration::from_secs(10);
-
-        let release = loop {
-            match self.find_release_by_tag(&self.nightly_tag).await {
-                Ok(r) => break r,
-                Err(e) => {
-                    if start.elapsed() >= timeout {
-                        bail!(
-                            "Could not find a release for {} after 5 minutes. Last error: {:#}",
-                            self.head_commit,
-                            e
-                        );
-                    }
-                    info!("Release not found yet, retrying in 10s... (Error: {:#})", e);
-                    tokio::time::sleep(poll_interval).await;
-                }
-            }
-        };
-
+    async fn publish_github_release(&self, release: &Release) -> Result<()> {
         let release_name = self.tag.release_name();
         let release_body = extract_changelog(&release_name)?;
 
@@ -528,17 +565,21 @@ fn check_changelog(release_name: &str) -> Result<()> {
 fn extract_changelog(release_name: &str) -> Result<String> {
     let content = std::fs::read_to_string(PROJECT_ROOT.join("CHANGELOG.md"))
         .context("Could not find CHANGELOG.md")?;
+    extract_changelog_from_str(&content, release_name)
+}
+
+fn extract_changelog_from_str(content: &str, release_name: &str) -> Result<String> {
     let mut in_section = false;
     let mut section = String::new();
 
     for line in content.lines() {
-        // Break loop once we read the whole section. There may be subsections so break on just one
-        // '#'.
-        if line.chars().filter(|&c| c == '#').count() == 1 {
+        // Match H1 headings (`# <release>`) only so subsections (`##`) and body
+        // lines containing `#` do not prematurely terminate the section.
+        if let Some(heading) = line.strip_prefix("# ") {
             if in_section {
                 break;
             }
-            if line.contains(release_name) {
+            if heading.split_whitespace().any(|tok| tok == release_name) {
                 in_section = true;
                 continue;
             }
@@ -555,7 +596,21 @@ fn extract_changelog(release_name: &str) -> Result<String> {
     Ok(trimmed.to_string())
 }
 
+fn ensure_hw_rev_env(tag_str: &str) -> Result<()> {
+    if std::env::var_os("CALIPTRA_HW_REV").is_none() {
+        let tag: ReleaseTag = tag_str.parse()?;
+        if let Some(rev) = tag.hw_rev() {
+            // SAFETY: Called before the tokio runtime or any worker threads are spawned.
+            unsafe {
+                std::env::set_var("CALIPTRA_HW_REV", rev);
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn check(tag_str: &str) -> Result<()> {
+    ensure_hw_rev_env(tag_str)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -563,8 +618,93 @@ pub fn check(tag_str: &str) -> Result<()> {
 }
 
 pub fn deploy(tag_str: &str) -> Result<()> {
+    ensure_hw_rev_env(tag_str)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     rt.block_on(deploy_async(tag_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_nightly_workflow_selection() {
+        assert_eq!(
+            "rt-1.3.1".parse::<ReleaseTag>().unwrap().nightly_workflow(),
+            "nightly-release-1.x.yml"
+        );
+        assert_eq!(
+            "rom-2.0.5"
+                .parse::<ReleaseTag>()
+                .unwrap()
+                .nightly_workflow(),
+            "nightly-release-2.0.yml"
+        );
+        assert_eq!(
+            "fw-2.1.5".parse::<ReleaseTag>().unwrap().nightly_workflow(),
+            "nightly-release.yml"
+        );
+        assert_eq!(
+            "rom-2.2.0rc1"
+                .parse::<ReleaseTag>()
+                .unwrap()
+                .nightly_workflow(),
+            "nightly-release-2.2.yml"
+        );
+    }
+
+    #[test]
+    fn test_select_nightly_tag() {
+        let fw_22: ReleaseTag = "fw-2.2.0rc1".parse().unwrap();
+        assert_eq!(
+            select_nightly_tag(&fw_22, ["fw-2.2.0rc1", "release_v20261130_0-2.2"]),
+            Some("release_v20261130_0-2.2")
+        );
+        assert_eq!(
+            select_nightly_tag(
+                &fw_22,
+                [
+                    "release_v20261129_0-2.2",
+                    "release_v20261130_0-2.2",
+                    "release_v20261130_1-2.1",
+                ]
+            ),
+            Some("release_v20261130_0-2.2")
+        );
+        assert_eq!(
+            select_nightly_tag(&fw_22, ["release_v20261130_0-2.1"]),
+            None
+        );
+
+        let rt_13: ReleaseTag = "rt-1.3.1".parse().unwrap();
+        assert_eq!(
+            select_nightly_tag(&rt_13, ["release_v20261130_0", "release_v20261130_0-2.2"]),
+            Some("release_v20261130_0")
+        );
+    }
+
+    #[test]
+    fn test_extract_changelog_exact_heading() {
+        let changelog = "\
+# rom-2.2.0rc1
+
+## Notes
+- Fix #1234
+
+# rom-2.0.5 fw-2.0.4
+
+Combined release notes.
+";
+        assert!(extract_changelog_from_str(changelog, "rom-2.2.0").is_err());
+        assert_eq!(
+            extract_changelog_from_str(changelog, "rom-2.2.0rc1").unwrap(),
+            "## Notes\n- Fix #1234"
+        );
+        assert_eq!(
+            extract_changelog_from_str(changelog, "fw-2.0.4").unwrap(),
+            "Combined release notes."
+        );
+    }
 }

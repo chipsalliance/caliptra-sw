@@ -64,13 +64,31 @@ pub fn update_frozen_images() -> Result<()> {
     Ok(())
 }
 
+fn resolve_frozen_image_file(dir: &Path) -> Result<std::path::PathBuf> {
+    let versioned = dir.join(frozen_image_filename());
+    if versioned.exists() {
+        return Ok(versioned);
+    }
+
+    let legacy = dir.join("FROZEN_IMAGES.sha384sum");
+    if legacy.exists() {
+        return Ok(legacy);
+    }
+
+    bail!(
+        "Could not find frozen images file (checked {} and {})",
+        versioned.display(),
+        legacy.display()
+    );
+}
+
 pub fn check_frozen_images() -> Result<()> {
     info!("Checking frozen images...");
 
+    let frozen_image_file = resolve_frozen_image_file(&std::env::current_dir()?)?;
+
     let work_dir = std::env::temp_dir().join("caliptra_frozen_images");
     build_rom_images(&work_dir)?;
-
-    let frozen_image_file = std::env::current_dir()?.join(frozen_image_filename());
 
     let output = std::process::Command::new("sha384sum")
         .current_dir(&work_dir)
