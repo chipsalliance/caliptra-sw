@@ -2086,6 +2086,11 @@ impl CaliptraError {
             0x000E00B9,
             "Runtime Error: SHA DMA range overlaps a protected AXI region"
         ),
+        (
+            RUNTIME_CM_SHA_DMA_NO_STREAM,
+            0x000E00BA,
+            "Runtime Error: No CM_SHA_DMA_INIT stream is in progress"
+        ),
         // FMC Errors
         (FMC_GLOBAL_NMI, 0x000F0001, "FMC Error: Global NMI"),
         (

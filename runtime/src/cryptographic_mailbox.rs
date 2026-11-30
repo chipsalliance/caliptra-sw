@@ -37,10 +37,11 @@ use caliptra_common::{
         CmMldsaPublicKeyResp, CmMldsaSignReq, CmMldsaSignResp, CmMldsaVerifyReq,
         CmMlkemDecapsulateReq, CmMlkemDecapsulateResp, CmMlkemEncapsulateReq,
         CmMlkemEncapsulateResp, CmMlkemKeyGenReq, CmMlkemKeyGenResp, CmRandomGenerateReq,
-        CmRandomGenerateResp, CmRandomStirReq, CmShaDmaReq, CmShaDmaResp, CmShaFinalResp,
-        CmShaInitReq, CmShaInitResp, CmShaUpdateReq, CmShake256FinalReq, CmShake256FinalResp,
-        CmShake256InitReq, CmShake256InitResp, CmShake256UpdateReq, CmStableKeyType, CmStatusResp,
-        Cmk as MailboxCmk, MailboxRespHeader, MailboxRespHeaderVarSize, ResponseVarSize,
+        CmRandomGenerateResp, CmRandomStirReq, CmShaDmaFinalReq, CmShaDmaInitReq, CmShaDmaReq,
+        CmShaDmaResp, CmShaDmaUpdateReq, CmShaFinalResp, CmShaInitReq, CmShaInitResp,
+        CmShaUpdateReq, CmShake256FinalReq, CmShake256FinalResp, CmShake256InitReq,
+        CmShake256InitResp, CmShake256UpdateReq, CmStableKeyType, CmStatusResp, Cmk as MailboxCmk,
+        CommandId, MailboxRespHeader, MailboxRespHeaderVarSize, ResponseVarSize,
         CMB_AES_GCM_ENCRYPTED_CONTEXT_SIZE, CMB_ECDH_CONTEXT_SIZE, CMB_ECDH_ENCRYPTED_CONTEXT_SIZE,
         CMB_SHAKE256_CONTEXT_PLAINTEXT_SIZE, CMB_SHAKE256_CONTEXT_SIZE, CMB_SHA_CONTEXT_SIZE,
         CMK_MAX_KEY_SIZE_BITS, CMK_SIZE_BYTES, CM_STABLE_KEY_INFO_SIZE_BYTES, MAX_CMB_DATA_SIZE,
@@ -51,12 +52,13 @@ use caliptra_drivers::{
     cmac_kdf, hkdf_expand, hkdf_extract, hmac_kdf,
     sha2_512_384::{Sha2DigestOpTrait, SHA512_BLOCK_BYTE_SIZE, SHA512_HASH_SIZE},
     Aes, AesContext, AesDmaMode, AesGcmContext, AesGcmIv, AesKey, AesOperation, Array4x12,
-    Array4x16, AxiAddr, CaliptraResult, DmaRecovery, Ecc384PrivKeyIn, Ecc384PrivKeyOut,
-    Ecc384PubKey, Ecc384Result, Ecc384Seed, Ecc384Signature, HmacMode, KeyReadArgs, LEArray4x1157,
-    LEArray4x3, LEArray4x392, LEArray4x4, LEArray4x8, MlKem1024, MlKem1024Message,
-    MlKem1024MessageSource, MlKem1024Seed, MlKem1024Seeds, MlKem1024SharedKey,
-    MlKem1024SharedKeyOut, Mldsa87Result, Mldsa87Seed, PersistentDataAccessor, Sha2_512_384, Trng,
-    AES_BLOCK_SIZE_BYTES, AES_CONTEXT_SIZE_BYTES, AES_GCM_CONTEXT_SIZE_BYTES, MAX_SEED_WORDS,
+    Array4x16, AxiAddr, CaliptraResult, Dma, DmaRecovery, DmaShaStreamMode, Ecc384PrivKeyIn,
+    Ecc384PrivKeyOut, Ecc384PubKey, Ecc384Result, Ecc384Seed, Ecc384Signature, HmacMode,
+    KeyReadArgs, LEArray4x1157, LEArray4x3, LEArray4x392, LEArray4x4, LEArray4x8, MlKem1024,
+    MlKem1024Message, MlKem1024MessageSource, MlKem1024Seed, MlKem1024Seeds, MlKem1024SharedKey,
+    MlKem1024SharedKeyOut, Mldsa87Result, Mldsa87Seed, PersistentDataAccessor, Sha2_512_384,
+    SocIfc, Trng, AES_BLOCK_SIZE_BYTES, AES_CONTEXT_SIZE_BYTES, AES_GCM_CONTEXT_SIZE_BYTES,
+    MAX_SEED_WORDS,
 };
 use caliptra_error::CaliptraError;
 use caliptra_image_types::{
@@ -95,6 +97,16 @@ pub struct CmStorage {
     context_next_iv: u128,
     // key for encrypting contexts
     context_key: (LEArray4x8, LEArray4x8),
+    // the CM_SHA_DMA_INIT stream holding the SHA accelerator, if any
+    sha_dma_stream: Option<ShaDmaStream>,
+}
+
+/// A SHA accelerator stream started by CM_SHA_DMA_INIT.
+#[derive(Clone, Copy)]
+struct ShaDmaStream {
+    mode: DmaShaStreamMode,
+    // bytes fed so far
+    total: u32,
 }
 
 impl CmStorage {
@@ -875,82 +887,98 @@ impl Commands {
         resp.partial_len()
     }
 
+    /// CM_SHA_DMA, and the CM_SHA_DMA_INIT/UPDATE/FINAL stream commands.
+    ///
+    /// CM_SHA_DMA is a stream that is started and finished in one command.
+    /// The SHA accelerator holds the state of a CM_SHA_DMA_INIT stream, so
+    /// there is at most one; INIT locks the accelerator for Caliptra's DMA,
+    /// UPDATE feeds it, and FINAL returns the digest and releases it.
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     #[inline(never)]
     pub(crate) fn sha_dma(
         drivers: &mut Drivers,
+        cmd_id: CommandId,
         cmd_bytes: &[u8],
         resp: &mut [u8],
     ) -> CaliptraResult<usize> {
         drivers.ensure_pl0()?;
-        let cmd = CmShaDmaReq::ref_from_bytes(cmd_bytes)
-            .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-        if cmd.flags != 0 {
-            return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
-        }
-        // SoC-AXI access to the SHA accelerator is only supported in subsystem mode.
-        if !drivers.soc_ifc.subsystem_mode() {
-            return Err(CaliptraError::RUNTIME_CM_SHA_DMA_NOT_SUBSYSTEM_MODE);
-        }
-        let algorithm = CmHashAlgorithm::from(cmd.hash_algorithm);
-        if !matches!(algorithm, CmHashAlgorithm::Sha384 | CmHashAlgorithm::Sha512) {
-            return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
-        }
-
-        let length = cmd.length;
-        if !is_streamable_range(cmd.axi_addr_lo, length) {
-            return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
-        }
-        let source = AxiAddr {
-            lo: cmd.axi_addr_lo,
-            hi: cmd.axi_addr_hi,
+        let mut digest = Array4x16::default();
+        let mode = match cmd_id {
+            CommandId::CM_SHA_DMA => {
+                let cmd = CmShaDmaReq::ref_from_bytes(cmd_bytes)
+                    .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+                let mode = sha_dma_start(
+                    drivers,
+                    cmd.flags,
+                    cmd.hash_algorithm,
+                    cmd.axi_addr_lo,
+                    cmd.axi_addr_hi,
+                    cmd.length,
+                    false,
+                )?;
+                sha_dma_engine(&drivers.soc_ifc, &drivers.dma).sha_stream_finish(
+                    &mut drivers.sha2_512_384_acc,
+                    mode,
+                    cmd.length,
+                    &mut digest,
+                )?;
+                mode
+            }
+            CommandId::CM_SHA_DMA_INIT => {
+                let cmd = CmShaDmaInitReq::ref_from_bytes(cmd_bytes)
+                    .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+                sha_dma_start(
+                    drivers,
+                    cmd.flags,
+                    cmd.hash_algorithm,
+                    cmd.axi_addr_lo,
+                    cmd.axi_addr_hi,
+                    cmd.length,
+                    true,
+                )?;
+                return header_only_resp(resp);
+            }
+            CommandId::CM_SHA_DMA_UPDATE => {
+                let cmd = CmShaDmaUpdateReq::ref_from_bytes(cmd_bytes)
+                    .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+                sha_dma_feed(drivers, cmd.axi_addr_lo, cmd.axi_addr_hi, cmd.length, None)?;
+                return header_only_resp(resp);
+            }
+            _ => {
+                let cmd = CmShaDmaFinalReq::ref_from_bytes(cmd_bytes)
+                    .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+                sha_dma_feed(
+                    drivers,
+                    cmd.axi_addr_lo,
+                    cmd.axi_addr_hi,
+                    cmd.length,
+                    Some(&mut digest),
+                )?
+            }
         };
-        let start = u64::from(source);
-        let len = u64::from(length);
-        let soc_ifc = &drivers.soc_ifc;
-        if axi_range_overlaps(
-            start,
-            len,
-            soc_ifc.caliptra_base_axi_addr(),
-            CALIPTRA_AXI_APERTURE_SIZE,
-        ) || axi_range_overlaps(
-            start,
-            len,
-            soc_ifc.ocp_lock_get_key_release_addr(),
-            u64::from(soc_ifc.ocp_lock_get_key_size()),
-        ) {
-            return Err(CaliptraError::RUNTIME_CM_SHA_DMA_RANGE_NOT_ALLOWED);
-        }
-
-        let dma = DmaRecovery::new(
-            soc_ifc.recovery_interface_base_addr().into(),
-            soc_ifc.caliptra_base_axi_addr().into(),
-            soc_ifc.mci_base_addr().into(),
-            &drivers.dma,
-        );
+        let len = match mode {
+            DmaShaStreamMode::Sha384 => SHA384_DIGEST_BYTE_SIZE,
+            DmaShaStreamMode::Sha512 => SHA512_DIGEST_BYTE_SIZE,
+        };
         let resp = mutrefbytes::<CmShaDmaResp>(resp)?;
         resp.hdr = MailboxRespHeaderVarSize::default();
-        if algorithm == CmHashAlgorithm::Sha384 {
-            let digest = dma.sha384_image(
-                &mut drivers.sha2_512_384_acc,
-                source,
-                length,
-                AesDmaMode::None,
-            )?;
-            resp.hash[..SHA384_DIGEST_BYTE_SIZE]
-                .copy_from_slice(&<[u8; SHA384_DIGEST_BYTE_SIZE]>::from(digest));
-            resp.hdr.data_len = SHA384_DIGEST_BYTE_SIZE as u32;
-        } else {
-            let digest = dma.sha512_image(
-                &mut drivers.sha2_512_384_acc,
-                source,
-                length,
-                AesDmaMode::None,
-            )?;
-            resp.hash = digest.into();
-            resp.hdr.data_len = SHA512_DIGEST_BYTE_SIZE as u32;
-        }
+        resp.hash[..len].copy_from_slice(&<[u8; SHA512_DIGEST_BYTE_SIZE]>::from(digest)[..len]);
+        resp.hdr.data_len = len as u32;
         resp.partial_len()
+    }
+
+    /// End the CM_SHA_DMA_INIT stream, if any, without a digest and release
+    /// the SHA accelerator it holds.
+    #[inline(never)]
+    pub(crate) fn sha_dma_stream_abort(drivers: &mut Drivers) {
+        if drivers
+            .cryptographic_mailbox
+            .sha_dma_stream
+            .take()
+            .is_some()
+        {
+            let _ = sha_dma_engine(&drivers.soc_ifc, &drivers.dma).sha_stream_abort();
+        }
     }
 
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
@@ -3110,6 +3138,133 @@ const fn spdm_version_str(version: SpdmVersion) -> &'static [u8; 8] {
 
 /// Size of Caliptra's AXI subordinate aperture (2^`SOC_IFC_ADDR_W` in the RTL).
 const CALIPTRA_AXI_APERTURE_SIZE: u64 = 1 << 19;
+
+fn sha_dma_engine<'a>(soc_ifc: &SocIfc, dma: &'a Dma) -> DmaRecovery<'a> {
+    DmaRecovery::new(
+        soc_ifc.recovery_interface_base_addr().into(),
+        soc_ifc.caliptra_base_axi_addr().into(),
+        soc_ifc.mci_base_addr().into(),
+        dma,
+    )
+}
+
+/// Check a CM_SHA_DMA* source range and return its AXI address. An empty
+/// range is accepted only if `allow_empty` is set, and is never read.
+fn sha_dma_source(
+    soc_ifc: &SocIfc,
+    lo: u32,
+    hi: u32,
+    length: u32,
+    allow_empty: bool,
+) -> CaliptraResult<AxiAddr> {
+    let source = AxiAddr { lo, hi };
+    if length == 0 && allow_empty {
+        return Ok(source);
+    }
+    if !is_streamable_range(lo, length) {
+        return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
+    }
+    let start = u64::from(source);
+    let len = u64::from(length);
+    if axi_range_overlaps(
+        start,
+        len,
+        soc_ifc.caliptra_base_axi_addr(),
+        CALIPTRA_AXI_APERTURE_SIZE,
+    ) || axi_range_overlaps(
+        start,
+        len,
+        soc_ifc.ocp_lock_get_key_release_addr(),
+        u64::from(soc_ifc.ocp_lock_get_key_size()),
+    ) {
+        return Err(CaliptraError::RUNTIME_CM_SHA_DMA_RANGE_NOT_ALLOWED);
+    }
+    Ok(source)
+}
+
+/// CM_SHA_DMA / CM_SHA_DMA_INIT: check the request, lock the SHA
+/// accelerator and feed the first range. For INIT (`stream`), the range may
+/// be empty, an unfinished stream is ended first, and the new stream is
+/// recorded.
+fn sha_dma_start(
+    drivers: &mut Drivers,
+    flags: u32,
+    hash_algorithm: u32,
+    lo: u32,
+    hi: u32,
+    length: u32,
+    stream: bool,
+) -> CaliptraResult<DmaShaStreamMode> {
+    if flags != 0 {
+        return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
+    }
+    // SoC-AXI access to the SHA accelerator is only supported in subsystem mode.
+    if !drivers.soc_ifc.subsystem_mode() {
+        return Err(CaliptraError::RUNTIME_CM_SHA_DMA_NOT_SUBSYSTEM_MODE);
+    }
+    let mode = match CmHashAlgorithm::from(hash_algorithm) {
+        CmHashAlgorithm::Sha384 => DmaShaStreamMode::Sha384,
+        CmHashAlgorithm::Sha512 => DmaShaStreamMode::Sha512,
+        _ => return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS),
+    };
+    let source = sha_dma_source(&drivers.soc_ifc, lo, hi, length, stream)?;
+    if stream {
+        Commands::sha_dma_stream_abort(drivers);
+    }
+    sha_dma_engine(&drivers.soc_ifc, &drivers.dma).sha_stream_start(mode, source, length)?;
+    if stream {
+        drivers.cryptographic_mailbox.sha_dma_stream = Some(ShaDmaStream {
+            mode,
+            total: length,
+        });
+    }
+    Ok(mode)
+}
+
+fn header_only_resp(resp: &mut [u8]) -> CaliptraResult<usize> {
+    let resp = mutrefbytes::<MailboxRespHeader>(resp)?;
+    *resp = MailboxRespHeader::default();
+    Ok(core::mem::size_of::<MailboxRespHeader>())
+}
+
+/// CM_SHA_DMA_UPDATE / CM_SHA_DMA_FINAL: feed a range into the open stream
+/// and, if `digest` is given, end the stream and write its digest there (all
+/// 16 words; a SHA-384 digest is the first 12). Returns the stream's mode.
+///
+/// A range that is rejected before it is read leaves the stream open and
+/// unchanged. Otherwise a failed read, and FINAL, end the stream; the driver
+/// releases the accelerator on those paths.
+fn sha_dma_feed(
+    drivers: &mut Drivers,
+    lo: u32,
+    hi: u32,
+    length: u32,
+    digest: Option<&mut Array4x16>,
+) -> CaliptraResult<DmaShaStreamMode> {
+    let mut stream = drivers
+        .cryptographic_mailbox
+        .sha_dma_stream
+        .ok_or(CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM)?;
+    stream.total = stream
+        .total
+        .checked_add(length)
+        .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+    let source = sha_dma_source(&drivers.soc_ifc, lo, hi, length, true)?;
+
+    drivers.cryptographic_mailbox.sha_dma_stream = None;
+    let dma = sha_dma_engine(&drivers.soc_ifc, &drivers.dma);
+    dma.sha_stream_update(source, length, stream.total)?;
+    match digest {
+        Some(digest) => dma.sha_stream_finish(
+            &mut drivers.sha2_512_384_acc,
+            stream.mode,
+            stream.total,
+            digest,
+        )?,
+        None => drivers.cryptographic_mailbox.sha_dma_stream = Some(stream),
+    }
+    Ok(stream.mode)
+}
 
 /// Returns whether `[lo, lo + length)` is non-empty, 4-byte aligned and inside one
 /// 4 GiB-aligned block. The SHA accelerator never completes an empty stream, the DMA
