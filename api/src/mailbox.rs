@@ -266,6 +266,9 @@ impl CommandId {
     pub const CM_AES_GCM_DECRYPT_DMA: Self = Self(0x434D_4444); // "CMDD"
     pub const GET_MCU_FW_SIZE: Self = Self(0x474D_4653); // "GMFS"
     pub const CM_SHA_DMA: Self = Self(0x434D_5341); // "CMSA"
+    pub const CM_SHA_DMA_INIT: Self = Self(0x434D_4249); // "CMBI"
+    pub const CM_SHA_DMA_UPDATE: Self = Self(0x434D_4255); // "CMBU"
+    pub const CM_SHA_DMA_FINAL: Self = Self(0x434D_4246); // "CMBF"
 
     // OCP LOCK Commands
     pub const OCP_LOCK_REPORT_HEK_METADATA: Self = Self(0x5248_4D54); // "RHMT"
@@ -435,6 +438,9 @@ pub enum MailboxResp {
     CmAesGcmDecryptDma(CmAesGcmDecryptDmaResp),
     GetMcuFwSize(GetMcuFwSizeResp),
     CmShaDma(CmShaDmaResp),
+    CmShaDmaInit(MailboxRespHeader),
+    CmShaDmaUpdate(MailboxRespHeader),
+    CmShaDmaFinal(CmShaDmaResp),
     ProductionAuthDebugUnlockChallenge(ProductionAuthDebugUnlockChallenge),
     GetPcrLog(GetPcrLogResp),
     ReallocateDpeContextLimits(ReallocateDpeContextLimitsResp),
@@ -527,6 +533,9 @@ impl MailboxResp {
             MailboxResp::CmAesGcmDecryptDma(resp) => Ok(resp.as_bytes()),
             MailboxResp::GetMcuFwSize(resp) => Ok(resp.as_bytes()),
             MailboxResp::CmShaDma(resp) => resp.as_bytes_partial(),
+            MailboxResp::CmShaDmaInit(resp) => Ok(resp.as_bytes()),
+            MailboxResp::CmShaDmaUpdate(resp) => Ok(resp.as_bytes()),
+            MailboxResp::CmShaDmaFinal(resp) => resp.as_bytes_partial(),
             MailboxResp::ProductionAuthDebugUnlockChallenge(resp) => Ok(resp.as_bytes()),
             MailboxResp::GetPcrLog(resp) => Ok(resp.as_bytes()),
             MailboxResp::ReallocateDpeContextLimits(resp) => Ok(resp.as_bytes()),
@@ -617,6 +626,9 @@ impl MailboxResp {
             MailboxResp::CmAesGcmDecryptDma(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::GetMcuFwSize(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::CmShaDma(resp) => resp.as_bytes_partial_mut(),
+            MailboxResp::CmShaDmaInit(resp) => Ok(resp.as_mut_bytes()),
+            MailboxResp::CmShaDmaUpdate(resp) => Ok(resp.as_mut_bytes()),
+            MailboxResp::CmShaDmaFinal(resp) => resp.as_bytes_partial_mut(),
             MailboxResp::ProductionAuthDebugUnlockChallenge(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::GetPcrLog(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::ReallocateDpeContextLimits(resp) => Ok(resp.as_mut_bytes()),
@@ -778,6 +790,9 @@ pub enum MailboxReq {
     CmAesGcmDecryptDma(CmAesGcmDecryptDmaReq),
     GetMcuFwSize(MailboxReqHeader),
     CmShaDma(CmShaDmaReq),
+    CmShaDmaInit(CmShaDmaInitReq),
+    CmShaDmaUpdate(CmShaDmaUpdateReq),
+    CmShaDmaFinal(CmShaDmaFinalReq),
     OcpLockReportHekMetadata(OcpLockReportHekMetadataReq),
     OcpLockGetAlgorithms(OcpLockGetAlgorithmsReq),
     OcpLockEnumerateHpkeHandles(OcpLockEnumerateHpkeHandlesReq),
@@ -892,6 +907,9 @@ impl MailboxReq {
             MailboxReq::CmAesGcmDecryptDma(req) => req.as_bytes_partial(),
             MailboxReq::GetMcuFwSize(req) => Ok(req.as_bytes()),
             MailboxReq::CmShaDma(req) => Ok(req.as_bytes()),
+            MailboxReq::CmShaDmaInit(req) => Ok(req.as_bytes()),
+            MailboxReq::CmShaDmaUpdate(req) => Ok(req.as_bytes()),
+            MailboxReq::CmShaDmaFinal(req) => Ok(req.as_bytes()),
             MailboxReq::OcpLockReportHekMetadata(req) => Ok(req.as_bytes()),
             MailboxReq::OcpLockGetAlgorithms(req) => Ok(req.as_bytes()),
             MailboxReq::OcpLockEnumerateHpkeHandles(req) => Ok(req.as_bytes()),
@@ -1004,6 +1022,9 @@ impl MailboxReq {
             MailboxReq::CmAesGcmDecryptDma(req) => req.as_bytes_partial_mut(),
             MailboxReq::GetMcuFwSize(req) => Ok(req.as_mut_bytes()),
             MailboxReq::CmShaDma(req) => Ok(req.as_mut_bytes()),
+            MailboxReq::CmShaDmaInit(req) => Ok(req.as_mut_bytes()),
+            MailboxReq::CmShaDmaUpdate(req) => Ok(req.as_mut_bytes()),
+            MailboxReq::CmShaDmaFinal(req) => Ok(req.as_mut_bytes()),
             MailboxReq::OcpLockReportHekMetadata(req) => Ok(req.as_mut_bytes()),
             MailboxReq::OcpLockGetAlgorithms(req) => Ok(req.as_mut_bytes()),
             MailboxReq::OcpLockInitializeMekSecret(req) => Ok(req.as_mut_bytes()),
@@ -1116,6 +1137,9 @@ impl MailboxReq {
             MailboxReq::CmAesGcmDecryptDma(_) => CommandId::CM_AES_GCM_DECRYPT_DMA,
             MailboxReq::GetMcuFwSize(_) => CommandId::GET_MCU_FW_SIZE,
             MailboxReq::CmShaDma(_) => CommandId::CM_SHA_DMA,
+            MailboxReq::CmShaDmaInit(_) => CommandId::CM_SHA_DMA_INIT,
+            MailboxReq::CmShaDmaUpdate(_) => CommandId::CM_SHA_DMA_UPDATE,
+            MailboxReq::CmShaDmaFinal(_) => CommandId::CM_SHA_DMA_FINAL,
             MailboxReq::GetPcrLog(_) => CommandId::GET_PCR_LOG,
             MailboxReq::FeProg(_) => CommandId::FE_PROG,
             MailboxReq::ProductionAuthDebugUnlockReq(_) => {
@@ -5496,6 +5520,66 @@ impl Default for CmShaDmaResp {
 }
 
 impl ResponseVarSize for CmShaDmaResp {}
+
+// CM_SHA_DMA_INIT
+// Starts a SHA stream over AXI memory that is fed by later CM_SHA_DMA_UPDATE
+// commands and finished by CM_SHA_DMA_FINAL.
+#[repr(C)]
+#[derive(Debug, Default, IntoBytes, FromBytes, KnownLayout, Immutable, PartialEq, Eq)]
+pub struct CmShaDmaInitReq {
+    pub hdr: MailboxReqHeader,
+    /// Reserved, must be 0
+    pub flags: u32,
+    /// CmHashAlgorithm: SHA-384 or SHA-512
+    pub hash_algorithm: u32,
+    /// AXI address (64 bits - low 32 bits)
+    pub axi_addr_lo: u32,
+    /// AXI address (64 bits - high 32 bits)
+    pub axi_addr_hi: u32,
+    /// Length of data to hash in bytes, may be 0
+    pub length: u32,
+}
+
+impl Request for CmShaDmaInitReq {
+    const ID: CommandId = CommandId::CM_SHA_DMA_INIT;
+    type Resp = MailboxRespHeader;
+}
+
+// CM_SHA_DMA_UPDATE
+#[repr(C)]
+#[derive(Debug, Default, IntoBytes, FromBytes, KnownLayout, Immutable, PartialEq, Eq)]
+pub struct CmShaDmaUpdateReq {
+    pub hdr: MailboxReqHeader,
+    /// AXI address (64 bits - low 32 bits)
+    pub axi_addr_lo: u32,
+    /// AXI address (64 bits - high 32 bits)
+    pub axi_addr_hi: u32,
+    /// Length of data to hash in bytes, may be 0
+    pub length: u32,
+}
+
+impl Request for CmShaDmaUpdateReq {
+    const ID: CommandId = CommandId::CM_SHA_DMA_UPDATE;
+    type Resp = MailboxRespHeader;
+}
+
+// CM_SHA_DMA_FINAL
+#[repr(C)]
+#[derive(Debug, Default, IntoBytes, FromBytes, KnownLayout, Immutable, PartialEq, Eq)]
+pub struct CmShaDmaFinalReq {
+    pub hdr: MailboxReqHeader,
+    /// AXI address (64 bits - low 32 bits)
+    pub axi_addr_lo: u32,
+    /// AXI address (64 bits - high 32 bits)
+    pub axi_addr_hi: u32,
+    /// Length of data to hash in bytes, may be 0
+    pub length: u32,
+}
+
+impl Request for CmShaDmaFinalReq {
+    const ID: CommandId = CommandId::CM_SHA_DMA_FINAL;
+    type Resp = CmShaDmaResp;
+}
 
 // OCP_LOCK_REPORT_HEK_METADATA
 #[repr(C)]
