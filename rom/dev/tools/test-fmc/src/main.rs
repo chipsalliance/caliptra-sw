@@ -21,6 +21,7 @@ use caliptra_drivers::pcr_log::MeasurementLogEntry;
 use caliptra_drivers::{
     DataVault, LEArray4x8, Mailbox, PcrBank, PcrId, PersistentDataAccessor, SocIfc,
 };
+use caliptra_registers::hmac::HmacReg;
 use caliptra_registers::pv::PvReg;
 use caliptra_registers::soc_ifc::SocIfcReg;
 use caliptra_ureg::RealMmioMut;
@@ -267,6 +268,9 @@ fn process_mailbox_command(mbox: &caliptra_registers::mbox::RegisterBlock<RealMm
         0x1000_0012 => {
             get_cmb_aes_key(mbox);
         }
+        0x1000_0013 => {
+            test_csr_hmac_key_lock(mbox);
+        }
         _ => {}
     }
 }
@@ -284,6 +288,45 @@ fn process_mailbox_commands() {
 
     #[cfg(not(feature = "interactive_test_fmc"))]
     process_mailbox_command(&mbox);
+}
+
+fn test_csr_hmac_key_lock(mbox: &caliptra_registers::mbox::RegisterBlock<RealMmioMut>) {
+    const MESSAGE: &[u8] = b"CSR HMAC key lock";
+
+    let mut soc_ifc = unsafe { SocIfcReg::new() };
+    let mut response = [0u32; 18];
+    response[0] = u32::from(soc_ifc.regs().internal_csr_hmac_key_lock().read().lock());
+    soc_ifc
+        .regs_mut()
+        .internal_csr_hmac_key_lock()
+        .write(|w| w.lock(false));
+    response[1] = u32::from(soc_ifc.regs().internal_csr_hmac_key_lock().read().lock());
+
+    // Drive this public zero-key test directly to stay within the 16 KiB test FMC.
+    let mut hmac = unsafe { HmacReg::new() };
+    let hmac = hmac.regs_mut();
+    hmac.hmac512_ctrl()
+        .write(|w| w.zeroize(true).mode(false).csr_mode(false));
+    while !hmac.hmac512_status().read().ready() {}
+    hmac.hmac512_lfsr_seed().write(&[1, 2, 3, 4, 5, 6]);
+
+    let mut block = [0u8; 128];
+    block[..MESSAGE.len()].copy_from_slice(MESSAGE);
+    block[MESSAGE.len()] = 0x80;
+    let bit_len = (128u128 + MESSAGE.len() as u128) * 8;
+    block[112..].copy_from_slice(&bit_len.to_be_bytes());
+    hmac.hmac512_block().write(&core::array::from_fn(|i| {
+        u32::from_be_bytes(block[i * 4..i * 4 + 4].try_into().unwrap())
+    }));
+    hmac.hmac512_ctrl()
+        .write(|w| w.init(true).last(true).mode(true).csr_mode(true));
+    while !hmac.hmac512_status().read().ready() {}
+    assert!(hmac.hmac512_status().read().valid());
+    response[2..].copy_from_slice(&hmac.hmac512_tag().read());
+    hmac.hmac512_ctrl()
+        .write(|w| w.zeroize(true).mode(false).csr_mode(false));
+
+    send_to_mailbox(mbox, response.as_bytes(), true);
 }
 
 fn get_cmb_aes_key(mbox: &caliptra_registers::mbox::RegisterBlock<RealMmioMut>) {

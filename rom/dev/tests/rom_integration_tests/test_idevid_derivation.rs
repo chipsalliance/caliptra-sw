@@ -4,10 +4,13 @@ use caliptra_api::SocManager;
 use caliptra_builder::{firmware, ImageOptions};
 use caliptra_common::mailbox_api::{CommandId, GetLdevCertResp, MailboxReqHeader};
 use caliptra_drivers::{IdevidCertAttr, InitDevIdCsrEnvelope, MfgFlags, X509KeyIdAlgo};
-use caliptra_hw_model::{DefaultHwModel, Fuses, HwModel};
+use caliptra_hw_model::{
+    BootParams, DefaultHwModel, DeviceLifecycle, Fuses, HwModel, InitParams, SecurityState,
+};
 use caliptra_image_types::{FwVerificationPqcKeyType, ImageBundle};
 use openssl::pkey::{PKey, Public};
 use openssl::x509::X509;
+use openssl::{hash::MessageDigest, sign::Signer};
 use openssl::{rand::rand_bytes, x509::X509Req};
 use zerocopy::IntoBytes;
 
@@ -168,6 +171,97 @@ fn test_generate_csr_envelop_stress() {
             );
         }
     }
+}
+
+fn assert_csr_hmac_key_locked(hw: &mut DefaultHwModel, reset: &str) {
+    let security_state = hw.soc_ifc().cptra_security_state().read();
+    assert!(
+        security_state.device_lifecycle().manufacturing(),
+        "CSR key coverage requires Manufacturing lifecycle"
+    );
+    assert!(
+        security_state.debug_locked(),
+        "CSR key coverage requires debug-locked hardware"
+    );
+    let response = hw.mailbox_execute(0x1000_0013, &[]).unwrap().unwrap();
+    assert_eq!(response.len(), 72, "{reset} reset CSR HMAC response size");
+    assert_eq!(
+        u32::from_le_bytes(response[..4].try_into().unwrap()),
+        1,
+        "CSR HMAC key must be locked before FMC after {reset} reset"
+    );
+    assert_eq!(
+        u32::from_le_bytes(response[4..8].try_into().unwrap()),
+        1,
+        "FMC must not clear the CSR HMAC key lock after {reset} reset"
+    );
+
+    let tag: Vec<u8> = response[8..]
+        .chunks_exact(4)
+        .flat_map(|word| u32::from_le_bytes(word.try_into().unwrap()).to_be_bytes())
+        .collect();
+    let key = PKey::hmac(&[0; 64]).unwrap();
+    let mut signer = Signer::new(MessageDigest::sha512(), &key).unwrap();
+    signer.update(b"CSR HMAC key lock").unwrap();
+    assert_eq!(
+        tag,
+        signer.sign_to_vec().unwrap(),
+        "FMC CSR-mode HMAC must use a zero key after {reset} reset"
+    );
+}
+
+#[test]
+fn test_csr_hmac_key_lock_across_resets() {
+    let rom = caliptra_builder::build_firmware_rom(helpers::rom_from_env()).unwrap();
+    let image_bundle = caliptra_builder::build_and_sign_image(
+        &firmware::rom_tests::TEST_FMC_INTERACTIVE,
+        &firmware::APP_WITH_UART_FPGA,
+        ImageOptions {
+            pqc_key_type: FwVerificationPqcKeyType::MLDSA,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let (vendor_pk_desc_hash, owner_pk_hash) =
+        caliptra_test::image_pk_desc_hash(&image_bundle.manifest);
+    let image = image_bundle.to_bytes().unwrap();
+    let mut hw = caliptra_hw_model::new_unbooted(InitParams {
+        rom: &rom,
+        security_state: *SecurityState::default()
+            .set_device_lifecycle(DeviceLifecycle::Manufacturing)
+            .set_debug_locked(true),
+        fuses: Fuses {
+            fuse_pqc_key_type: 1,
+            life_cycle: DeviceLifecycle::Manufacturing,
+            vendor_pk_hash: vendor_pk_desc_hash,
+            owner_pk_hash,
+            ..Default::default()
+        },
+        subsystem_mode: cfg!(feature = "fpga_subsystem"),
+        ..Default::default()
+    })
+    .unwrap();
+
+    hw.output().set_search_term("Running Caliptra FMC");
+    hw.boot(BootParams {
+        fw_image: Some(&image),
+        ..Default::default()
+    })
+    .unwrap();
+    hw.step_until(|m| m.output().search_matched());
+    assert_csr_hmac_key_locked(&mut hw, "cold");
+
+    hw.output().set_search_term("Running Caliptra FMC");
+    hw.start_mailbox_execute(CommandId::FIRMWARE_LOAD.into(), &image)
+        .unwrap();
+    assert_eq!(hw.finish_mailbox_execute(), Ok(None));
+    hw.step_until(|m| m.output().search_matched());
+    assert_csr_hmac_key_locked(&mut hw, "update");
+
+    hw.output().set_search_term("Running Caliptra FMC");
+    hw.warm_reset_flow().unwrap();
+    hw.step_until(|m| m.output().search_matched());
+    assert_csr_hmac_key_locked(&mut hw, "warm");
 }
 
 fn verify_key(

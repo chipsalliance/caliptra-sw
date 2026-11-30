@@ -81,7 +81,7 @@ int main(int argc, char *argv[])
 
     // Initialize Params
     struct caliptra_model_init_params init_params = {
-      .hw_version = CALIPTRA_HW_VERSION_2_1,
+      .hw_version = CALIPTRA_HW_VERSION_2_2,
       .rom = read_file_or_die(rom_path),
       .dccm = {.data = empty, .len = 0},
       .iccm = {.data = empty, .len = 0},
@@ -103,6 +103,13 @@ int main(int argc, char *argv[])
     // Step until read for FW
     while (!caliptra_model_ready_for_fw(model)) {
         caliptra_model_step(model);
+    }
+
+    int status = caliptra_assert_end_of_stash(model);
+    if (status) {
+        fprintf(stderr, "Failed to assert end-of-stash: %d\n", status);
+        caliptra_model_destroy(model);
+        return status;
     }
 
     // Load Image Bundle

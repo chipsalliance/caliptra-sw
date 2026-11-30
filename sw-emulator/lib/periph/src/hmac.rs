@@ -13,7 +13,7 @@ Abstract:
 --*/
 
 use crate::helpers::bytes_from_words_le;
-use crate::{KeyUsage, KeyVault};
+use crate::{KeyUsage, KeyVault, SocRegistersInternal};
 use caliptra_emu_bus::{ActionHandle, BusError, Clock, ReadOnlyRegister, ReadWriteRegister, Timer};
 use caliptra_emu_crypto::EndianessTransform;
 use caliptra_emu_crypto::{Hmac512, Hmac512Interface, Hmac512Mode};
@@ -226,6 +226,9 @@ pub struct HmacSha {
 
     /// CSR Key
     csr_key: [u32; HMAC_KEY_SIZE_DWORD_512],
+
+    /// SoC interface registers supplying the CSR HMAC key lock state.
+    soc_reg: Option<SocRegistersInternal>,
 }
 
 impl HmacSha {
@@ -281,7 +284,19 @@ impl HmacSha {
             op_block_read_complete_action: None,
             op_tag_write_complete_action: None,
             csr_key: DEFAULT_CSR_HMAC_KEY,
+            soc_reg: None,
         }
+    }
+
+    pub(crate) fn with_soc_reg(mut self, soc_reg: SocRegistersInternal) -> Self {
+        self.soc_reg = Some(soc_reg);
+        self
+    }
+
+    fn is_csr_key_locked(&self) -> bool {
+        self.soc_reg
+            .as_ref()
+            .is_some_and(SocRegistersInternal::is_csr_hmac_key_locked)
     }
 
     fn read_access_fault(&mut self, _size: RvSize, _index: usize) -> Result<u32, BusError> {
@@ -362,9 +377,14 @@ impl HmacSha {
 
             let mode512 = self.control.reg.is_set(Control::MODE);
 
-            // If CSR mode is set, use the pre-defined key.
+            // If CSR mode is set, use the pre-defined key, or an all-zero key
+            // once ROM has set INTERNAL_CSR_HMAC_KEY_LOCK.
             if self.control.reg.is_set(Control::CSR_MODE) {
-                self.key = self.csr_key;
+                self.key = if self.is_csr_key_locked() {
+                    [0; HMAC_KEY_SIZE_DWORD_512]
+                } else {
+                    self.csr_key
+                };
                 self.kv_key_len = None;
             }
 
@@ -778,11 +798,13 @@ impl HmacSha {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::key_vault;
+    use crate::{key_vault, CaliptraRootBus, CaliptraRootBusArgs};
     use caliptra_emu_bus::Bus;
     use caliptra_emu_crypto::EndianessTransform;
     use caliptra_emu_types::RvAddr;
+    use caliptra_hw_model_types::CaliptraHwVersion;
     use sha2::{Digest, Sha384, Sha512};
+    use std::rc::Rc;
     use tock_registers::registers::InMemoryRegister;
 
     /// HMAC384 Tag Size
@@ -1190,6 +1212,97 @@ mod tests {
                 Some(BusError::StoreAccessFault)
             );
         }
+    }
+
+    /// Run HMAC512 over a single fixed block and return the tag. If `key` is
+    /// `None`, CSR mode is used; otherwise `key` is written to the key registers.
+    fn single_block_hmac512(
+        hmac: &mut HmacSha,
+        clock: &Clock,
+        key: Option<&[u32; HMAC_KEY_SIZE_DWORD_512]>,
+    ) -> [u32; HMAC_KEY_SIZE_DWORD_512] {
+        if let Some(key) = key {
+            for (i, word) in key.iter().enumerate() {
+                hmac.write(RvSize::Word, OFFSET_KEY + (i * 4) as RvAddr, *word)
+                    .unwrap();
+            }
+        }
+        write_be_words(hmac, OFFSET_BLOCK, &padded_message(b"CSR HMAC key lock"));
+        // LAST makes the engine apply the outer hash, so the tag is a full HMAC.
+        let mut control = Control::INIT::SET + Control::LAST::SET + Control::MODE::HMAC512;
+        if key.is_none() {
+            control += Control::CSR_MODE::SET;
+        }
+        hmac.write(RvSize::Word, OFFSET_CONTROL, control.into())
+            .unwrap();
+        loop {
+            let status = InMemoryRegister::<u32, Status::Register>::new(
+                hmac.read(RvSize::Word, OFFSET_STATUS).unwrap(),
+            );
+            if status.is_set(Status::VALID) && status.is_set(Status::READY) {
+                break;
+            }
+            clock.increment_and_process_timer_actions(1, hmac);
+        }
+        let mut tag = [0u32; HMAC_KEY_SIZE_DWORD_512];
+        for (i, word) in tag.iter_mut().enumerate() {
+            *word = hmac
+                .read(RvSize::Word, OFFSET_TAG + (i * 4) as RvAddr)
+                .unwrap();
+        }
+        tag
+    }
+
+    #[test]
+    fn test_csr_mode_key_lock() {
+        let clock = Rc::new(Clock::new());
+        let mut bus = CaliptraRootBus::new(CaliptraRootBusArgs {
+            hw_version: CaliptraHwVersion::V2_2,
+            clock: clock.clone(),
+            ..Default::default()
+        });
+
+        let zero_key_tag = single_block_hmac512(&mut bus.hmac, &clock, Some(&[0; 16]));
+        let csr_key_tag = single_block_hmac512(&mut bus.hmac, &clock, Some(&DEFAULT_CSR_HMAC_KEY));
+        assert_ne!(zero_key_tag, csr_key_tag);
+        assert_eq!(
+            zero_key_tag
+                .iter()
+                .flat_map(|word| word.to_be_bytes())
+                .collect::<Vec<_>>(),
+            reference_hmac::<Sha512>(&[0; 64], b"CSR HMAC key lock")
+        );
+
+        // Unlocked: CSR mode uses the CSR HMAC key.
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
+            csr_key_tag
+        );
+
+        // Locked: CSR mode uses an all-zero key.
+        bus.soc_reg.write(RvSize::Word, 0x668, 1).unwrap();
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
+            zero_key_tag
+        );
+
+        // Non-CSR mode is unaffected by the lock.
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, Some(&DEFAULT_CSR_HMAC_KEY)),
+            csr_key_tag
+        );
+
+        bus.soc_reg.update_reset();
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
+            zero_key_tag
+        );
+
+        bus.soc_reg.warm_reset();
+        assert_eq!(
+            single_block_hmac512(&mut bus.hmac, &clock, None),
+            csr_key_tag
+        );
     }
 
     enum KeyVaultAction {
