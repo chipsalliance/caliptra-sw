@@ -351,6 +351,10 @@ control to Runtime. Resetting the PCR locks does not itself erase the PCR values
 
 The following list of steps are to be performed by FMC on each boot when ROM jumps to its entry point. Any failures are considered fatal.
 
+ROM write-locks the retained FMC CDI in KV6 after cold-boot derivation and restores
+that lock on warm/update reset. FMC can read the CDI for derivation, but cannot
+overwrite or clear it.
+
 If the FHT fails validation, FMC calls the shared fatal-error handler with
 `FMC_HANDOFF_INVALID_FHT`. The handler clears the crypto engines, erases unlocked
 Key Vault slots, locks the SHA accelerator, stops watchdog timer 1, and reports
@@ -389,7 +393,7 @@ it does not guarantee erasure of every key.
 
 | Slot | Key Vault                                  |
 |------|--------------------------------------------|
-| 6    | Alias FMC CDI (64 bytes)                   |
+| 6    | Alias FMC CDI (64 bytes, write-locked)     |
 | 7    | Dedicated PCR ECDSA private key (write/use-locked) |
 | 8    | Dedicated PCR MLDSA keypair seed (write/use-locked) |
 | 13   | Erased; destination for FMC Alias ECDSA private key |
@@ -503,7 +507,7 @@ sequenceDiagram
 |------|--------------------------------------------|
 | 4    | Alias RT CDI (64 bytes)                    |
 | 5    | Alias RT Private Key (48 bytes)            |
-| 6    | Alias FMC CDI (64 bytes, use-locked)        |
+| 6    | Alias FMC CDI (64 bytes, write/use-locked)  |
 | 7    | Dedicated PCR ECDSA private key (write/use-locked) |
 | 8    | Dedicated PCR MLDSA keypair seed (write/use-locked) |
 | 9    | Alias RT Key Pair Seed - MLDSA (32 bytes)  |

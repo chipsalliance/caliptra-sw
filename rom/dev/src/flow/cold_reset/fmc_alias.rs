@@ -57,6 +57,8 @@ impl FmcAliasLayer {
         let result = Self::derive_cdi(env, &measurement, KEY_ID_ROM_FMC_CDI);
         measurement.0.zeroize();
         result?;
+        // FMC must retain read access to its CDI, but no later flow should replace it.
+        env.key_vault.set_key_write_lock(KEY_ID_ROM_FMC_CDI);
 
         // Derive temporary FMC Alias keys in KV13/KV14 for ROM certification.
         let (ecc_key_pair, mldsa_key_pair) = Self::derive_key_pair(

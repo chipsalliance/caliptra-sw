@@ -668,16 +668,16 @@ impl<'a> Mldsa87<'a> {
     ///
     /// * `pcr_digest` - Witness proving a PCR digest is currently live in SHA512 hardware
     /// * `trng` - TRNG driver instance
-    ///
-    /// # Returns
-    ///
-    /// * `(Mldsa87Signature, Mldsa87PubKey)` - Generated signature and public key
+    /// * `signature_out` - Buffer for the generated signature
+    /// * `pub_key_out` - Buffer for the regenerated public key
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     pub fn pcr_sign_flow(
         &mut self,
         pcr_digest: PcrDigestLive<'_>,
         trng: &mut Trng,
-    ) -> CaliptraResult<(Mldsa87Signature, Mldsa87PubKey)> {
+        signature_out: &mut Mldsa87Signature,
+        pub_key_out: &mut Mldsa87PubKey,
+    ) -> CaliptraResult<()> {
         let _ = pcr_digest;
         let mldsa = self.mldsa87.regs_mut();
 
@@ -694,15 +694,18 @@ impl<'a> Mldsa87<'a> {
         // Wait for command to complete
         Mldsa87::wait(mldsa, || mldsa.mldsa_status().read().valid())?;
 
-        // Copy signature
-        let signature = Mldsa87Signature::read_from_reg(mldsa.mldsa_signature());
-        // Capture the KEYGEN_SIGN public key before zeroization, avoiding a persistent copy.
-        let pub_key = Mldsa87PubKey::read_from_reg(mldsa.mldsa_pubkey());
+        // Read directly into caller buffers, without large intermediate arrays or return values.
+        for (i, word) in signature_out.0.iter_mut().enumerate() {
+            *word = mldsa.mldsa_signature().at(i).read();
+        }
+        for (i, word) in pub_key_out.0.iter_mut().enumerate() {
+            *word = mldsa.mldsa_pubkey().at(i).read();
+        }
 
         // Clear the hardware.
         mldsa.mldsa_ctrl().write(|w| w.zeroize(true));
 
-        Ok((signature, pub_key))
+        Ok(())
     }
 
     /// Zeroize the hardware registers.

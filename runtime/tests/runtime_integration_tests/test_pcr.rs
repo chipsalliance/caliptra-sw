@@ -433,8 +433,8 @@ mod fmc_key_lifecycle {
         assert_fmc_keys_erased(model);
         assert!(retained_keys(model) == *expected);
         let control = model.key_vault_snapshot().key_control;
-        // Retained FMC CDI is use-locked; the PCR slots must retain both write and use locks.
-        assert_ne!(control[6] & 0b10, 0);
+        // Retained FMC CDI and PCR slots must retain both write and use locks.
+        assert_eq!(control[6] & 0b11, 0b11);
         assert_eq!(control[7] & 0b11, 0b11);
         assert_eq!(control[8] & 0b11, 0b11);
     }
@@ -494,7 +494,7 @@ mod fmc_key_lifecycle {
         assert_fmc_keys_erased(&model);
         let retained = retained_keys(&model);
         assert!(retained.iter().all(|key| key.iter().any(|byte| *byte != 0)));
-        assert_eq!(model.key_vault_snapshot().key_control[6] & 0b10, 0);
+        assert_eq!(model.key_vault_snapshot().key_control[6] & 0b11, 0b01);
 
         wait_for_runtime(&mut model);
         assert_rt_key_state(&model, &retained);
@@ -543,9 +543,23 @@ mod fmc_key_lifecycle {
     }
 
     #[test]
+    fn test_fmc_cdi_write_lock_prevents_erasure() {
+        let mut model = start_at_boot_status(RomBootStatus::FmcAliasDerivationComplete.into());
+        let retained = retained_keys(&model);
+        assert_eq!(model.key_vault_snapshot().key_control[6] & 0b11, 0b01);
+        write_key_control(&mut model, 6, KvctrlWriteVal::from(0).clear(true));
+        assert_eq!(retained_keys(&model), retained);
+        wait_for_runtime(&mut model);
+        assert_rt_key_state(&model, &retained);
+    }
+
+    #[test]
     fn test_erased_fmc_cdi_blocks_handoff() {
         let mut model = start_at_boot_status(RomBootStatus::FmcAliasDerivationComplete.into());
-        // Without retained CDI, FMC cannot recover its certified signing authority.
+        wait_for_runtime(&mut model);
+        model.warm_reset_flow().unwrap();
+        // Inject CDI loss before ROM restores the reset-cleared write lock.
+        assert_eq!(model.key_vault_snapshot().key_control[6] & 0b11, 0);
         write_key_control(&mut model, 6, KvctrlWriteVal::from(0).clear(true));
         assert_handoff_blocked(
             &mut model,
