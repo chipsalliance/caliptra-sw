@@ -105,6 +105,13 @@ int main(int argc, char *argv[])
         caliptra_model_step(model);
     }
 
+    int status = caliptra_assert_end_of_stash(model);
+    if (status) {
+        fprintf(stderr, "Failed to assert end-of-stash: %d\n", status);
+        caliptra_model_destroy(model);
+        return status;
+    }
+
     // Load Image Bundle
     struct caliptra_buffer image_bundle = read_file_or_die(fw_path);
     caliptra_upload_fw(model, &image_bundle);

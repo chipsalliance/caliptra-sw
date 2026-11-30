@@ -36,6 +36,9 @@ int caliptra_init_fuses(struct caliptra_model *model, struct caliptra_fuses *fus
 // Write into Caliptra BootFSM Go Register
 int caliptra_bootfsm_go(struct caliptra_model *model);
 
+// Finish SoC boot-time stash submission on Caliptra 2.2+
+int caliptra_assert_end_of_stash(struct caliptra_model *model);
+
 // Upload Caliptra Firmware
 int caliptra_upload_fw(struct caliptra_model *model, struct caliptra_buffer *fw_buffer);
 

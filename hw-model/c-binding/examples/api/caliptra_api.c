@@ -52,6 +52,17 @@ int caliptra_bootfsm_go(struct caliptra_model *model)
     return 0;
 }
 
+int caliptra_assert_end_of_stash(struct caliptra_model *model)
+{
+    if (!model) {
+        return -EINVAL;
+    }
+
+    return caliptra_model_apb_write_u32(model,
+        EXTERNAL_PERIPH_BASE + CALIPTRA_TOP_REG_GENERIC_AND_FUSE_REG_STASH_END_STASH,
+        GENERIC_AND_FUSE_REG_STASH_END_STASH_END_STASH_MASK);
+}
+
 static int caliptra_mailbox_write_fifo(struct caliptra_model *model, struct caliptra_buffer *buffer)
 {
 
