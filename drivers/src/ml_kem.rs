@@ -17,14 +17,14 @@ use crate::{
     array::{LEArray4x392, LEArray4x792, LEArray4x8},
     kv_access::{KvAccess, KvAccessErr},
     wait, Aes, AesKey, AesOperation, CaliptraError, CaliptraResult, KeyId, KeyReadArgs, KeyUsage,
-    KeyWriteArgs, AES_BLOCK_SIZE_BYTES,
+    KeyWriteArgs, Trng, AES_BLOCK_SIZE_BYTES,
 };
 #[cfg(feature = "cfi")]
 use caliptra_cfi_derive::cfi_impl_fn;
 use caliptra_cfi_derive::Launder;
 use caliptra_registers::abr::{AbrReg, RegisterBlock};
 use zerocopy::IntoBytes;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[must_use]
 #[repr(u32)]
@@ -167,8 +167,8 @@ impl<'a> MlKem1024<'a> {
     }
 
     /// Re-run KATs (for FIPS self-test).
-    pub fn run_kats(&mut self) -> CaliptraResult<()> {
-        crate::kats::execute_mlkem1024_kat(self)
+    pub fn run_kats(&mut self, trng: &mut Trng) -> CaliptraResult<()> {
+        crate::kats::execute_mlkem1024_kat(self, trng)
     }
 
     // Wait on the provided condition OR the error condition defined in this function
@@ -199,11 +199,62 @@ impl<'a> MlKem1024<'a> {
         Ok(())
     }
 
+    // Wait for the shared-key write to the key vault and check its result.
+    //
+    // Key-vault write failures are not part of the Adams Bridge error flag,
+    // so `wait` alone would report them as success; the KV write status
+    // error code must be checked explicitly. On failure, zeroize before
+    // returning: the engine stays parked (READY low) until zeroize, so
+    // returning directly would hang the next operation in
+    // `zeroize_internal`. The error code is captured before zeroize clears
+    // the KV status.
+    fn wait_kv_shared_key_write(
+        mlkem: RegisterBlock<caliptra_ureg::RealMmioMut>,
+        key: KeyWriteArgs,
+    ) -> CaliptraResult<()> {
+        MlKem1024::wait(mlkem, || {
+            mlkem.kv_mlkem_sharedkey_wr_status().read().valid()
+        })?;
+        KvAccess::end_copy_to_kv(mlkem.kv_mlkem_sharedkey_wr_status(), key).map_err(|err| {
+            mlkem.mlkem_ctrl().write(|w| w.zeroize(true));
+            err.into_write_shared_key_err()
+        })
+    }
+
+    // Generate randomness for SCA protection (must be written after zeroize,
+    // which clears ABR_ENTROPY in hardware).
+    fn write_entropy(
+        mlkem: RegisterBlock<caliptra_ureg::RealMmioMut>,
+        trng: &mut Trng,
+    ) -> CaliptraResult<()> {
+        let entropy = Zeroizing::new(trng.generate16()?);
+        entropy.write_to_reg(mlkem.entropy());
+        Ok(())
+    }
+
+    // Copy seeds from Key Vault; zeroize on failure so Adams Bridge READY is not
+    // left latched low by kv_read_client and freshly written ABR_ENTROPY is cleared.
+    fn copy_seeds_from_kv(
+        mlkem: RegisterBlock<caliptra_ureg::RealMmioMut>,
+        key: KeyReadArgs,
+    ) -> CaliptraResult<()> {
+        KvAccess::copy_from_kv(
+            key,
+            mlkem.kv_mlkem_seed_rd_status(),
+            mlkem.kv_mlkem_seed_rd_ctrl(),
+        )
+        .map_err(|err| {
+            mlkem.mlkem_ctrl().write(|w| w.zeroize(true));
+            err.into_read_seed_err()
+        })
+    }
+
     /// Generate ML-KEM-1024 Key Pair
     ///
     /// # Arguments
     ///
     /// * `seeds` - Either arrays of seed_d and seed_z or a key vault key containing both seeds.
+    /// * `trng` - TRNG driver instance for side-channel countermeasures.
     /// * `pct_kv` - Context for pairwise consistency test when seeds come from KV.
     ///   Required when seeds are `MlKem1024Seeds::Key`. When seeds are arrays,
     ///   the decapsulation key is directly readable and this is not needed.
@@ -214,6 +265,7 @@ impl<'a> MlKem1024<'a> {
     pub fn key_pair(
         &mut self,
         seeds: MlKem1024Seeds,
+        trng: &mut Trng,
         pct_kv: Option<MlKemPctKvContext<'_>>,
     ) -> CaliptraResult<(MlKem1024EncapsKey, MlKem1024DecapsKey)> {
         let kv_seeds = matches!(&seeds, MlKem1024Seeds::Key(_));
@@ -222,18 +274,15 @@ impl<'a> MlKem1024<'a> {
 
         let mlkem = self.mlkem.regs_mut();
 
+        MlKem1024::write_entropy(mlkem, trng)?;
+
         // Copy seeds to the hardware
         match &seeds {
             MlKem1024Seeds::Arrays(seed_d, seed_z) => {
                 seed_d.write_to_reg(mlkem.mlkem_seed_d());
                 seed_z.write_to_reg(mlkem.mlkem_seed_z());
             }
-            MlKem1024Seeds::Key(key) => KvAccess::copy_from_kv(
-                *key,
-                mlkem.kv_mlkem_seed_rd_status(),
-                mlkem.kv_mlkem_seed_rd_ctrl(),
-            )
-            .map_err(|err| err.into_read_seed_err())?,
+            MlKem1024Seeds::Key(key) => MlKem1024::copy_seeds_from_kv(mlkem, *key)?,
         }
 
         // Program the command register for key generation
@@ -249,7 +298,7 @@ impl<'a> MlKem1024<'a> {
         // Clear the keygen hardware state before PCT operations.
         mlkem.mlkem_ctrl().write(|w| w.zeroize(true));
 
-        if let Err(err) = self.pct(&encaps_key, &decaps_key, kv_seeds, seeds, pct_kv) {
+        if let Err(err) = self.pct(&encaps_key, &decaps_key, kv_seeds, seeds, trng, pct_kv) {
             decaps_key.zeroize();
             return Err(err);
         }
@@ -265,6 +314,7 @@ impl<'a> MlKem1024<'a> {
         decaps_key: &MlKem1024DecapsKey,
         kv_seeds: bool,
         seeds: MlKem1024Seeds,
+        trng: &mut Trng,
         pct_kv: Option<MlKemPctKvContext<'_>>,
     ) -> CaliptraResult<()> {
         #[cfg(feature = "fips-test-hooks")]
@@ -278,9 +328,9 @@ impl<'a> MlKem1024<'a> {
         if kv_seeds {
             let pct =
                 pct_kv.ok_or(CaliptraError::DRIVER_MLKEM_KEYGEN_PAIRWISE_CONSISTENCY_FAILURE)?;
-            self.pct_kv(encaps_key, seeds, pct)?;
+            self.pct_kv(encaps_key, seeds, trng, pct)?;
         } else {
-            self.pct_direct(encaps_key, decaps_key)?;
+            self.pct_direct(encaps_key, decaps_key, trng)?;
         }
 
         Ok(())
@@ -291,6 +341,7 @@ impl<'a> MlKem1024<'a> {
         &mut self,
         encaps_key: &MlKem1024EncapsKey,
         decaps_key: &MlKem1024DecapsKey,
+        trng: &mut Trng,
     ) -> CaliptraResult<()> {
         let pct_msg = MlKem1024Message::default();
         let mut pct_shared_key_enc = MlKem1024SharedKey::default();
@@ -301,6 +352,7 @@ impl<'a> MlKem1024<'a> {
                 .encapsulate(
                     encaps_key,
                     &pct_msg,
+                    trng,
                     MlKem1024SharedKeyOut::Array(&mut pct_shared_key_enc),
                 )
                 .map_err(|_| CaliptraError::DRIVER_MLKEM_KEYGEN_PAIRWISE_CONSISTENCY_FAILURE)?;
@@ -308,6 +360,7 @@ impl<'a> MlKem1024<'a> {
             self.decapsulate(
                 decaps_key,
                 &pct_ciphertext,
+                trng,
                 MlKem1024SharedKeyOut::Array(&mut pct_shared_key_dec),
             )
             .map_err(|_| CaliptraError::DRIVER_MLKEM_KEYGEN_PAIRWISE_CONSISTENCY_FAILURE)?;
@@ -332,6 +385,7 @@ impl<'a> MlKem1024<'a> {
         &mut self,
         encaps_key: &MlKem1024EncapsKey,
         seeds: MlKem1024Seeds,
+        trng: &mut Trng,
         pct: MlKemPctKvContext<'_>,
     ) -> CaliptraResult<()> {
         let pct_msg = MlKem1024Message::default();
@@ -341,6 +395,7 @@ impl<'a> MlKem1024<'a> {
         let pct_ciphertext = self.encapsulate(
             encaps_key,
             &pct_msg,
+            trng,
             MlKem1024SharedKeyOut::Key(KeyWriteArgs {
                 id: sk_slot,
                 usage: KeyUsage::default().set_aes_key_en(),
@@ -354,6 +409,7 @@ impl<'a> MlKem1024<'a> {
         self.keygen_decapsulate(
             seeds,
             &pct_ciphertext,
+            trng,
             MlKem1024SharedKeyOut::Key(KeyWriteArgs {
                 id: sk_slot,
                 usage: KeyUsage::default().set_aes_key_en(),
@@ -389,6 +445,7 @@ impl<'a> MlKem1024<'a> {
     ///
     /// * `encaps_key` - Encapsulation key.
     /// * `message` - 32-byte encapsulation message.
+    /// * `trng` - TRNG driver instance for side-channel countermeasures.
     /// * `shared_key_out` - Shared key output destination.
     ///
     /// # Returns
@@ -399,11 +456,14 @@ impl<'a> MlKem1024<'a> {
         &mut self,
         encaps_key: &MlKem1024EncapsKey,
         message: &MlKem1024Message,
+        trng: &mut Trng,
         shared_key_out: MlKem1024SharedKeyOut,
     ) -> CaliptraResult<MlKem1024Ciphertext> {
         self.zeroize_internal()?;
 
         let mlkem = self.mlkem.regs_mut();
+
+        MlKem1024::write_entropy(mlkem, trng)?;
 
         // Copy encapsulation key and message
         encaps_key.write_to_reg(mlkem.mlkem_encaps_key());
@@ -441,11 +501,8 @@ impl<'a> MlKem1024<'a> {
             MlKem1024SharedKeyOut::Array(shared_key) => {
                 **shared_key = MlKem1024SharedKey::read_from_reg(mlkem.mlkem_shared_key());
             }
-            MlKem1024SharedKeyOut::Key(_) => {
-                // Wait for key vault write to complete
-                MlKem1024::wait(mlkem, || {
-                    mlkem.kv_mlkem_sharedkey_wr_status().read().valid()
-                })?;
+            MlKem1024SharedKeyOut::Key(key) => {
+                MlKem1024::wait_kv_shared_key_write(mlkem, *key)?;
             }
         }
 
@@ -463,6 +520,7 @@ impl<'a> MlKem1024<'a> {
     ///
     /// * `decaps_key` - Decapsulation key.
     /// * `ciphertext` - Ciphertext to decapsulate.
+    /// * `trng` - TRNG driver instance for side-channel countermeasures.
     /// * `shared_key_out` - Shared key output destination.
     ///
     /// # Returns
@@ -473,11 +531,14 @@ impl<'a> MlKem1024<'a> {
         &mut self,
         decaps_key: &MlKem1024DecapsKey,
         ciphertext: &MlKem1024Ciphertext,
+        trng: &mut Trng,
         shared_key_out: MlKem1024SharedKeyOut,
     ) -> CaliptraResult<()> {
         self.zeroize_internal()?;
 
         let mlkem = self.mlkem.regs_mut();
+
+        MlKem1024::write_entropy(mlkem, trng)?;
 
         // Copy decapsulation key and ciphertext
         decaps_key.write_to_reg(mlkem.mlkem_decaps_key());
@@ -515,11 +576,8 @@ impl<'a> MlKem1024<'a> {
             MlKem1024SharedKeyOut::Array(shared_key) => {
                 **shared_key = MlKem1024SharedKey::read_from_reg(mlkem.mlkem_shared_key());
             }
-            MlKem1024SharedKeyOut::Key(_) => {
-                // Wait for key vault write to complete
-                MlKem1024::wait(mlkem, || {
-                    mlkem.kv_mlkem_sharedkey_wr_status().read().valid()
-                })?;
+            MlKem1024SharedKeyOut::Key(key) => {
+                MlKem1024::wait_kv_shared_key_write(mlkem, *key)?;
             }
         }
 
@@ -535,6 +593,7 @@ impl<'a> MlKem1024<'a> {
     ///
     /// * `seeds` - Either arrays of seed_d and seed_z or a key vault key containing both seeds.
     /// * `ciphertext` - Ciphertext to decapsulate.
+    /// * `trng` - TRNG driver instance for side-channel countermeasures.
     /// * `shared_key_out` - Shared key output destination.
     ///
     /// # Returns
@@ -545,11 +604,14 @@ impl<'a> MlKem1024<'a> {
         &mut self,
         seeds: MlKem1024Seeds,
         ciphertext: &MlKem1024Ciphertext,
+        trng: &mut Trng,
         shared_key_out: MlKem1024SharedKeyOut,
     ) -> CaliptraResult<()> {
         self.zeroize_internal()?;
 
         let mlkem = self.mlkem.regs_mut();
+
+        MlKem1024::write_entropy(mlkem, trng)?;
 
         // Copy seeds to the hardware
         match seeds {
@@ -557,12 +619,7 @@ impl<'a> MlKem1024<'a> {
                 seed_d.write_to_reg(mlkem.mlkem_seed_d());
                 seed_z.write_to_reg(mlkem.mlkem_seed_z());
             }
-            MlKem1024Seeds::Key(key) => KvAccess::copy_from_kv(
-                key,
-                mlkem.kv_mlkem_seed_rd_status(),
-                mlkem.kv_mlkem_seed_rd_ctrl(),
-            )
-            .map_err(|err| err.into_read_seed_err())?,
+            MlKem1024Seeds::Key(key) => MlKem1024::copy_seeds_from_kv(mlkem, key)?,
         }
 
         // Copy ciphertext
@@ -600,11 +657,8 @@ impl<'a> MlKem1024<'a> {
             MlKem1024SharedKeyOut::Array(shared_key) => {
                 **shared_key = MlKem1024SharedKey::read_from_reg(mlkem.mlkem_shared_key());
             }
-            MlKem1024SharedKeyOut::Key(_) => {
-                // Wait for key vault write to complete
-                MlKem1024::wait(mlkem, || {
-                    mlkem.kv_mlkem_sharedkey_wr_status().read().valid()
-                })?;
+            MlKem1024SharedKeyOut::Key(key) => {
+                MlKem1024::wait_kv_shared_key_write(mlkem, *key)?;
             }
         }
 
@@ -669,6 +723,8 @@ impl<'a> MlKem1024<'a> {
 trait MlKemKeyAccessErr {
     /// Convert to read seed operation error
     fn into_read_seed_err(self) -> CaliptraError;
+    /// Convert to write shared key operation error
+    fn into_write_shared_key_err(self) -> CaliptraError;
 }
 
 impl MlKemKeyAccessErr for KvAccessErr {
@@ -678,6 +734,14 @@ impl MlKemKeyAccessErr for KvAccessErr {
             KvAccessErr::KeyRead => CaliptraError::DRIVER_MLKEM_READ_SEED_KV_READ,
             KvAccessErr::KeyWrite => CaliptraError::DRIVER_MLKEM_READ_SEED_KV_WRITE,
             KvAccessErr::Generic => CaliptraError::DRIVER_MLKEM_READ_SEED_KV_UNKNOWN,
+        }
+    }
+    /// Convert to write shared key operation error
+    fn into_write_shared_key_err(self) -> CaliptraError {
+        match self {
+            KvAccessErr::KeyRead => CaliptraError::DRIVER_MLKEM_WRITE_SHARED_KEY_KV_READ,
+            KvAccessErr::KeyWrite => CaliptraError::DRIVER_MLKEM_WRITE_SHARED_KEY_KV_WRITE,
+            KvAccessErr::Generic => CaliptraError::DRIVER_MLKEM_WRITE_SHARED_KEY_KV_UNKNOWN,
         }
     }
 }
