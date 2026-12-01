@@ -164,10 +164,12 @@ enum dpe_derive_context_cmd_flags {
 
 #define DPE_PROFILE_256 3
 #define DPE_PROFILE_384 4
+#define DPE_PROFILE_MLDSA87 5
 
 enum dpe_profile {
     P256Sha256 = DPE_PROFILE_256,
     P384Sha384 = DPE_PROFILE_384,
+    Mldsa87    = DPE_PROFILE_MLDSA87,
 };
 
 enum caliptra_sha_accelerator_mode {

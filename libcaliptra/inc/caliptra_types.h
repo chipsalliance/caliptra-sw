@@ -581,6 +581,16 @@ struct dpe_sign_cmd
     uint8_t to_be_signed[DPE_ECC_SIZE];
 };
 
+// SIGN (ML-DSA-87)
+struct dpe_sign_mldsa87_cmd
+{
+    struct dpe_cmd_hdr cmd_hdr;
+    uint8_t context_handle[DPE_HANDLE_SIZE];
+    uint8_t label[48];
+    uint32_t flags;
+    uint8_t to_be_signed[MLDSA87_MU_SIZE];
+};
+
 struct dpe_sign_response
 {
     struct dpe_resp_hdr resp_hdr;
@@ -692,7 +702,7 @@ struct caliptra_invoke_dpe_mldsa87_req
         struct dpe_initialize_context_cmd initialize_context_cmd;
         struct dpe_derive_context_cmd derive_context_cmd;
         struct dpe_certify_key_cmd certify_key_cmd;
-        struct dpe_sign_cmd sign_cmd;
+        struct dpe_sign_mldsa87_cmd sign_cmd;
         struct dpe_rotate_context_handle_cmd rotate_context_handle_cmd;
         struct dpe_destroy_context_cmd destroy_context_cmd;
         struct dpe_get_certificate_chain_cmd get_certificate_chain_cmd;
