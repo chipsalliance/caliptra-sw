@@ -15,6 +15,8 @@ use ctr_drbg::{Block, CtrDrbg, Instantiate, SEED_LEN_BYTES};
 
 type Word = u32;
 const WORD_SIZE_BYTES: usize = mem::size_of::<Word>();
+const SW_CMD_STS_CMD_RDY: u32 = 0b010;
+const SW_CMD_STS_CMD_RDY_ACK: u32 = 0b110;
 
 #[derive(Clone)]
 struct EntropyInputs {
@@ -101,7 +103,7 @@ impl Csrng {
             cmd_req: WriteOnlyRegister::new(0),
             reseed_interval: 0xffffffff,
             reseed_counter_2: ReadOnlyRegister::new(0),
-            sw_cmd_sts: ReadOnlyRegister::new(0b110), // cmd_rdy=1, cmd_ack=1, cmd_sts=0
+            sw_cmd_sts: ReadOnlyRegister::new(SW_CMD_STS_CMD_RDY_ACK), // cmd_rdy=1, cmd_ack=1, cmd_sts=0
             genbits_vld: ReadOnlyRegister::new(0b01),
             genbits: ReadOnlyRegister::new(0),
             main_sm_state_csrng: ReadOnlyRegister::new(0x4e), // MainSmIdle (csrng_pkg.sv)
@@ -182,6 +184,9 @@ impl Csrng {
                     self.cmd_req_state = CmdReqState::NewCommand;
                 }
             }
+        }
+        if self.pending_seed.is_none() && matches!(self.cmd_req_state, CmdReqState::NewCommand) {
+            self.sw_cmd_sts = ReadOnlyRegister::new(SW_CMD_STS_CMD_RDY_ACK);
         }
         Ok(())
     }
@@ -269,7 +274,7 @@ impl Csrng {
         let command = request.command;
         self.apply_entropy_seed(command, seed);
         self.pending_seed = None;
-        self.sw_cmd_sts = ReadOnlyRegister::new(0b110);
+        self.sw_cmd_sts = ReadOnlyRegister::new(SW_CMD_STS_CMD_RDY_ACK);
     }
 
     fn request_entropy_seed(&mut self, command: SeedCommand) {
@@ -297,7 +302,7 @@ impl Csrng {
                     combiner_zeroize_epoch: combiner.zeroize_epoch(),
                     source_seeds: [None; 2],
                 });
-                self.sw_cmd_sts = ReadOnlyRegister::new(0b010);
+                self.sw_cmd_sts = ReadOnlyRegister::new(SW_CMD_STS_CMD_RDY);
                 self.progress_dual_request();
             }
         }
@@ -450,4 +455,54 @@ enum CmdReqState {
     SeedWords { num_words: usize },
     ReseedWords { num_words: usize },
     UpdateWords { num_words: usize },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entropy_combiner::CombinerLink;
+    use crate::entropy_src::EntropySrc;
+    use caliptra_emu_bus::{Bus, Clock};
+    use std::cell::RefCell;
+
+    #[test]
+    fn test_sync_command_restores_cmd_ack_after_aborted_dual_seed() {
+        const CTRL_OFFSET: u32 = 0x14;
+        const CMD_REQ_OFFSET: u32 = 0x18;
+        const SW_CMD_STS_OFFSET: u32 = 0x2c;
+        const INSTANTIATE_ENTROPY_CMD: u32 = 1 | ((MultiBitBool::False as u32) << 8);
+        const UNINSTANTIATE_CMD: u32 = 5;
+
+        let clock = Rc::new(Clock::new());
+        let es0 = Rc::new(RefCell::new(EntropySrc::new(Box::new(std::iter::empty()))));
+        let es1 = Rc::new(RefCell::new(EntropySrc::new(Box::new(std::iter::empty()))));
+        es0.borrow_mut().use_clocked_sampling(clock.clone());
+        es1.borrow_mut().use_clocked_sampling(clock);
+
+        let mut csrng = Csrng::new(es0);
+        csrng.enable_dual(es1, Rc::new(CombinerLink::default()));
+
+        // Start a dual-source seed that stays pending (sw_cmd_sts = cmd_rdy only).
+        csrng.write(RvSize::Word, CTRL_OFFSET, 0x666).unwrap();
+        csrng
+            .write(RvSize::Word, CMD_REQ_OFFSET, INSTANTIATE_ENTROPY_CMD)
+            .unwrap();
+        assert_eq!(
+            csrng.read(RvSize::Word, SW_CMD_STS_OFFSET).unwrap(),
+            SW_CMD_STS_CMD_RDY
+        );
+
+        // Disable and re-enable CSRNG before the seed completes.
+        csrng.write(RvSize::Word, CTRL_OFFSET, 0x999).unwrap();
+        csrng.write(RvSize::Word, CTRL_OFFSET, 0x666).unwrap();
+
+        // A subsequent synchronous command must restore cmd_ack.
+        csrng
+            .write(RvSize::Word, CMD_REQ_OFFSET, UNINSTANTIATE_CMD)
+            .unwrap();
+        assert_eq!(
+            csrng.read(RvSize::Word, SW_CMD_STS_OFFSET).unwrap(),
+            SW_CMD_STS_CMD_RDY_ACK
+        );
+    }
 }
