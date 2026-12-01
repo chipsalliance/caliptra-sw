@@ -216,9 +216,8 @@ where
     ///
     /// OCP L.O.C.K. v1.1 Figures 8 and 9 define the unwrap of an access key as a plain HPKE
     /// open: the info string only feeds the key schedule and there is no AAD input, so the
-    /// AAD is empty (RFC 9180 takes the AAD as a caller-supplied input; the OCP LOCK
-    /// figures supply none). The MPK metadata is the AAD of the Locked MPK
-    /// encryption (Figure 11), not of the access key.
+    /// AAD is empty (draft-ietf-hpke-hpke-02 section 5.2 takes the AAD as a caller-supplied
+    /// input; the OCP LOCK figures supply none).
     pub fn from_ciphertext(
         aes: &mut Aes,
         trng: &mut Trng,

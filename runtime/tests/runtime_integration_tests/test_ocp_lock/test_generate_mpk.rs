@@ -14,6 +14,7 @@ use super::{
     assert_hpke_key_rotated, boot_ocp_lock_runtime, create_generate_mpk_req,
     create_generate_mpk_req_with_aad, get_all_validated_hpke_handles, get_hpke_handle,
     get_validated_hpke_handle, validate_ocp_lock_response, verify_hpke_pub_key, OcpLockBootParams,
+    ALL_HPKE_ALGS,
 };
 
 use zerocopy::{FromBytes, IntoBytes};
@@ -58,12 +59,6 @@ fn test_generate_mpk() {
     });
 }
 
-const ALL_HPKE_SUITES: [HpkeAlgorithms; 3] = [
-    HpkeAlgorithms::ECDH_P384_HKDF_SHA384_AES_256_GCM,
-    HpkeAlgorithms::ML_KEM_1024_HKDF_SHA384_AES_256_GCM,
-    HpkeAlgorithms::ML_KEM_1024_ECDH_P384_HKDF_SHA384_AES_256_GCM,
-];
-
 /// The access key is HPKE-sealed with an empty AAD for every KEM suite (OCP L.O.C.K. v1.1,
 /// Figures 6 to 9); GENERATE_MPK must accept it.
 #[test]
@@ -75,8 +70,8 @@ fn test_generate_mpk_all_hpke_suites() {
         ..Default::default()
     });
 
-    for suite in ALL_HPKE_SUITES {
-        let handle = get_hpke_handle(&mut model, suite).unwrap();
+    for suite in ALL_HPKE_ALGS {
+        let handle = get_hpke_handle(&mut model, suite.clone()).unwrap();
         let endorsed_handle = verify_hpke_pub_key(&mut model, handle).unwrap();
 
         let info = [0xDE; 256];
@@ -109,9 +104,9 @@ fn test_generate_mpk_access_key_sealed_with_aad_rejected() {
         ..Default::default()
     });
 
-    for suite in ALL_HPKE_SUITES {
+    for suite in ALL_HPKE_ALGS {
         let old_handles = get_all_validated_hpke_handles(&mut model);
-        let handle = get_hpke_handle(&mut model, suite).unwrap();
+        let handle = get_hpke_handle(&mut model, suite.clone()).unwrap();
         let endorsed_handle = verify_hpke_pub_key(&mut model, handle).unwrap();
 
         let info = [0xDE; 256];

@@ -580,7 +580,6 @@ fn create_generate_mpk_req_with_aad(
 fn create_rewrap_mpk_req(
     endorsed_key: &ValidatedHpkeHandle,
     info: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_INFO_LEN],
-    _metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
     current_access_key: &[u8; 32],
     new_access_key: &[u8; 32],
     current_locked_mpk: &WrappedKey,
@@ -636,7 +635,6 @@ fn create_rewrap_mpk_req(
 fn create_enable_mpk_req(
     endorsed_key: &ValidatedHpkeHandle,
     info: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_INFO_LEN],
-    _metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
     access_key: &[u8; 32],
     locked_mpk: &WrappedKey,
 ) -> MailboxReq {
@@ -696,7 +694,7 @@ fn get_enabled_mpk(
         cb(&locked_mpk);
     }
 
-    let cmd = create_enable_mpk_req(endorsed_key, info, metadata, access_key, &locked_mpk);
+    let cmd = create_enable_mpk_req(endorsed_key, info, access_key, &locked_mpk);
 
     let response = model
         .mailbox_execute(
