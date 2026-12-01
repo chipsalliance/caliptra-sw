@@ -59,6 +59,7 @@ pub const ALL_RELEASES: &[ReleaseEntry] = &[
     ReleaseEntry { name: "rom-1.1.0", tag: "rom-1.1.0", ty: ReleaseType::Rom, asset_tag: Some("release_v20240807_0"), build: false },
     ReleaseEntry { name: "rom-1.1.1", tag: "rom-1.1.1", ty: ReleaseType::Rom, asset_tag: Some("release_v20250107_0"), build: false },
     ReleaseEntry { name: "rom-1.2.0", tag: "rom-1.2.0", ty: ReleaseType::Rom, asset_tag: Some("release_v20241202_0"), build: false },
+    ReleaseEntry { name: "rom-1.2.1", tag: "rom-1.2.1", ty: ReleaseType::Rom, asset_tag: None, build: false },
     ReleaseEntry { name: "rom-2.0.0", tag: "rom-2.0.0", ty: ReleaseType::Rom, asset_tag: None, build: false },
     ReleaseEntry { name: "rom-2.0.1", tag: "rom-2.0.1", ty: ReleaseType::Rom, asset_tag: None, build: false },
     ReleaseEntry { name: "rom-2.0.2", tag: "rom-2.0.2", ty: ReleaseType::Rom, asset_tag: None, build: false },
@@ -80,6 +81,7 @@ pub const ALL_RELEASES: &[ReleaseEntry] = &[
     ReleaseEntry { name: "rt-1.2.5",  tag: "rt-1.2.5",  ty: ReleaseType::Fw, asset_tag: None, build: false },
     ReleaseEntry { name: "rt-1.3.0",  tag: "rt-1.3.0",  ty: ReleaseType::Fw, asset_tag: None, build: false },
     ReleaseEntry { name: "rt-1.3.1",  tag: "rt-1.3.1",  ty: ReleaseType::Fw, asset_tag: None, build: false },
+    ReleaseEntry { name: "rt-1.3.2",  tag: "rt-1.3.2",  ty: ReleaseType::Fw, asset_tag: Some("rom-1.2.1"), build: false },
     ReleaseEntry { name: "fw-2.0.0",  tag: "fw-2.0.0",  ty: ReleaseType::Fw, asset_tag: None, build: false },
     ReleaseEntry { name: "fw-2.0.1",  tag: "fw-2.0.1",  ty: ReleaseType::Fw, asset_tag: None, build: false },
     ReleaseEntry { name: "fw-2.0.2",  tag: "fw-2.0.2",  ty: ReleaseType::Fw, asset_tag: None, build: false },
@@ -836,6 +838,7 @@ mod tests {
         assert_eq!(rtl_compat("rom-1.1.0", ReleaseType::Rom), "1.1");
         assert_eq!(rtl_compat("rom-1.1.1", ReleaseType::Rom), "1.1");
         assert_eq!(rtl_compat("rom-1.2.0", ReleaseType::Rom), "1.1");
+        assert_eq!(rtl_compat("rom-1.2.1", ReleaseType::Rom), "1.1");
         assert_eq!(rtl_compat("rom-2.0.0", ReleaseType::Rom), "2.0.2+");
         assert_eq!(rtl_compat("rom-2.0.2", ReleaseType::Rom), "2.0.2+");
         assert_eq!(rtl_compat("rom-2.0.3", ReleaseType::Rom), "2.0.2+");
@@ -857,6 +860,7 @@ mod tests {
         assert_eq!(rtl_compat("rt-1.2.4", ReleaseType::Fw), "1.0, 1.1");
         assert_eq!(rtl_compat("rt-1.3.0", ReleaseType::Fw), "1.0, 1.1");
         assert_eq!(rtl_compat("rt-1.3.1", ReleaseType::Fw), "1.0, 1.1");
+        assert_eq!(rtl_compat("rt-1.3.2", ReleaseType::Fw), "1.0, 1.1");
         assert_eq!(rtl_compat("fw-2.0.0", ReleaseType::Fw), "2.0.2+");
         assert_eq!(rtl_compat("fw-2.0.1", ReleaseType::Fw), "2.0.2+");
         assert_eq!(rtl_compat("fw-2.0.2", ReleaseType::Fw), "2.0.2+");
