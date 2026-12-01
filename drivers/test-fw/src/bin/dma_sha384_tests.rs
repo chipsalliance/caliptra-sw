@@ -221,9 +221,61 @@ fn test_dma_sha384_small_data() {
     );
 }
 
+fn test_dma_sha384_releases_lock_on_error() {
+    let dma = Dma::default();
+    let mut sha_acc = unsafe { Sha2_512_384Acc::new(Sha512AccCsr::new()) };
+    let mut sha2_512_384 = unsafe { Sha2_512_384::new(Sha512Reg::new()) };
+    let soc_ifc = SocIfc::new(unsafe { SocIfcReg::new() });
+
+    // test only runs in subsystem mode
+    if !soc_ifc.subsystem_mode() {
+        return;
+    }
+
+    const DATA_SIZE: usize = 32;
+    let mut test_data = [0u32; DATA_SIZE / 4];
+    for (i, word) in test_data.iter_mut().enumerate() {
+        *word = (i as u32 + 1) * 0x22222222;
+    }
+
+    let mci_base = soc_ifc.mci_base_addr();
+    let mcu_sram_addr = AxiAddr::from(mci_base + MCU_SRAM_OFFSET);
+    for (i, &word) in test_data.iter().enumerate() {
+        dma.write_dword(mcu_sram_addr + (i * 4) as u64, word);
+    }
+
+    let caliptra_base = AxiAddr::from(soc_ifc.caliptra_base_axi_addr());
+    let recovery_base = AxiAddr::from(soc_ifc.recovery_interface_base_addr());
+    let dma_recovery =
+        DmaRecovery::new(recovery_base, caliptra_base, AxiAddr::from(mci_base), &dma);
+
+    // An AES DMA hash exceeding the 1 MiB single-transfer limit fails inside
+    // `with_sha_acc` after acquiring the DMA-owned SHA accelerator lock.
+    const OVER_LIMIT_AES_LEN: u32 = 0x10_0000 + 4;
+    assert_eq!(
+        dma_recovery.sha384_mcu_sram(&mut sha_acc, 0, OVER_LIMIT_AES_LEN, AesDmaMode::Aes),
+        Err(CaliptraError::DRIVER_DMA_AES_CHUNKING_UNSUPPORTED)
+    );
+
+    // A subsequent valid DMA hash must succeed, proving the error path released
+    // the DMA-owned SHA accelerator lock.
+    let dma_digest = dma_recovery
+        .sha384_mcu_sram(&mut sha_acc, 0, DATA_SIZE as u32, AesDmaMode::None)
+        .expect("DMA SHA384 after error failed (SHA accelerator lock leaked?)");
+
+    let test_data_bytes =
+        unsafe { core::slice::from_raw_parts(test_data.as_ptr() as *const u8, DATA_SIZE) };
+    let regular_digest = sha2_512_384
+        .sha384_digest(test_data_bytes)
+        .expect("Regular SHA384 failed");
+
+    assert_eq!(dma_digest, regular_digest);
+}
+
 test_suite! {
     test_dma_sha384_single_dword_rejects_overflow,
     test_dma_sha384_mcu_sram,
     test_dma_sha384_empty_data,
     test_dma_sha384_small_data,
+    test_dma_sha384_releases_lock_on_error,
 }
