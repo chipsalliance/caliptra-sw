@@ -429,6 +429,26 @@ struct caliptra_sign_with_exported_ecdsa_resp
     uint8_t signature_s[48];
 };
 
+#define SIGN_WITH_EXPORTED_MLDSA_TYPE_MU  0
+#define SIGN_WITH_EXPORTED_MLDSA_TYPE_RAW 1
+
+struct caliptra_sign_with_exported_mldsa_req
+{
+    struct caliptra_req_header hdr;
+    uint8_t exported_cdi_handle[32];
+    uint32_t sign_type;
+    uint32_t tbs_size;
+    uint8_t tbs[1024];
+};
+
+struct caliptra_sign_with_exported_mldsa_resp
+{
+    struct caliptra_resp_header hdr;
+    uint8_t derived_pubkey[2592];
+    uint8_t signature[4627];
+    uint8_t reserved[1];
+};
+
 struct caliptra_revoke_exported_cdi_handle_req
 {
     struct caliptra_req_header hdr;
@@ -495,6 +515,8 @@ struct dpe_resp_hdr
 
 #define DPE_ML_DSA87_PUB_KEY_SIZE 2592
 #define DPE_ML_DSA87_SIG_SIZE 4627
+#define DPE_ML_DSA87_MU_SIZE 64
+#define DPE_ML_DSA87_RAW_MAX_SIZE 1024
 
 // GET_PROFILE
 struct dpe_get_profile_cmd
@@ -594,6 +616,27 @@ struct dpe_sign_cmd
     uint8_t to_be_signed[DPE_ECC_SIZE];
 };
 
+// SIGN (ML-DSA-87)
+struct dpe_sign_mldsa87_cmd
+{
+    struct dpe_cmd_hdr cmd_hdr;
+    uint8_t context_handle[DPE_HANDLE_SIZE];
+    uint8_t label[48];
+    uint32_t flags;
+    uint8_t to_be_signed[DPE_ML_DSA87_MU_SIZE];
+};
+
+// SIGN (ML-DSA-87) with DPE_SIGN_FLAG_IS_RAW set
+struct dpe_sign_mldsa87_raw_cmd
+{
+    struct dpe_cmd_hdr cmd_hdr;
+    uint8_t context_handle[DPE_HANDLE_SIZE];
+    uint8_t label[48];
+    uint32_t flags;
+    uint32_t size;
+    uint8_t raw_data[DPE_ML_DSA87_RAW_MAX_SIZE];
+};
+
 struct dpe_sign_ecc384_response
 {
     struct dpe_resp_hdr resp_hdr;
@@ -689,7 +732,8 @@ struct caliptra_invoke_dpe_mldsa87_req
         struct dpe_initialize_context_cmd initialize_context_cmd;
         struct dpe_derive_context_cmd derive_context_cmd;
         struct dpe_certify_key_cmd certify_key_cmd;
-        struct dpe_sign_cmd sign_cmd;
+        struct dpe_sign_mldsa87_cmd sign_cmd;
+        struct dpe_sign_mldsa87_raw_cmd sign_raw_cmd;
         struct dpe_rotate_context_handle_cmd rotate_context_handle_cmd;
         struct dpe_destroy_context_cmd destroy_context_cmd;
         struct dpe_get_certificate_chain_cmd get_certificate_chain_cmd;
