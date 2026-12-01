@@ -29,8 +29,7 @@ pub type Ecc384Scalar = Array4x12;
 
 #[must_use]
 #[repr(u32)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "cfi", derive(caliptra_cfi_derive::Launder))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, caliptra_cfi_derive::Launder)]
 pub enum Ecc384Result {
     Success = 0xAAAAAAAA,
     SigVerifyFailed = 0x55555555,
