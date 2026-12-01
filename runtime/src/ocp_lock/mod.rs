@@ -212,16 +212,22 @@ where
     K: AccessKeyState,
 {
     const KEY_LEN: usize = ACCESS_KEY_LEN;
+    /// Decrypt an HPKE-sealed access key.
+    ///
+    /// OCP L.O.C.K. v1.1 Figures 8 and 9 define the unwrap of an access key as a plain HPKE
+    /// open: the info string only feeds the key schedule and there is no AAD input, so the
+    /// AAD is empty (RFC 9180 takes the AAD as a caller-supplied input; the OCP LOCK
+    /// figures supply none). The MPK metadata is the AAD of the Locked MPK
+    /// encryption (Figure 11), not of the access key.
     pub fn from_ciphertext(
         aes: &mut Aes,
         trng: &mut Trng,
         ctx: &mut EncryptionContext<Receiver>,
-        aad: &[u8],
         tag: &[u8; Aes256GCM::NT],
         ct: &[u8; ACCESS_KEY_LEN],
     ) -> CaliptraResult<Self> {
         let mut key = [0; ACCESS_KEY_LEN];
-        ctx.open(aes, trng, aad, tag, ct, &mut key)?;
+        ctx.open(aes, trng, &[], tag, ct, &mut key)?;
         Ok(Self {
             key,
             _kind: PhantomData,
@@ -1194,16 +1200,13 @@ impl OcpLockContext {
         hpke_handle: &HpkeHandle,
         enc: &[u8],
         info: &[u8],
-        metadata: &[u8],
         tag: &[u8; 16],
         ct: &[u8; AccessKey::<Current>::KEY_LEN],
     ) -> CaliptraResult<AccessKey<Current>> {
         self.hpke_context.validate_handle(hpke_handle)?;
         self.hpke_context
             .decap(sha, abr, ecc, hmac, trng, hpke_handle, enc, info)
-            .and_then(|mut ctx| {
-                AccessKey::<Current>::from_ciphertext(aes, trng, &mut ctx, metadata, tag, ct)
-            })
+            .and_then(|mut ctx| AccessKey::<Current>::from_ciphertext(aes, trng, &mut ctx, tag, ct))
             .map_err(|_| {
                 if let Err(e) = self.hpke_context.rotate(trng, hpke_handle) {
                     caliptra_common::handle_fatal_error(e.into());
@@ -1225,7 +1228,6 @@ impl OcpLockContext {
         hpke_handle: &HpkeHandle,
         enc: &[u8],
         info: &[u8],
-        metadata: &[u8],
         current: &EncryptedAccessKey<Current>,
         new: &EncryptedAccessKey<New>,
     ) -> CaliptraResult<(AccessKey<Current>, AccessKey<New>)> {
@@ -1237,7 +1239,6 @@ impl OcpLockContext {
                     aes,
                     trng,
                     &mut ctx,
-                    metadata,
                     &current.tag,
                     &current.ciphertext,
                 )?;
@@ -1245,7 +1246,6 @@ impl OcpLockContext {
                     aes,
                     trng,
                     &mut ctx,
-                    metadata,
                     &new.tag,
                     &new.ciphertext,
                 )?;
