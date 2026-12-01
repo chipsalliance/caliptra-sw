@@ -399,6 +399,8 @@ mod fmc_key_lifecycle {
             .unwrap();
         // Finish the download handshake before stopping at the desired ROM/FMC boundary.
         let _ = model.finish_mailbox_execute().unwrap();
+        // Manual loading bypasses the boot helper's end-of-stash signal.
+        model.assert_end_of_stash();
         model.step_until_or_timeout("FMC key lifecycle injection point", 30_000_000, |model| {
             assert_eq!(model.soc_ifc().cptra_fw_error_fatal().read(), 0);
             boot_status(model) == status

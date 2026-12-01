@@ -100,18 +100,19 @@ impl GetPcrQuoteCmd {
                     .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
                 let resp = mutrefbytes::<QuotePcrsMldsa87Resp>(resp)?;
                 // Fill response-backed little-endian arrays before the engine is zeroized.
-                let (mut pcr_hash, ()) = drivers
-                    .sha2_512_384
-                    .with_pcr_hash(args.nonce.into(), |pcr_digest| {
-                        drivers.abr.with_mldsa87(|mut mldsa| {
-                            mldsa.pcr_sign_flow(
-                                pcr_digest,
-                                &mut drivers.trng,
-                                mutrefbytes::<Mldsa87Signature>(&mut resp.signature)?,
-                                mutrefbytes::<Mldsa87PubKey>(&mut resp.pub_key)?,
-                            )
-                        })
-                    })?;
+                let (mut pcr_hash, ()) =
+                    drivers
+                        .sha2_512_384
+                        .with_pcr_hash(args.nonce.into(), |pcr_digest| {
+                            drivers.abr.with_mldsa87(|mut mldsa| {
+                                mldsa.pcr_sign_flow(
+                                    pcr_digest,
+                                    &mut drivers.trng,
+                                    mutrefbytes::<Mldsa87Signature>(&mut resp.signature)?,
+                                    mutrefbytes::<Mldsa87PubKey>(&mut resp.pub_key)?,
+                                )
+                            })
+                        })?;
                 pcr_hash.0.reverse(); // Reverse the order of the DWORDs for MLDSA.
 
                 resp.hdr = MailboxRespHeader::default();
