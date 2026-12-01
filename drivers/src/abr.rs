@@ -102,7 +102,7 @@ impl Abr {
     ///
     /// ```ignore
     /// let (encaps_key, decaps_key) = abr.with_ml_kem(|mut ml_kem| {
-    ///     ml_kem.key_pair(seeds)
+    ///     ml_kem.key_pair(seeds, trng, None)
     /// })?;
     /// ```
     #[inline(always)]

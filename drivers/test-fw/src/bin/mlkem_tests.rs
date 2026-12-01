@@ -17,15 +17,17 @@ Abstract:
 
 use caliptra_cfi_lib::CfiCounter;
 use caliptra_drivers::{
-    Aes, Array4x16, EntropyRegs, Hmac, HmacData, HmacKey, HmacMode, HmacTag, KeyId, KeyReadArgs,
-    KeyUsage, KeyWriteArgs, LEArray4x8, MlKem1024, MlKem1024Message, MlKem1024Seeds,
-    MlKem1024SharedKey, MlKem1024SharedKeyOut, MlKemPctKvContext, PersistentDataAccessor, Trng,
+    Aes, Array4x16, CaliptraError, EntropyRegs, Hmac, HmacData, HmacKey, HmacMode, HmacTag, KeyId,
+    KeyReadArgs, KeyUsage, KeyVault, KeyWriteArgs, LEArray4x8, MlKem1024, MlKem1024Message,
+    MlKem1024Seeds, MlKem1024SharedKey, MlKem1024SharedKeyOut, MlKemPctKvContext,
+    PersistentDataAccessor, Trng,
 };
 use caliptra_registers::abr::AbrReg;
 use caliptra_registers::aes::AesReg;
 use caliptra_registers::aes_clp::AesClpReg;
 use caliptra_registers::csrng::CsrngReg;
 use caliptra_registers::hmac::HmacReg;
+use caliptra_registers::kv::KvReg;
 use caliptra_registers::soc_ifc::SocIfcReg;
 use caliptra_registers::soc_ifc_trng::SocIfcTrngReg;
 use caliptra_test_harness::test_suite;
@@ -45,10 +47,8 @@ const MESSAGE: [u32; 8] = [
 
 const KEY_ID: KeyId = KeyId::KeyId2;
 
-/// Seed the ABR entropy registers with fresh randomness.
-/// This must be called before any MLKEM (or MLDSA) operation.
-fn seed_abr_entropy() {
-    let mut trng = unsafe {
+fn new_trng() -> Trng {
+    unsafe {
         Trng::new(
             CsrngReg::new(),
             EntropyRegs::new(),
@@ -57,24 +57,11 @@ fn seed_abr_entropy() {
             PersistentDataAccessor::new(),
         )
         .unwrap()
-    };
-    let mut abr_reg = unsafe { AbrReg::new() };
-    let regs = abr_reg.regs_mut();
-    let entropy = trng.generate16().unwrap();
-    entropy.write_to_reg(regs.entropy());
+    }
 }
 
 fn test_mlkem_name() {
-    let mut trng = unsafe {
-        Trng::new(
-            CsrngReg::new(),
-            EntropyRegs::new(),
-            SocIfcTrngReg::new(),
-            &SocIfcReg::new(),
-            PersistentDataAccessor::new(),
-        )
-        .unwrap()
-    };
+    let mut trng = new_trng();
     let mut entropy_gen = || {
         trng.generate4()
             .map_err(|e| caliptra_cfi_lib::CfiError(u32::from(e)))
@@ -93,7 +80,7 @@ fn test_mlkem_name() {
 }
 
 fn test_key_pair_generation() {
-    seed_abr_entropy();
+    let mut trng = new_trng();
     let mut abr_reg = unsafe { AbrReg::new() };
     let mut mlkem = MlKem1024::new(&mut abr_reg);
 
@@ -101,7 +88,7 @@ fn test_key_pair_generation() {
     let seed_d = LEArray4x8::from(SEED_D);
     let seed_z = LEArray4x8::from(SEED_Z);
     let seeds = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
-    let (encaps_key, decaps_key) = mlkem.key_pair(seeds, None).unwrap();
+    let (encaps_key, decaps_key) = mlkem.key_pair(seeds, &mut trng, None).unwrap();
 
     // Keys should be non-zero (basic sanity check)
     assert_ne!(encaps_key.0, [0u32; 392]);
@@ -288,17 +275,7 @@ fn test_key_pair_generation() {
 }
 
 fn test_key_pair_generation_from_kv() {
-    seed_abr_entropy();
-    let mut trng = unsafe {
-        Trng::new(
-            CsrngReg::new(),
-            EntropyRegs::new(),
-            SocIfcTrngReg::new(),
-            &SocIfcReg::new(),
-            PersistentDataAccessor::new(),
-        )
-        .unwrap()
-    };
+    let mut trng = new_trng();
 
     let mut abr_reg = unsafe { AbrReg::new() };
     let mut mlkem = MlKem1024::new(&mut abr_reg);
@@ -325,6 +302,7 @@ fn test_key_pair_generation_from_kv() {
     let (encaps_key, decaps_key) = mlkem
         .key_pair(
             seeds,
+            &mut trng,
             Some(MlKemPctKvContext {
                 aes: &mut aes,
                 shared_key_id: KeyId::KeyId3,
@@ -401,7 +379,7 @@ fn test_key_pair_generation_from_kv() {
 }
 
 fn test_encapsulate_and_decapsulate() {
-    seed_abr_entropy();
+    let mut trng = new_trng();
     let mut abr_reg = unsafe { AbrReg::new() };
     let mut mlkem = MlKem1024::new(&mut abr_reg);
 
@@ -409,7 +387,7 @@ fn test_encapsulate_and_decapsulate() {
     let seed_d = LEArray4x8::from(SEED_D);
     let seed_z = LEArray4x8::from(SEED_Z);
     let seeds = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
-    let (encaps_key, decaps_key) = mlkem.key_pair(seeds, None).unwrap();
+    let (encaps_key, decaps_key) = mlkem.key_pair(seeds, &mut trng, None).unwrap();
 
     // Test encapsulation with array message and array output
     let message = MlKem1024Message::from(MESSAGE);
@@ -418,6 +396,7 @@ fn test_encapsulate_and_decapsulate() {
         .encapsulate(
             &encaps_key,
             &message,
+            &mut trng,
             MlKem1024SharedKeyOut::Array(&mut shared_key_out),
         )
         .unwrap();
@@ -433,6 +412,7 @@ fn test_encapsulate_and_decapsulate() {
         .decapsulate(
             &decaps_key,
             &ciphertext,
+            &mut trng,
             MlKem1024SharedKeyOut::Array(&mut decaps_shared_key),
         )
         .unwrap();
@@ -442,7 +422,7 @@ fn test_encapsulate_and_decapsulate() {
 }
 
 fn test_encapsulate_with_kv_output() {
-    seed_abr_entropy();
+    let mut trng = new_trng();
     let mut abr_reg = unsafe { AbrReg::new() };
     let mut mlkem = MlKem1024::new(&mut abr_reg);
 
@@ -450,7 +430,7 @@ fn test_encapsulate_with_kv_output() {
     let seed_d = LEArray4x8::from(SEED_D);
     let seed_z = LEArray4x8::from(SEED_Z);
     let seeds = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
-    let (encaps_key, _decaps_key) = mlkem.key_pair(seeds, None).unwrap();
+    let (encaps_key, _decaps_key) = mlkem.key_pair(seeds, &mut trng, None).unwrap();
 
     // Test encapsulation with key vault shared key output
     let shared_key_id = KeyId::KeyId4;
@@ -466,6 +446,7 @@ fn test_encapsulate_with_kv_output() {
         .encapsulate(
             &encaps_key,
             &message,
+            &mut trng,
             MlKem1024SharedKeyOut::Key(shared_key_out),
         )
         .unwrap();
@@ -475,7 +456,7 @@ fn test_encapsulate_with_kv_output() {
 }
 
 fn test_keygen_decapsulate() {
-    seed_abr_entropy();
+    let mut trng = new_trng();
     let mut abr_reg = unsafe { AbrReg::new() };
     let mut mlkem = MlKem1024::new(&mut abr_reg);
 
@@ -483,7 +464,7 @@ fn test_keygen_decapsulate() {
     let seed_d = LEArray4x8::from(SEED_D);
     let seed_z = LEArray4x8::from(SEED_Z);
     let seeds_enc = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
-    let (encaps_key, _) = mlkem.key_pair(seeds_enc, None).unwrap();
+    let (encaps_key, _) = mlkem.key_pair(seeds_enc, &mut trng, None).unwrap();
 
     // Encapsulate with the encaps key
     let message = MlKem1024Message::from(MESSAGE);
@@ -492,6 +473,7 @@ fn test_keygen_decapsulate() {
         .encapsulate(
             &encaps_key,
             &message,
+            &mut trng,
             MlKem1024SharedKeyOut::Array(&mut original_shared_key),
         )
         .unwrap();
@@ -505,6 +487,7 @@ fn test_keygen_decapsulate() {
         .keygen_decapsulate(
             seeds_dec,
             &ciphertext,
+            &mut trng,
             MlKem1024SharedKeyOut::Array(&mut keygen_decaps_shared_key),
         )
         .unwrap();
@@ -514,7 +497,7 @@ fn test_keygen_decapsulate() {
 }
 
 fn test_keygen_decapsulate_with_kv() {
-    seed_abr_entropy();
+    let mut trng = new_trng();
     let mut abr_reg = unsafe { AbrReg::new() };
     let mut mlkem = MlKem1024::new(&mut abr_reg);
     let mut aes = Aes::new(unsafe { AesReg::new() }, unsafe { AesClpReg::new() }).unwrap();
@@ -524,6 +507,7 @@ fn test_keygen_decapsulate_with_kv() {
     let (encaps_key, _) = mlkem
         .key_pair(
             seeds_kv,
+            &mut trng,
             Some(MlKemPctKvContext {
                 aes: &mut aes,
                 shared_key_id: KeyId::KeyId3,
@@ -538,6 +522,7 @@ fn test_keygen_decapsulate_with_kv() {
         .encapsulate(
             &encaps_key,
             &message,
+            &mut trng,
             MlKem1024SharedKeyOut::Array(&mut original_shared_key),
         )
         .unwrap();
@@ -555,11 +540,90 @@ fn test_keygen_decapsulate_with_kv() {
         .keygen_decapsulate(
             MlKem1024Seeds::Key(KeyReadArgs::new(KEY_ID)),
             &ciphertext,
+            &mut trng,
             MlKem1024SharedKeyOut::Key(shared_key_out),
         )
         .unwrap();
 
     // If we got here without error, the operation succeeded
+}
+
+// A failed seed read from the key vault must zeroize the engine so Adams Bridge
+// READY is not left latched low for the next operation.
+fn test_kv_seed_read_failure_recovers() {
+    let mut trng = new_trng();
+    let mut abr_reg = unsafe { AbrReg::new() };
+    let mut mlkem = MlKem1024::new(&mut abr_reg);
+
+    // KeyId4 was written with hmac_key usage (not mlkem_seed), so reading it as
+    // an ML-KEM seed fails. RTL and emulator may report different KV error codes.
+    let err = mlkem
+        .key_pair(
+            MlKem1024Seeds::Key(KeyReadArgs::new(KeyId::KeyId4)),
+            &mut trng,
+            None,
+        )
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err,
+        CaliptraError::DRIVER_MLKEM_READ_SEED_KV_READ
+            | CaliptraError::DRIVER_MLKEM_READ_SEED_KV_UNKNOWN
+    ));
+
+    // The engine must not be left parked: a following operation succeeds.
+    let seed_d = LEArray4x8::from(SEED_D);
+    let seed_z = LEArray4x8::from(SEED_Z);
+    let (encaps_key, _decaps_key) = mlkem
+        .key_pair(MlKem1024Seeds::Arrays(&seed_d, &seed_z), &mut trng, None)
+        .unwrap();
+    assert_ne!(encaps_key.0, [0u32; 392]);
+}
+
+// A failed shared-key write to the key vault must be reported, not treated
+// as success, and must leave the engine usable for the next operation.
+// Runs last: the key-vault write lock is sticky.
+fn test_encapsulate_kv_write_failure() {
+    let mut trng = new_trng();
+    let mut abr_reg = unsafe { AbrReg::new() };
+    let mut mlkem = MlKem1024::new(&mut abr_reg);
+    let mut vault = unsafe { KeyVault::new(KvReg::new()) };
+
+    let seed_d = LEArray4x8::from(SEED_D);
+    let seed_z = LEArray4x8::from(SEED_Z);
+    let seeds = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
+    let (encaps_key, _decaps_key) = mlkem.key_pair(seeds, &mut trng, None).unwrap();
+
+    // Write-lock the destination slot so the key-vault write fails.
+    let shared_key_id = KeyId::KeyId6;
+    vault.set_key_write_lock(shared_key_id);
+    assert!(vault.key_write_lock(shared_key_id));
+
+    let message = MlKem1024Message::from(MESSAGE);
+    let err = mlkem
+        .encapsulate(
+            &encaps_key,
+            &message,
+            &mut trng,
+            MlKem1024SharedKeyOut::Key(KeyWriteArgs::new(
+                shared_key_id,
+                KeyUsage::default().set_aes_key_en(),
+            )),
+        )
+        .unwrap_err();
+    assert_eq!(err, CaliptraError::DRIVER_MLKEM_WRITE_SHARED_KEY_KV_WRITE);
+
+    // The engine must not be left parked: a following operation succeeds.
+    let mut shared_key = MlKem1024SharedKey::default();
+    let ciphertext = mlkem
+        .encapsulate(
+            &encaps_key,
+            &message,
+            &mut trng,
+            MlKem1024SharedKeyOut::Array(&mut shared_key),
+        )
+        .unwrap();
+    assert_ne!(ciphertext.0, [0u32; 392]);
 }
 
 test_suite! {
@@ -570,4 +634,6 @@ test_suite! {
     test_encapsulate_with_kv_output,
     test_keygen_decapsulate,
     test_keygen_decapsulate_with_kv,
+    test_kv_seed_read_failure_recovers,
+    test_encapsulate_kv_write_failure,
 }

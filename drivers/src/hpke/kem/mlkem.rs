@@ -148,7 +148,7 @@ impl MlKem {
         };
 
         let derived_ikm = MlKem1024Seeds::Arrays(&a, &b);
-        ctx.ml_kem.key_pair(derived_ikm, None)
+        ctx.ml_kem.key_pair(derived_ikm, ctx.trng, None)
     }
 }
 
@@ -196,6 +196,7 @@ impl Kem<{ MlKem::NSK }, { MlKem::NENC }, { MlKem::NPK }, { MlKem::NSECRET }> fo
         let shared_secret = ctx.ml_kem.encapsulate(
             encaps_key,
             &message,
+            ctx.trng,
             MlKem1024SharedKeyOut::Array(&mut shared_key),
         )?;
         Ok((shared_secret.into(), (&*shared_key).into()))
@@ -212,8 +213,12 @@ impl Kem<{ MlKem::NSK }, { MlKem::NENC }, { MlKem::NPK }, { MlKem::NSECRET }> fo
         let mut shared_key = Zeroizing::new(MlKem1024SharedKey::default());
         // Can't use zerocopy here because the slice is not guaranteed to be aligned.
         let enc = LEArray4x392::from(enc.buf);
-        ctx.ml_kem
-            .decapsulate(&dk, &enc, MlKem1024SharedKeyOut::Array(&mut shared_key))?;
+        ctx.ml_kem.decapsulate(
+            &dk,
+            &enc,
+            ctx.trng,
+            MlKem1024SharedKeyOut::Array(&mut shared_key),
+        )?;
         Ok(SharedSecret::from(&*shared_key))
     }
 
