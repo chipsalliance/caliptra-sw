@@ -1,4 +1,4 @@
-# Caliptra - FMC Specification v2.1
+# Caliptra - FMC Specification v2.2
 
 *Spec Version: 0.9*
 
@@ -46,6 +46,7 @@ following is a brief overview of those expectations. Further details can be foun
 - ROM is responsible for authentication of the Manifest and each individual FW Module loaded to ICCM.
 - ROM is responsible for ensuring that the Anti-Rollback Protection is enforced for all mutable firmware modules.
 - ROM is responsible for creating Caliptra’s initial DICE identity and extending it with measurements of the FMC Module.
+- On Caliptra 2.2, ROM [locks the silicon CSR HMAC key](../rom/dev/README.md#locking-of-memory-regions-and-registers) before entering FMC.
 - ROM jumps to the Caliptra FMC entry point.
 
 At the time the Caliptra FMC entry point is executed, the Caliptra memory space will look like one of the following diagrams (dependent upon selected FIPS

@@ -1,3 +1,43 @@
+# fw-2.2.0
+
+This is a combined runtime and FMC development version, not a finalized or
+qualified release.
+
+## Caliptra Firmware 2.2.0 Development Notes
+
+Highlights present on `caliptra-2.2-dev`:
+
+- Target the pinned Caliptra 2.2 hardware only.
+- Drain boot measurements from the SoC stash register bank into DPE and PCR31
+  before accepting runtime mailbox commands (#4449).
+- Add the PL0, subsystem-only `CM_SHA_DMA` command for SHA-384/SHA-512 hashing
+  of AXI memory (#4493).
+- Share the DMA hash path so the largest OCP update bundle fits the unchanged
+  262,144-byte mailbox limit (#4493).
+- Report non-authentication recovery failures with `RECOVERY_STATUS` 0xC and
+  the failing image index, while retaining authentication-error reporting (#4493).
+- Preserve hardware ICCM Current and Journey PCR reservations independently
+  of Boot Flow Monitor enablement (#4490).
+- Add `CM_KEY_GEN`, command-count self-tests, and live Field Entropy status
+  reporting through `FW_INFO` (#4444).
+
+# rom-2.2.0
+
+## Caliptra ROM 2.2.0 Development Notes
+
+This version identifies development builds, not a finalized or qualified release.
+
+- Target the pinned Caliptra 2.2 hardware, named subsystem configuration
+  registers, and numeric SoC manifest SVN fuse layout.
+- Reject ROM `STASH_MEASUREMENT`; boot measurements use the register bank
+  drained by runtime (#4449).
+- Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
+  reset (#4481).
+- Remove Boot Flow Monitor setup while retaining hardware ICCM Current and
+  Journey PCR reservations (#4490).
+- Report non-authentication firmware download failures with `RECOVERY_STATUS`
+  0xC (#4493).
+
 # fw-2.1.4
 
 This is a combined runtime and FMC release.

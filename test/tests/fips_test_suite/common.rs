@@ -63,6 +63,11 @@ const ROM_EXP_2_0_0: RomExpVals = RomExpVals {
     ],
 };
 
+const ROM_EXP_2_2_0: RomExpVals = RomExpVals {
+    rom_version: 0x1080, // 2.2.0
+    ..ROM_EXP_2_1_3
+};
+
 const ROM_EXP_2_1_3: RomExpVals = RomExpVals {
     rom_version: 0x1043, // 2.1.3
     ..ROM_EXP_2_1_0
@@ -83,7 +88,7 @@ const ROM_EXP_2_1_0: RomExpVals = RomExpVals {
     ..ROM_EXP_2_0_0
 };
 
-const ROM_EXP_CURRENT: RomExpVals = RomExpVals { ..ROM_EXP_2_1_3 };
+const ROM_EXP_CURRENT: RomExpVals = RomExpVals { ..ROM_EXP_2_2_0 };
 
 // ===  RUNTIME  ===
 pub struct RtExpVals {
@@ -121,7 +126,12 @@ const RT_EXP_2_1_4: RtExpVals = RtExpVals {
     fw_version: 0x02010004, // 2.1.4
 };
 
-const RT_EXP_CURRENT: RtExpVals = RtExpVals { ..RT_EXP_2_1_4 };
+const RT_EXP_2_2_0: RtExpVals = RtExpVals {
+    fmc_version: 0x1080,    // 2.2.0
+    fw_version: 0x02020000, // 2.2.0
+};
+
+const RT_EXP_CURRENT: RtExpVals = RtExpVals { ..RT_EXP_2_2_0 };
 
 // === Getter implementations ===
 // TODO: These could be improved
@@ -150,6 +160,7 @@ impl RomExpVals {
         if let Ok(version) = std::env::var("FIPS_TEST_ROM_EXP_VERSION") {
             match version.as_str() {
                 // Add more versions here
+                "2_2_0" => ROM_EXP_2_2_0,
                 "2_1_3" => ROM_EXP_2_1_3,
                 "2_1_2" => ROM_EXP_2_1_2,
                 "2_1_1" => ROM_EXP_2_1_1,
@@ -170,6 +181,7 @@ impl RtExpVals {
         if let Ok(version) = std::env::var("FIPS_TEST_RT_EXP_VERSION") {
             match version.as_str() {
                 // Add more versions here
+                "2_2_0" => RT_EXP_2_2_0,
                 "2_1_4" => RT_EXP_2_1_4,
                 "2_1_3" => RT_EXP_2_1_3,
                 "2_1_2" => RT_EXP_2_1_2,
