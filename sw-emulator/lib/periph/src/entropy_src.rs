@@ -85,9 +85,12 @@ pub(crate) struct EntropySrc {
 struct ClockedProgress {
     last_sample_cycle: u64,
     conditioning_symbols: Vec<u8>,
-    previous_window_failures: u32,
-    consecutive_failed_windows: u32,
+    previous_failures: u32,
+    window_failed: bool,
+    consecutive_startup_failures: u32,
+    continuous_alert_count: u32,
     startup_complete: bool,
+    alert_hang: bool,
     conditioned_seed: Option<Seed>,
 }
 
@@ -395,27 +398,26 @@ impl EntropySrc {
         const STARTUP_HT_START: u32 = 0x2c;
         const CONT_HT_RUNNING: u32 = 0x1a2;
 
-        let (failures, startup_complete) = match &self.sampling {
+        match &self.sampling {
             SamplingMode::Synchronous => {
                 self.simulate_continuous_health_testing();
-                (self.state.health_tester.failures(), true)
+                let alert_threshold = self.state.alert_threshold & 0xffff;
+                if self.state.health_tester.failures() >= alert_threshold {
+                    ALERT_HANG
+                } else {
+                    CONT_HT_RUNNING
+                }
             }
             SamplingMode::Clocked(clock) => {
                 self.progress_clocked(clock.now());
-                (
-                    self.state.clocked.consecutive_failed_windows,
-                    self.state.clocked.startup_complete,
-                )
+                if self.state.clocked.alert_hang {
+                    ALERT_HANG
+                } else if !self.state.clocked.startup_complete {
+                    STARTUP_HT_START
+                } else {
+                    CONT_HT_RUNNING
+                }
             }
-        };
-
-        let alert_threshold = self.state.alert_threshold & 0xffff;
-        if failures >= alert_threshold {
-            ALERT_HANG
-        } else if !startup_complete {
-            STARTUP_HT_START
-        } else {
-            CONT_HT_RUNNING
         }
     }
 
@@ -457,6 +459,12 @@ impl EntropySrc {
     }
 
     fn progress_clocked(&mut self, now: u64) {
+        // In RTL, startup mode enters AlertHang after 2 consecutive failed
+        // windows regardless of ALERT_THRESHOLD; continuous mode compares
+        // individual failure pulses against ALERT_THRESHOLD and clears the
+        // counter after a passing window.
+        const STARTUP_FAIL_LIMIT: u32 = 2;
+
         let progress = &mut self.state.clocked;
         let elapsed = now.saturating_sub(progress.last_sample_cycle);
         progress.last_sample_cycle = now;
@@ -467,24 +475,48 @@ impl EntropySrc {
         }
         let window = self.state.health_tester.nibbles_per_window();
         let needed = window * if progress.startup_complete { 1 } else { 2 };
+        let alert_threshold = self.state.alert_threshold & 0xffff;
         for _ in 0..elapsed {
-            if progress.consecutive_failed_windows >= self.state.alert_threshold & 0xffff {
+            if progress.alert_hang {
                 break;
             }
             let Some(symbol) = self.state.health_tester.sample(self.nibbles.as_mut()) else {
                 continue;
             };
+            let failures = self.state.health_tester.failures();
+            let new_failures = failures - progress.previous_failures;
+            progress.previous_failures = failures;
+            if new_failures > 0 {
+                progress.window_failed = true;
+                if progress.startup_complete {
+                    progress.continuous_alert_count =
+                        progress.continuous_alert_count.saturating_add(new_failures);
+                    if alert_threshold != 0 && progress.continuous_alert_count >= alert_threshold {
+                        progress.alert_hang = true;
+                        break;
+                    }
+                }
+            }
             progress.conditioning_symbols.push(symbol);
             if progress.conditioning_symbols.len().is_multiple_of(window) {
-                let failures = self.state.health_tester.failures();
-                let failed = failures != progress.previous_window_failures;
-                progress.previous_window_failures = failures;
-                if failed {
-                    progress.consecutive_failed_windows += 1;
+                let window_failed = mem::take(&mut progress.window_failed);
+                if !progress.startup_complete {
+                    if window_failed {
+                        progress.consecutive_startup_failures += 1;
+                        progress.conditioning_symbols.clear();
+                        if progress.consecutive_startup_failures >= STARTUP_FAIL_LIMIT {
+                            progress.alert_hang = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    progress.consecutive_startup_failures = 0;
+                } else if window_failed {
                     progress.conditioning_symbols.clear();
                     continue;
+                } else {
+                    progress.continuous_alert_count = 0;
                 }
-                progress.consecutive_failed_windows = 0;
             }
             if progress.conditioning_symbols.len() == needed {
                 // Pack symbols least-significant first, matching the conditioner input.
@@ -614,6 +646,80 @@ mod tests {
             after_reset,
             MultiBitBool::False as u32,
             "After warm reset, module_enable should be MultiBitBool::False (0x9)"
+        );
+    }
+
+    #[test]
+    fn test_clocked_startup_alert_fails_after_two_windows_regardless_of_threshold() {
+        const ALERT_HANG: u32 = 0x1fb;
+        const STARTUP_HT_START: u32 = 0x2c;
+
+        let clock = Rc::new(Clock::new());
+        let mut source = EntropySrc::new(make_itrng_nibbles());
+        source.use_clocked_sampling(clock.clone());
+        // Window = 8, REPCNTS = 3, ALERT_THRESHOLD = 4 (with inverse).
+        source.write(RvSize::Word, 0x30, 8).unwrap();
+        source.write(RvSize::Word, 0x3c, 3).unwrap();
+        source.write(RvSize::Word, 0x90, 0xfffb_0004).unwrap();
+        source.write(RvSize::Word, OFFSET_CONF, 0x999996).unwrap();
+        source
+            .write(RvSize::Word, MODULE_ENABLE, MultiBitBool::True as u32)
+            .unwrap();
+
+        clock.increment(8);
+        assert_eq!(
+            source.read(RvSize::Word, MAIN_SM_STATE).unwrap(),
+            STARTUP_HT_START
+        );
+
+        clock.increment(8);
+        assert_eq!(
+            source.read(RvSize::Word, MAIN_SM_STATE).unwrap(),
+            ALERT_HANG
+        );
+    }
+
+    #[test]
+    fn test_clocked_continuous_alert_counts_individual_failure_pulses() {
+        const ALERT_HANG: u32 = 0x1fb;
+        const CONT_HT_RUNNING: u32 = 0x1a2;
+
+        let clock = Rc::new(Clock::new());
+        // 16 alternating nibbles pass the two 8-sample startup windows; then 5
+        // repeated 0xA nibbles trigger 3 REPCNTS failure pulses (at samples 3, 4, 5)
+        // within a single continuous window.
+        let nibbles = (0..16)
+            .map(|i| if i % 2 == 0 { 0xAu8 } else { 0x5u8 })
+            .chain(std::iter::repeat_n(0xAu8, 8));
+        let mut source = EntropySrc::new(Box::new(nibbles));
+        source.use_clocked_sampling(clock.clone());
+        source.write(RvSize::Word, 0x30, 8).unwrap();
+        source.write(RvSize::Word, 0x3c, 3).unwrap();
+        source.write(RvSize::Word, 0x90, 0xfffc_0003).unwrap();
+        source.write(RvSize::Word, OFFSET_CONF, 0x999996).unwrap();
+        source
+            .write(RvSize::Word, MODULE_ENABLE, MultiBitBool::True as u32)
+            .unwrap();
+
+        clock.increment(16);
+        assert_eq!(
+            source.read(RvSize::Word, MAIN_SM_STATE).unwrap(),
+            CONT_HT_RUNNING
+        );
+        assert!(source.take_seed().is_some());
+
+        // 4 repeated nibbles produce 2 failure pulses (< alert_threshold 3).
+        clock.increment(4);
+        assert_eq!(
+            source.read(RvSize::Word, MAIN_SM_STATE).unwrap(),
+            CONT_HT_RUNNING
+        );
+
+        // 5th repeated nibble produces the 3rd failure pulse -> AlertHang.
+        clock.increment(1);
+        assert_eq!(
+            source.read(RvSize::Word, MAIN_SM_STATE).unwrap(),
+            ALERT_HANG
         );
     }
 }
