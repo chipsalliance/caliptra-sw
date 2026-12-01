@@ -1,5 +1,5 @@
 
-# Caliptra - ROM Specification v2.1
+# Caliptra - ROM Specification v2.2
 
 *Spec Version: 1.0*
 
@@ -20,6 +20,21 @@ following topics:
    - Unknown/Spurious Reset Flow
 
 5. Cryptographic Derivations
+
+## Changelog
+
+v2.2 (development):
+
+- Use the [named subsystem configuration registers](#named-subsystem-firmware-configuration-22)
+  and [numeric SoC manifest SVN fuse layout](#soc-manifest-svn-fuses-independent-numeric-values-22).
+- Reject the ROM `STASH_MEASUREMENT` command; boot-time SoC measurements use
+  the [stash register bank drained by runtime](../../runtime/README.md#stash_measurement).
+- Lock the silicon CSR HMAC key before handing off to FMC on cold, warm, and
+  update reset.
+- Preserve hardware ICCM Current and Journey PCR reservations without enabling
+  the Boot Flow Monitor.
+- Report non-authentication firmware download failures as `Recovery failed`
+  (`RECOVERY_STATUS` 0xC).
 
 ## Spec Opens
 - Describe in-memory logs

@@ -4,6 +4,17 @@
 This repository contains firmware, libraries, and tools related to the
 [Caliptra Project](https://github.com/chipsalliance/caliptra).
 
+## Development target
+
+The `caliptra-2.2-dev` branch targets Caliptra 2.2 only. ROM, FMC, and Runtime
+identify as **2.2.0**. These versions identify development builds, not a finalized
+or qualified release.
+
+`CALIPTRA_HW_REV=2.2`, `latest`, and an unset variable select the pinned 2.2
+hardware. Building for 2.1 is not supported on this branch. See the
+[register generation guide](registers/README.md) for the hardware pin and
+generation workflow.
+
 ## Documentation
 
 - [Caliptra ROM Module Specification](/rom/dev/README.md)
@@ -199,15 +210,15 @@ by Caliptra.
 To build Caliptra firmware or tools, you need a Linux installation with a recent
 Rust toolchain. See [Getting started with
 Rust](https://www.rust-lang.org/learn/get-started) for more information on
-installing an up-to-date Rust toolchain. We use version 1.95 of the Rust
+installing an up-to-date Rust toolchain. We use version 1.96 of the Rust
 toolchain for all continuous integration.
 
 ### Checkout and build
 
 ```shell
-git clone https://github.com/chipsalliance/caliptra-sw \
+git clone --branch caliptra-2.2-dev https://github.com/chipsalliance/caliptra-sw \
     --config submodule.recurse=true \
-    --recurse-submodules=dpe
+    --recurse-submodules
 cd caliptra-sw
 cargo build
 ```

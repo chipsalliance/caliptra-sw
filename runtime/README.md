@@ -1,4 +1,4 @@
-# Caliptra Runtime Firmware v2.1
+# Caliptra Runtime Firmware v2.2
 
 *Spec version: 1.0*
 
@@ -28,6 +28,18 @@ v2.1:
 * [OCP LOCK v1.0 commands](#mailbox-commands-ocp-lock-v10)
 * `ECDSA384_SIGNATURE_VERIFY` and `LMS_SIGNATURE_VERIFY` return a non-approved FIPS status because the caller supplies the digest.
 
+v2.2 (development):
+
+* Drain boot-time measurements from the [SoC stash register bank](#stash_measurement)
+  into DPE and PCR31 before accepting mailbox commands; retain the runtime
+  `STASH_MEASUREMENT` command.
+* Add [CM_SHA_DMA](#cm_sha_dma) for PL0, subsystem-only SHA-384/SHA-512 hashing
+  of AXI memory.
+* Report non-authentication recovery failures as `Recovery failed`
+  (`RECOVERY_STATUS` 0xC) with the failing image index, while preserving
+  authentication-error reporting.
+* Keep PCR0 through PCR5 [reserved](#extend_pcr), including hardware ICCM
+  Current and Journey PCRs independently of Boot Flow Monitor enablement.
 
 ## Spec Opens
 
