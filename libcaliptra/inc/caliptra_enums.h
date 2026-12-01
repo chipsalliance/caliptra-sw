@@ -162,10 +162,16 @@ enum dpe_derive_context_cmd_flags {
     DPE_DERIVE_CONTEXT_FLAG_CREATE_CERTIFICATE    = ( 1UL << 22),
 };
 
+enum dpe_sign_cmd_flags {
+    DPE_SIGN_FLAG_IS_RAW = ( 1UL << 0),
+};
+
 #define DPE_PROFILE_256 3
 #define DPE_PROFILE_384 4
+#define DPE_PROFILE_MLDSA87 5
 
 enum dpe_profile {
     P256Sha256 = DPE_PROFILE_256,
     P384Sha384 = DPE_PROFILE_384,
+    Mldsa87    = DPE_PROFILE_MLDSA87,
 };
