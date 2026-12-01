@@ -6,12 +6,20 @@ use crate::{Ecc384PubKey, Ecc384Signature, KeyId, ResetReason};
 use bitfield::{bitfield_bitrange, bitfield_fields};
 use caliptra_error::CaliptraError;
 use caliptra_image_types::RomInfo;
-use core::mem::size_of;
+use core::mem::{offset_of, size_of};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout};
 use zeroize::Zeroize;
 
 pub const FHT_MARKER: u32 = 0x54484643;
 pub const FHT_INVALID_ADDRESS: u32 = u32::MAX;
+pub const FHT_MAJOR_VERSION: u16 = 1;
+pub const FHT_MINOR_VERSION_ROM_CAPABILITIES: u16 = 1;
+pub const FHT_MINOR_VERSION: u16 = FHT_MINOR_VERSION_ROM_CAPABILITIES;
+
+/// Dedicated PCR keys in KV7/KV8 with certificate bindings and a cached ECC public key.
+/// FMC Alias private material in KV13/KV14 is erased before ROM handoff and must be
+/// regenerated from retained FMC CDI. This bit advertises the complete contract.
+pub const ROM_CAP_DEDICATED_PCR_KEYS: u32 = 1 << 0;
 
 #[repr(C)]
 #[derive(IntoBytes, Immutable, KnownLayout, Copy, Clone, Debug, FromBytes, PartialEq, Zeroize)]
@@ -115,12 +123,16 @@ impl From<DataStore> for HandOffDataHandle {
     }
 }
 
-const FHT_RESERVED_SIZE: usize = 1660;
+const FHT_RESERVED_SIZE: usize = 1656;
 
 /// The Firmware Handoff Table is a data structure that is resident at a well-known
 /// location in DCCM. It is initially populated by ROM and modified by FMC as a way
 /// to pass parameters and configuration information from one firmware layer to the next.
-const _: () = assert!(size_of::<FirmwareHandoffTable>() == persistent::FHT_SIZE as usize);
+const _: () = {
+    assert!(size_of::<FirmwareHandoffTable>() == persistent::FHT_SIZE as usize);
+    assert!(offset_of!(FirmwareHandoffTable, rom_capabilities) == 388);
+    assert!(offset_of!(FirmwareHandoffTable, reserved) == 392);
+};
 #[repr(C)]
 #[derive(Clone, Debug, IntoBytes, FromZeros, Immutable, KnownLayout, Zeroize)]
 pub struct FirmwareHandoffTable {
@@ -223,6 +235,10 @@ pub struct FirmwareHandoffTable {
     /// Index of FW key ladder value in the Key Vault.
     pub fw_key_ladder_kv_hdl: HandOffDataHandle,
 
+    /// ROM-owned capabilities, introduced in FHT 1.1 and preserved by FMC/Runtime.
+    /// An all-ones word is uninitialized, not a valid capability bitmap.
+    pub rom_capabilities: u32,
+
     /// Reserved for future use.
     pub reserved: [u8; FHT_RESERVED_SIZE],
 }
@@ -262,6 +278,7 @@ impl Default for FirmwareHandoffTable {
             rtalias_ecc_tbs_size: 0,
             fw_key_ladder_max_svn: 0,
             fw_key_ladder_kv_hdl: HandOffDataHandle(0),
+            rom_capabilities: 0,
             reserved: [0u8; FHT_RESERVED_SIZE],
         }
     }
@@ -274,6 +291,7 @@ pub fn print_fht(fht: &FirmwareHandoffTable) {
     crate::cprintln!("FHT Marker: 0x{:08x}", fht.fht_marker);
     crate::cprintln!("FHT Major Version: {}", fht.fht_major_ver);
     crate::cprintln!("FHT Minor Version: {}", fht.fht_minor_ver);
+    crate::cprintln!("ROM Capabilities: 0x{:08x}", fht.rom_capabilities);
     crate::cprintln!("Manifest Load Address: 0x{:08x}", fht.manifest_load_addr);
     crate::cprintln!(
         "FIPS FW Load Address: 0x{:08x}",
@@ -315,6 +333,15 @@ pub fn print_fht(fht: &FirmwareHandoffTable) {
 }
 
 impl FirmwareHandoffTable {
+    /// Check a ROM capability only when its field is present and initialized.
+    pub fn has_rom_capability(&self, capability: u32) -> bool {
+        self.fht_major_ver == FHT_MAJOR_VERSION
+            && self.fht_minor_ver >= FHT_MINOR_VERSION_ROM_CAPABILITIES
+            && self.fht_minor_ver != u16::MAX
+            && self.rom_capabilities != u32::MAX
+            && self.rom_capabilities & capability == capability
+    }
+
     /// Perform validity check of the table's data.
     /// The fields below should have been populated by ROM with
     /// valid data before it transfers control to mutable code.
@@ -401,6 +428,55 @@ mod tests {
 
         assert!(!valid);
         assert_eq!(FHT_SIZE, mem::size_of::<FirmwareHandoffTable>());
+        assert_eq!(fht.rom_capabilities, 0);
+    }
+
+    #[test]
+    fn test_fht_layout() {
+        assert_eq!(mem::size_of::<FirmwareHandoffTable>(), FHT_SIZE);
+        assert_eq!(mem::offset_of!(FirmwareHandoffTable, fmc_cdi_kv_hdl), 16);
+        assert_eq!(
+            mem::offset_of!(FirmwareHandoffTable, fmc_ecc_priv_key_kv_hdl),
+            20
+        );
+        assert_eq!(
+            mem::offset_of!(FirmwareHandoffTable, fmc_mldsa_keypair_seed_kv_hdl),
+            24
+        );
+        assert_eq!(
+            mem::offset_of!(FirmwareHandoffTable, fw_key_ladder_kv_hdl),
+            384
+        );
+        assert_eq!(mem::offset_of!(FirmwareHandoffTable, rom_capabilities), 388);
+        assert_eq!(mem::offset_of!(FirmwareHandoffTable, reserved), 392);
+    }
+
+    #[test]
+    fn test_fht_rom_capabilities() {
+        for (major, minor, capabilities, supported) in [
+            (1, 0, 0, false),
+            (1, 0, ROM_CAP_DEDICATED_PCR_KEYS, false),
+            (1, 1, 0, false),
+            (1, 1, ROM_CAP_DEDICATED_PCR_KEYS, true),
+            (1, 1, ROM_CAP_DEDICATED_PCR_KEYS | (1 << 31), true),
+            (1, 1, 1 << 1, false),
+            (1, 1, u32::MAX, false),
+            (1, 2, ROM_CAP_DEDICATED_PCR_KEYS, true),
+            (1, u16::MAX, ROM_CAP_DEDICATED_PCR_KEYS, false),
+            (2, 1, ROM_CAP_DEDICATED_PCR_KEYS, false),
+        ] {
+            let fht = FirmwareHandoffTable {
+                fht_major_ver: major,
+                fht_minor_ver: minor,
+                rom_capabilities: capabilities,
+                ..Default::default()
+            };
+            assert_eq!(
+                fht.has_rom_capability(ROM_CAP_DEDICATED_PCR_KEYS),
+                supported,
+                "FHT {major}.{minor} capabilities {capabilities:#010x}"
+            );
+        }
     }
 
     #[test]

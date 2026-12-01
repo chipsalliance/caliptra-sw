@@ -24,7 +24,7 @@ use caliptra_cpu::{log_trap_record, TrapRecord};
 use caliptra_kat::InitializedDrivers;
 
 use caliptra_drivers::{
-    hand_off::{DataStore, HandOffDataHandle},
+    hand_off::{DataStore, HandOffDataHandle, ROM_CAP_DEDICATED_PCR_KEYS},
     FwPersistentData, ResetReason, RomPersistentData, Sha1,
 };
 
@@ -46,9 +46,7 @@ const BANNER: &str = r#"
 Running Caliptra FMC ...
 "#;
 
-// Upon cold reset, fills the reserved field with 0xFFs. Any newly-allocated fields will
-// therefore be marked as implicitly invalid.
-
+// Fill only the remaining reserved bytes; preserve ROM-owned capabilities on every reset.
 fn fix_fht(env: &mut fmc_env::FmcEnvFips) {
     if env.soc_ifc.reset_reason() == caliptra_drivers::ResetReason::ColdReset {
         cfi_assert_eq(env.soc_ifc.reset_reason(), ResetReason::ColdReset);
@@ -112,6 +110,15 @@ pub extern "C" fn entry_point() -> ! {
             pdata.rom.fht.rt_mldsa_keypair_seed_kv_hdl =
                 HandOffDataHandle::from(DataStore::KeyVaultSlot(KEY_ID_RT_MLDSA_KEYPAIR_SEED));
             HandOff::to_rt(&env);
+        }
+        if !env
+            .persistent_data
+            .get()
+            .rom
+            .fht
+            .has_rom_capability(ROM_CAP_DEDICATED_PCR_KEYS)
+        {
+            handle_fatal_error(CaliptraError::FMC_HANDOFF_INVALID_FHT.into());
         }
         match flow::run(&mut env) {
             Ok(_) => match HandOff::is_ready_for_rt(&env) {

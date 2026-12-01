@@ -362,11 +362,13 @@ mod fmc_key_lifecycle {
     use caliptra_builder::{firmware::APP_WITH_UART, ImageOptions};
     use caliptra_common::RomBootStatus;
     use caliptra_drivers::{
+        hand_off::{FHT_MAJOR_VERSION, FHT_MINOR_VERSION, ROM_CAP_DEDICATED_PCR_KEYS},
         memory_layout::{BOOT_STATUS_ORG, DCCM_ORG, PERSISTENT_DATA_ORG},
-        DataVault, PersistentData, RomPersistentData,
+        DataVault, FirmwareHandoffTable, PersistentData, RomPersistentData,
     };
     use caliptra_registers::kv::{regs::KvctrlWriteVal, KvReg};
     use std::mem::{offset_of, size_of};
+    use zerocopy::TryFromBytes;
 
     const KEY_SIZE: usize = 64;
     const FMC_RT_ALIAS_CERT_SIG_GENERATED: u32 = 0x405;
@@ -410,6 +412,21 @@ mod fmc_key_lifecycle {
         model.write_cpu_bus_word(addr, value.into()).unwrap();
     }
 
+    fn fht_address() -> u32 {
+        PERSISTENT_DATA_ORG
+            + u32::try_from(offset_of!(PersistentData, rom) + offset_of!(RomPersistentData, fht))
+                .unwrap()
+    }
+
+    fn assert_rom_capabilities(model: &DefaultHwModel, reserved_byte: u8) {
+        let data = model.dccm_read(fht_address() - DCCM_ORG, size_of::<FirmwareHandoffTable>());
+        let fht = FirmwareHandoffTable::try_ref_from_bytes(data.as_slice()).unwrap();
+        assert_eq!(fht.fht_major_ver, FHT_MAJOR_VERSION);
+        assert_eq!(fht.fht_minor_ver, FHT_MINOR_VERSION);
+        assert_eq!(fht.rom_capabilities, ROM_CAP_DEDICATED_PCR_KEYS);
+        assert!(fht.reserved.iter().all(|byte| *byte == reserved_byte));
+    }
+
     fn assert_fmc_keys_erased(model: &DefaultHwModel) {
         let snapshot = model.key_vault_snapshot();
         // Inspect actual vault bytes; locking a slot or clearing a software handle is insufficient.
@@ -430,6 +447,7 @@ mod fmc_key_lifecycle {
     }
 
     fn assert_rt_key_state(model: &DefaultHwModel, expected: &[Vec<u8>; 3]) {
+        assert_rom_capabilities(model, 0xff);
         assert_fmc_keys_erased(model);
         assert!(retained_keys(model) == *expected);
         let control = model.key_vault_snapshot().key_control;
@@ -488,9 +506,37 @@ mod fmc_key_lifecycle {
     }
 
     #[test]
+    fn test_fmc_requires_dedicated_pcr_rom_capability() {
+        for (minor, capabilities) in [
+            (FHT_MINOR_VERSION, 0),
+            (FHT_MINOR_VERSION, u32::MAX),
+            (0, ROM_CAP_DEDICATED_PCR_KEYS),
+        ] {
+            let mut model = start_at_boot_status(RomBootStatus::FmcAliasDerivationComplete.into());
+            model
+                .write_cpu_bus_word(
+                    fht_address()
+                        + u32::try_from(offset_of!(FirmwareHandoffTable, fht_major_ver)).unwrap(),
+                    (u32::from(minor) << 16) | u32::from(FHT_MAJOR_VERSION),
+                )
+                .unwrap();
+            model
+                .write_cpu_bus_word(
+                    fht_address()
+                        + u32::try_from(offset_of!(FirmwareHandoffTable, rom_capabilities))
+                            .unwrap(),
+                    capabilities,
+                )
+                .unwrap();
+            assert_handoff_blocked(&mut model, CaliptraError::FMC_HANDOFF_INVALID_FHT);
+        }
+    }
+
+    #[test]
     fn test_fmc_key_erasure_and_recovery_across_resets() {
         // ROM hands off no FMC Alias secrets, but retains the CDI and certified PCR keys.
         let mut model = start_at_boot_status(RomBootStatus::FmcAliasDerivationComplete.into());
+        assert_rom_capabilities(&model, 0);
         assert_fmc_keys_erased(&model);
         let retained = retained_keys(&model);
         assert!(retained.iter().all(|key| key.iter().any(|byte| *byte != 0)));

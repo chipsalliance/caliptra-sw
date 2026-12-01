@@ -13,7 +13,10 @@ use caliptra_common::RomBootStatus::ColdResetComplete;
 use caliptra_common::RomBootStatus::*;
 use caliptra_common::{FirmwareHandoffTable, FuseLogEntry, FuseLogEntryId};
 use caliptra_common::{PcrLogEntry, PcrLogEntryId};
-use caliptra_drivers::{DataVault, PcrId};
+use caliptra_drivers::{
+    hand_off::{FHT_MAJOR_VERSION, FHT_MINOR_VERSION, ROM_CAP_DEDICATED_PCR_KEYS},
+    DataVault, PcrId,
+};
 use caliptra_error::CaliptraError;
 use caliptra_hw_model::{
     BootParams, Fuses, HwModel, InitParams, SecurityState, SubsystemInitParams,
@@ -859,6 +862,10 @@ fn test_fht_info() {
 
         let data = hw.mailbox_execute(0x1000_0003, &[]).unwrap().unwrap();
         let fht = FirmwareHandoffTable::try_ref_from_bytes(data.as_bytes()).unwrap();
+        assert_eq!(fht.fht_major_ver, FHT_MAJOR_VERSION);
+        assert_eq!(fht.fht_minor_ver, FHT_MINOR_VERSION);
+        assert_eq!(fht.rom_capabilities, ROM_CAP_DEDICATED_PCR_KEYS);
+        assert!(fht.has_rom_capability(ROM_CAP_DEDICATED_PCR_KEYS));
         assert_eq!(fht.ecc_ldevid_tbs_size, 595);
         // Include the new signed PCR public-key binding in the expected certificate size.
         assert_eq!(fht.ecc_fmcalias_tbs_size, 984);

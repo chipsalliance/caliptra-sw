@@ -140,7 +140,8 @@ fields may not be changed or removed). Table revisions with different Major Vers
 | rom_info_addr         | 4            | ROM        | Address of ROM Info struct describing the ROM digest and git commit. |
 | rtalias_tbs_ecdsa_size      | 2            | FMC        | RT Alias ECDSA TBS Size. |
 | rtalias_tbs_mldsa_size      | 2            | FMC        | RT Alias MLDSA TBS Size. |
-| reserved              | 1588         |            | Reserved for future use. |
+| rom_capabilities      | 4            | ROM        | ROM feature bitmap, introduced in FHT 1.1 at byte offset 388 (0x184). |
+| reserved              | 1656         |            | Reserved for future use. |
 
 *FHT is currently defined to be 2048 bytes in length.*
 
@@ -155,15 +156,38 @@ The Major and Minor version numbers of the Firmware Handoff Table. All FHT versi
 Therefore, fields must remain at constant offsets, and no fields may be redefined. It is possible to deprecate existing fields or define new fields within the
 reserved space at the end of the table by incrementing the Minor version number
 
-FHT version 1.1 indicates that ROM generated dedicated PCR signing keys in Key
-Vault slots 7 and 8, retained the ECC public key in ROM persistent data, and
-moved the FMC Alias ECC and MLDSA private material referenced by the existing
-handles to slots 13 and 14. The MLDSA public key is regenerated from the seed in
-slot 8 as part of each PCR quote.
+FHT version 1.1 adds `rom_capabilities` in the first four bytes of the former
+reserved area. Existing field offsets and the 2048-byte table size are unchanged.
+This is a shared layout revision, not a ROM or hardware-generation identifier.
+Future fields must be allocated consistently from the remaining reserved space
+across branches; the same layout can be used by a later 2.1 port.
 
-For example, a Caliptra ROM is be frozen with FHT version 1.0. During later stages of development, it is found that an additional 4 byte data field must be
-passed from FMC to Runtime. During boot, the ROM will populate the FHT as version 1.0. When FMC executes, it will update the table version to 1.1 and add the
-additional data to the first 4 bytes of the reserved space at the end of the FHT.
+### rom_capabilities
+
+This ROM-owned, little-endian bitmap describes the implemented handoff contract.
+FMC and Runtime must preserve it across cold-boot initialization and warm/update
+resets. In particular, FMC fills only the remaining `reserved` bytes with `0xFF`.
+
+| Bit | Name | Contract |
+|-----|------|----------|
+| 0 | `ROM_CAP_DEDICATED_PCR_KEYS` | Dedicated PCR keys in KV7/KV8, certificate-bound PCR public keys and an ECC public-key cache; FMC Alias private material in KV13/KV14 is erased before ROM handoff and must be regenerated from retained FMC CDI. |
+
+Zero advertises no capabilities. An all-ones word (`0xFFFF_FFFF`) is uninitialized,
+not "all features supported." FHT 1.0 has no capability field, so its reserved
+bytes must not be interpreted as capability bits even if another word appears
+to contain a set bit. Unknown major versions and uninitialized version words
+are not supported; later compatible minor versions may retain this field.
+Consumers may ignore unknown individual capability bits.
+
+The current normal FMC requires `ROM_CAP_DEDICATED_PCR_KEYS` in an initialized
+FHT 1.1-or-later field. Missing, absent, or uninitialized capabilities fail with
+`FMC_HANDOFF_INVALID_FHT`; they do not select a legacy key lifecycle. Fake ROM
+advertises no capabilities because its canned certificates do not implement
+this contract. The fake FMC bypasses the real DICE flow.
+
+A future 2.1 port can explicitly recognize the legacy layout and initialize its
+absent capability field to zero without changing this layout or inventing ROM
+capabilities. Legacy key-lifecycle support is not implemented by this extension.
 
 ### manifest_load_addr
 
@@ -355,7 +379,8 @@ ROM write-locks the retained FMC CDI in KV6 after cold-boot derivation and resto
 that lock on warm/update reset. FMC can read the CDI for derivation, but cannot
 overwrite or clear it.
 
-If the FHT fails validation, FMC calls the shared fatal-error handler with
+If the FHT fails validation or does not advertise the required ROM capability,
+FMC calls the shared fatal-error handler with
 `FMC_HANDOFF_INVALID_FHT`. The handler clears the crypto engines, erases unlocked
 Key Vault slots, locks the SHA accelerator, stops watchdog timer 1, and reports
 the error in both firmware error registers. It then loops, aborting pending
@@ -365,7 +390,7 @@ it does not guarantee erasure of every key.
 
 1. FMC locates the Firmware Handoff Table (FHT) responsible for passing vital configuration and other data from one firmware layer to the next. This is found
    at well-known address CALIPTRA_FHT_ADDR.
-1. FMC sanity checks FHT by verifying that fht.fht_marker == ‘CFHT’ and version is known/supported by FMC.
+1. FMC validates the FHT and requires the dedicated-PCR ROM capability before running its DICE flow.
 1. FMC locates the discrete FW-based FIPS Crypto Module in ICCM using fht.fips_fw_base_addr (if not 0xFFFF_FFFF) and calls its initialization routine. Otherwise FMC
    utilizes the ROM-based FIPS Crypto Module or its own internal FIPS Crypto services in implementations without a discrete FW-based FIPS Crypto Module.
 1. FMC regenerates its Alias ECDSA private key and MLDSA keypair seed from retained CDI<sub>FMC</sub>, using the same derivation labels as ROM and the destination slots in the FHT (KV13 and KV14).
