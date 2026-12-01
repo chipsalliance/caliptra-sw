@@ -18,7 +18,7 @@ jobs:
   build_and_test:
     name: Verilator Build and Test
     runs-on: [e2-standard-8]
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     env:
       CARGO_INCREMENTAL: 0
