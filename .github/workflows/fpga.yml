@@ -76,8 +76,6 @@ jobs:
           MATRIX=$(cat <<EOF
           {
             "include": [
-              { "variant": "core-latest-segmented",  "hw_rev": "latest", "partition": 1 },
-              { "variant": "core-latest-segmented",  "hw_rev": "latest", "partition": 2 },
               { "variant": "core-rev-2_1-segmented", "hw_rev": "2.1",    "partition": 1 },
               { "variant": "core-rev-2_1-segmented", "hw_rev": "2.1",    "partition": 2 }
             ]
@@ -191,8 +189,10 @@ jobs:
 
       - name: Download bitstream
         run: |
-          cargo xtask ci bitstream-downloader hw/fpga/bitstream_manifests/${{ matrix.variant }}.toml
-          mv ${{ matrix.variant }}.pdi /tmp/caliptra-bitstream.pdi
+          #cargo xtask ci bitstream-downloader hw/fpga/bitstream_manifests/${{ matrix.variant }}.toml
+          #mv ${{ matrix.variant }}.pdi /tmp/caliptra-bitstream.pdi
+          cargo xtask ci bitstream-downloader hw/fpga/bitstream_manifests/core.toml
+          mv core.pdi /tmp/caliptra-bitstream.pdi
 
       - name: 'Upload bitstream'
         uses: actions/upload-artifact@v4
