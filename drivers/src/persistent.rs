@@ -1,6 +1,10 @@
 // Licensed under the Apache-2.0 license
 
-use core::{marker::PhantomData, mem::size_of, ptr::addr_of};
+use core::{
+    marker::PhantomData,
+    mem::{offset_of, size_of},
+    ptr::addr_of,
+};
 
 #[cfg(feature = "runtime")]
 use caliptra_auth_man_types::{
@@ -10,7 +14,7 @@ use caliptra_auth_man_types::{
 #[cfg(feature = "runtime")]
 use caliptra_dpe::{ExportedCdiHandle, U8Bool, MAX_HANDLES};
 use caliptra_error::{CaliptraError, CaliptraResult};
-#[cfg(feature = "runtime")]
+#[cfg(any(feature = "fmc", feature = "runtime"))]
 use caliptra_image_types::ZeroizeWithByteScrub;
 use caliptra_image_types::{ImageManifest, SHA512_DIGEST_BYTE_SIZE};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, TryFromBytes};
@@ -463,7 +467,7 @@ impl PersistentData {
     }
 }
 
-#[derive(FromZeros, IntoBytes, KnownLayout, Zeroize)]
+#[derive(FromZeros, IntoBytes, KnownLayout)]
 #[repr(C)]
 pub struct RomPersistentData {
     // NOTE: Add all new fields to the top of the struct because it is at the bottom of DCCM and
@@ -471,7 +475,7 @@ pub struct RomPersistentData {
     pub manifest1: ImageManifest,
     reserved0: [u8; MAN1_SIZE as usize - size_of::<ImageManifest>()],
 
-    #[zeroize(skip)]
+    // Intentionally retained across `Zeroize::zeroize`.
     pub data_vault: DataVault,
     reserved1_1: [u8; DATAVAULT_MAX_SIZE as usize - size_of::<DataVault>()],
 
@@ -529,6 +533,21 @@ pub struct RomPersistentData {
     pub minor_version: u16,
     /// Keep this as the bottom of the struct
     pub marker: u32,
+}
+
+impl Zeroize for RomPersistentData {
+    fn zeroize(&mut self) {
+        // Scrub all fields except `data_vault`, which is intentionally retained across shutdown.
+        // SAFETY: `RomPersistentData` implements `FromZeros + IntoBytes`, so there is no
+        // uninitialized padding and all-zeros is a valid bit pattern for every field.
+        let vault_start = offset_of!(Self, data_vault);
+        let vault_end = vault_start + size_of::<DataVault>();
+        let bytes = unsafe {
+            core::slice::from_raw_parts_mut(self as *mut Self as *mut u8, size_of::<Self>())
+        };
+        bytes[..vault_start].zeroize();
+        bytes[vault_end..].zeroize();
+    }
 }
 
 impl RomPersistentData {
@@ -706,7 +725,7 @@ impl RomPersistentData {
 }
 
 #[cfg(any(feature = "fmc", feature = "runtime"))]
-#[derive(FromZeros, IntoBytes, KnownLayout, Zeroize)]
+#[derive(FromZeros, IntoBytes, KnownLayout)]
 #[repr(C)]
 pub struct FwPersistentData {
     // NOTE: Add all new fields to the top of the struct because it is at the bottom of DCCM and
@@ -784,6 +803,16 @@ pub struct FwPersistentData {
     pub version: u32,
     /// Keep this as the bottom of the struct
     pub marker: u32,
+}
+
+#[cfg(any(feature = "fmc", feature = "runtime"))]
+impl ZeroizeWithByteScrub for FwPersistentData {}
+
+#[cfg(any(feature = "fmc", feature = "runtime"))]
+impl Zeroize for FwPersistentData {
+    fn zeroize(&mut self) {
+        self.zeroize_scrub();
+    }
 }
 
 #[cfg(any(feature = "fmc", feature = "runtime"))]
