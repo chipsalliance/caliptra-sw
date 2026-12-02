@@ -43,8 +43,8 @@ Build the development firmware with:
 cargo xtask --rev 2.2 build all
 ```
 
-The pinned SS snapshot is `bb9d747e57597d6056d0dc043d2782a8f459ca7d`,
-which selects RTL `f2d4641cfac33b46c3e484ddd226b0495364e49d`. This is
+The pinned SS snapshot is `3b177cc6d3d1ef5dc8fac1296238a202ed6aae26`,
+which selects RTL `3b1c6546e6676d4fb3fd2886e721fba47848e00a`. This is
 2.2 development hardware, not a finalized or qualified 2.2 release.
 
 Core reads OTP-controller layout and feature controls from `SS_OTP_FC_STATUS_CFG`,
