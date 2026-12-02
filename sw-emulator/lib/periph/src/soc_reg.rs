@@ -450,6 +450,13 @@ impl SocRegistersInternal {
         };
     }
 
+    /// Latch hardware-fatal error bits for fault-injection tests without a CSR write.
+    pub fn inject_hw_fatal_error(&mut self, mask: u32) {
+        let regs = self.regs.borrow_mut();
+        let reg = &regs.cptra_hw_error_fatal.reg;
+        reg.set(reg.get() | mask);
+    }
+
     pub fn set_generic_input_wires(&mut self, val: &[u32; CPTRA_GENERIC_INPUT_WIRES_SIZE / 4]) {
         self.regs.borrow_mut().cptra_generic_input_wires = *val;
     }
@@ -630,10 +637,10 @@ impl Bus for SocRegistersExternal {
 #[derive(Bus)]
 #[poll_fn(bus_poll)]
 struct SocRegistersImpl {
-    #[register(offset = 0x0000)]
+    #[register(offset = 0x0000, write_fn = on_write_hw_error_fatal)]
     cptra_hw_error_fatal: ReadWriteRegister<u32>,
 
-    #[register(offset = 0x0004)]
+    #[register(offset = 0x0004, write_fn = on_write_hw_error_non_fatal)]
     cptra_hw_error_non_fatal: ReadWriteRegister<u32>,
 
     #[register(offset = 0x0008)]
@@ -966,7 +973,7 @@ struct SocRegistersImpl {
     notif_global_intr_r: ReadWriteRegister<u32, NotifGlobalIntr::Register>,
 
     /// ERROR_INTERNAL_INTR_R Register
-    #[register(offset = 0x0814)]
+    #[register(offset = 0x0814, write_fn = on_write_error_internal_intr)]
     error_internal_intr_r: ReadWriteRegister<u32, ErrorIntrT::Register>,
 
     /// NOTIF_INTERNAL_INTR_R Register
@@ -1253,6 +1260,27 @@ impl SocRegistersImpl {
         Err(BusError::StoreAccessFault)
     }
 
+    fn on_write_hw_error_fatal(&mut self, size: RvSize, val: RvData) -> Result<(), BusError> {
+        if size != RvSize::Word {
+            return Err(StoreAccessFault);
+        }
+
+        // Both Caliptra and SoC accesses are RW1C; hardware injection bypasses this path.
+        let reg = &self.cptra_hw_error_fatal.reg;
+        reg.set(reg.get() & !val);
+        Ok(())
+    }
+
+    fn on_write_hw_error_non_fatal(&mut self, size: RvSize, val: RvData) -> Result<(), BusError> {
+        if size != RvSize::Word {
+            return Err(StoreAccessFault);
+        }
+
+        let reg = &self.cptra_hw_error_non_fatal.reg;
+        reg.set(reg.get() & !val);
+        Ok(())
+    }
+
     fn on_write_bootfsm_go(&mut self, _size: RvSize, val: RvData) -> Result<(), BusError> {
         if (val & 1) != (self.cptra_bootfsm_go & 1) && (val & 1) != 0 {
             self.cptra_bootfsm_go = 1;
@@ -1518,6 +1546,16 @@ impl SocRegistersImpl {
         } else {
             val.into()
         };
+        Ok(())
+    }
+
+    fn on_write_error_internal_intr(&mut self, size: RvSize, val: RvData) -> Result<(), BusError> {
+        if size != RvSize::Word {
+            return Err(StoreAccessFault);
+        }
+
+        let reg = &self.error_internal_intr_r.reg;
+        reg.set(reg.get() & !val);
         Ok(())
     }
 
@@ -1848,6 +1886,71 @@ mod tests {
     };
     use tock_registers::{interfaces::ReadWriteable, registers::InMemoryRegister};
     use zerocopy::IntoBytes;
+
+    #[test]
+    fn test_hw_fatal_error_injection_preserves_w1c() {
+        let mut caliptra_reg = new_soc_reg(CaliptraHwVersion::V2_2);
+        let mut soc_reg = caliptra_reg.external_regs();
+
+        soc_reg.write(RvSize::Word, 0, 1).unwrap();
+        assert_eq!(caliptra_reg.read(RvSize::Word, 0), Ok(0));
+        caliptra_reg.inject_hw_fatal_error(1);
+        caliptra_reg.inject_hw_fatal_error(2);
+        assert_eq!(caliptra_reg.read(RvSize::Word, 0), Ok(3));
+        assert_eq!(soc_reg.read(RvSize::Word, 0), Ok(3));
+
+        soc_reg.write(RvSize::Word, 0, 0).unwrap();
+        caliptra_reg.write(RvSize::Word, 0, 0).unwrap();
+        for size in [RvSize::Byte, RvSize::HalfWord] {
+            assert_eq!(soc_reg.write(size, 0, 3), Err(StoreAccessFault));
+            assert_eq!(caliptra_reg.write(size, 0, 3), Err(StoreAccessFault));
+        }
+        assert_eq!(caliptra_reg.read(RvSize::Word, 0), Ok(3));
+
+        soc_reg.write(RvSize::Word, 0, 1).unwrap();
+        assert_eq!(caliptra_reg.read(RvSize::Word, 0), Ok(2));
+        caliptra_reg.write(RvSize::Word, 0, 2).unwrap();
+        assert_eq!(soc_reg.read(RvSize::Word, 0), Ok(0));
+        soc_reg.write(RvSize::Word, 0, 2).unwrap();
+        assert_eq!(soc_reg.read(RvSize::Word, 0), Ok(0));
+    }
+
+    #[test]
+    fn test_hw_non_fatal_and_error_interrupt_w1c() {
+        for hw_version in [CaliptraHwVersion::V2_1, CaliptraHwVersion::V2_2] {
+            let mut caliptra_reg = new_soc_reg(hw_version);
+            let mut soc_reg = caliptra_reg.external_regs();
+            {
+                let regs = caliptra_reg.regs.borrow();
+                regs.cptra_hw_error_non_fatal.reg.set(3);
+                regs.error_internal_intr_r.reg.set(3);
+            }
+
+            for addr in [CPTRA_HW_ERROR_NON_FATAL_START, 0x0814] {
+                soc_reg.write(RvSize::Word, addr, 0).unwrap();
+                caliptra_reg.write(RvSize::Word, addr, 0).unwrap();
+                assert_eq!(caliptra_reg.read(RvSize::Word, addr), Ok(3));
+
+                for size in [RvSize::Byte, RvSize::HalfWord] {
+                    assert_eq!(soc_reg.write(size, addr, 3), Err(StoreAccessFault));
+                    assert_eq!(caliptra_reg.write(size, addr, 3), Err(StoreAccessFault));
+                }
+                assert_eq!(soc_reg.read(RvSize::Word, addr), Ok(3));
+
+                soc_reg.write(RvSize::Word, addr, 4).unwrap();
+                caliptra_reg.write(RvSize::Word, addr, 4).unwrap();
+                assert_eq!(caliptra_reg.read(RvSize::Word, addr), Ok(3));
+
+                soc_reg.write(RvSize::Word, addr, 1).unwrap();
+                assert_eq!(caliptra_reg.read(RvSize::Word, addr), Ok(2));
+                caliptra_reg.write(RvSize::Word, addr, 2).unwrap();
+                assert_eq!(soc_reg.read(RvSize::Word, addr), Ok(0));
+                soc_reg.write(RvSize::Word, addr, 3).unwrap();
+                caliptra_reg.write(RvSize::Word, addr, 3).unwrap();
+                assert_eq!(soc_reg.read(RvSize::Word, addr), Ok(0));
+            }
+        }
+    }
 
     #[test]
     fn test_named_firmware_configuration_access_and_retention() {
