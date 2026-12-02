@@ -866,9 +866,15 @@ PcrValue is defined as u8[48]
 | PCRs               | PcrValue[32] | Values of all PCRs.
 | nonce              | u8[32]       | Return the nonce used as input for convenience.
 | reset\_ctrs        | u32[32]      | Reset counters for all PCRs.
-| digest             | u8[48]       | Return the lower 48 bytes of SHA2-512 digest over the PCR values and the nonce.
+| digest             | u8[48]       | Return the lower 48 bytes of SHA2-512 digest over the PCR values and the nonce. See note below.
 | signature\_r       | u8[48]       | ECC P-384 R portion of the signature over the `ecc_digest`. </br> The FMC Alias ECC P-384 private key stored in Key Vault slot 7 is utilized for the signing operation.
 | signature\_s       | u8[48]       | ECC P-384 S portion of the signature over the `ecc_digest`.
+
+**Hashed data:** The SHA2-512 input is the 32 PCR values as returned in `PCRs`,
+PCR0 first, followed by the nonce with its eight 4-byte words in reverse order.
+The bytes within each word keep their order. For example, for the nonce
+`00 01 02 03  04 05 06 07  ...  1C 1D 1E 1F`, the 32 bytes hashed after the PCRs
+are `1C 1D 1E 1F  18 19 1A 1B  ...  04 05 06 07  00 01 02 03`.
 
 ### QUOTE\_PCRS\_MLDSA87
 
@@ -895,7 +901,7 @@ PcrValue is defined as u8[48]
 | PCRs               | PcrValue[32] | Values of all PCRs.
 | nonce              | u8[32]       | Return the nonce used as input for convenience.
 | reset\_ctrs        | u32[32]      | Reset counters for all PCRs.
-| digest             | u8[64]       | Return the SHA2-512 digest over the PCR values and the nonce, in byte reversed order.
+| digest             | u8[64]       | Return the SHA2-512 digest over the PCR values and the nonce, in byte reversed order. The data hashed is the same as for [QUOTE_PCRS_ECC384](#quote_pcrs_ecc384).
 | signature          | u8[4628]     | MLDSA-87 signature over the `digest` (4627 bytes + 1 Reserved byte). </br> The FMC Alias MLDSA seed stored in Key Vault slot 8 is utilized to generate the private key, which is subsequently used for the signing operation.
 
 ### EXTEND\_PCR
