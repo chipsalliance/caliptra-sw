@@ -725,8 +725,10 @@ impl HashSha512Regs {
             pcr.to_big_endian();
             self.sha512.update_bytes(&pcr, None);
         }
-        self.sha512
-            .update_bytes(self.pcr_gen_hash_nonce.as_bytes(), None);
+        // The hardware hashes the nonce registers from the last to the first.
+        for word in self.pcr_gen_hash_nonce.iter().rev() {
+            self.sha512.update_bytes(&word.to_be_bytes(), None);
+        }
         self.sha512
             .finalize((PCR_COUNT * PCR_SIZE + NONCE_SIZE).try_into().unwrap());
         self.sha512.copy_hash(self.pcr_hash_digest.as_mut_bytes());
@@ -1555,5 +1557,73 @@ mod tests {
             sha512.read(RvSize::Word, OFFSET_PCR_HASH_DIGEST).unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn test_pcr_gen_hash() {
+        use sha2::Digest;
+
+        const OFFSET_PCR_GEN_HASH_NONCE: RvAddr = 0x610;
+        const OFFSET_PCR_GEN_HASH_CONTROL: RvAddr = 0x630;
+        const OFFSET_PCR_GEN_HASH_STATUS: RvAddr = 0x634;
+        const OFFSET_PCR_GEN_HASH_DIGEST: RvAddr = 0x638;
+
+        let clock = Clock::new();
+        let mut key_vault = KeyVault::new();
+        let mut expected = sha2::Sha512::new();
+        for pcr_id in 0..key_vault::constants::PCR_COUNT {
+            let mut pcr: [u8; SHA384_HASH_SIZE] =
+                core::array::from_fn(|i| (pcr_id as usize * SHA384_HASH_SIZE + i) as u8);
+            expected.update(pcr);
+            pcr.change_endianess();
+            key_vault.write_pcr(pcr_id, &pcr).unwrap();
+        }
+
+        let nonce: [u8; 32] = core::array::from_fn(|i| 0xa0 + i as u8);
+        // The nonce is hashed from its last 4-byte word to its first.
+        for word in nonce.chunks_exact(4).rev() {
+            expected.update(word);
+        }
+        let expected = expected.finalize();
+
+        let mut sha512 = HashSha512Regs::new(&clock, key_vault);
+        for (i, word) in nonce.chunks_exact(4).enumerate() {
+            sha512
+                .write(
+                    RvSize::Word,
+                    OFFSET_PCR_GEN_HASH_NONCE + (i * 4) as RvAddr,
+                    u32::from_be_bytes(word.try_into().unwrap()),
+                )
+                .unwrap();
+        }
+        sha512
+            .write(
+                RvSize::Word,
+                OFFSET_PCR_GEN_HASH_CONTROL,
+                PcrHashControl::START::SET.into(),
+            )
+            .unwrap();
+        loop {
+            let status = InMemoryRegister::<u32, PcrHashStatus::Register>::new(
+                sha512
+                    .read(RvSize::Word, OFFSET_PCR_GEN_HASH_STATUS)
+                    .unwrap(),
+            );
+            if status.is_set(PcrHashStatus::VALID) {
+                break;
+            }
+            clock.increment_and_process_timer_actions(1, &mut sha512);
+        }
+
+        let mut digest = [0u8; SHA512_HASH_SIZE];
+        for (i, word) in digest.chunks_exact_mut(4).enumerate() {
+            word.copy_from_slice(
+                &sha512
+                    .read(RvSize::Word, OFFSET_PCR_GEN_HASH_DIGEST + (i * 4) as RvAddr)
+                    .unwrap()
+                    .to_be_bytes(),
+            );
+        }
+        assert_eq!(digest, expected.as_slice());
     }
 }
