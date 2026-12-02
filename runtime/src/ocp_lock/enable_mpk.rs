@@ -49,12 +49,6 @@ impl EnableMpkCmd {
             .and_then(|tag| <[u8; Aes256GCM::NT]>::ref_from_bytes(tag).ok())
             .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
 
-        let metadata = cmd
-            .locked_mpk
-            .metadata
-            .get(..cmd.locked_mpk.metadata_len as usize)
-            .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-
         let locked_mpk = LockedMpk::try_from(&cmd.locked_mpk)?;
 
         let access_key = drivers.ocp_lock_context.decapsulate_access_key(
@@ -67,7 +61,6 @@ impl EnableMpkCmd {
             &hpke_handle,
             enc,
             info,
-            metadata,
             tag,
             ct,
         )?;

@@ -71,7 +71,6 @@ fn test_rewrap_mpk() {
     let cmd = create_rewrap_mpk_req(
         &endorsed_handle,
         &info,
-        &metadata,
         &access_key,
         &new_access_key,
         &wrapped_key,
@@ -129,7 +128,6 @@ fn test_rewrap_invalid_hpke_key() {
     let cmd = create_rewrap_mpk_req(
         &endorsed_handle,
         &info,
-        &metadata,
         &access_key,
         &new_access_key,
         &wrapped_key,
@@ -189,7 +187,6 @@ fn test_rewrap_modified_ml_kem_enc() {
         let mut cmd = create_rewrap_mpk_req(
             &endorsed_handle,
             &info,
-            &metadata,
             &access_key,
             &new_access_key,
             &wrapped_key,
@@ -258,7 +255,6 @@ fn test_rewrap_hybrid_modified_ml_kem_and_invalid_p384_enc() {
     let mut cmd = create_rewrap_mpk_req(
         &endorsed_handle,
         &info,
-        &metadata,
         &access_key,
         &new_access_key,
         &wrapped_key,
@@ -325,7 +321,6 @@ fn test_rewrap_invalid_locked_mpk() {
     let cmd = create_rewrap_mpk_req(
         &endorsed_handle,
         &info,
-        &metadata,
         &access_key,
         &new_access_key,
         &wrapped_key,
@@ -385,7 +380,6 @@ fn test_rewrap_unknown_hpke_handle() {
     let mut unknown_cmd = create_rewrap_mpk_req(
         &endorsed_handle,
         &info,
-        &metadata,
         &access_key,
         &new_access_key,
         &wrapped_key,
@@ -414,7 +408,6 @@ fn test_rewrap_unknown_hpke_handle() {
     let cmd = create_rewrap_mpk_req(
         &endorsed_handle,
         &info,
-        &metadata,
         &access_key,
         &new_access_key,
         &wrapped_key,

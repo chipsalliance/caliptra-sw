@@ -46,13 +46,7 @@ fn test_enable_mpk() {
     })
     .unwrap();
 
-    let cmd = create_enable_mpk_req(
-        &endorsed_handle,
-        &info,
-        &metadata,
-        &access_key,
-        &wrapped_key,
-    );
+    let cmd = create_enable_mpk_req(&endorsed_handle, &info, &access_key, &wrapped_key);
 
     let response = model.mailbox_execute(
         CommandId::OCP_LOCK_ENABLE_MPK.into(),
@@ -107,13 +101,7 @@ fn test_enable_mpk_invalid_locked_mpk() {
     // Corrupt wrapped MPK ciphertext/tag
     wrapped_key.ciphertext_and_auth_tag[0] ^= 0xFF;
 
-    let cmd = create_enable_mpk_req(
-        &endorsed_handle,
-        &info,
-        &metadata,
-        &access_key,
-        &wrapped_key,
-    );
+    let cmd = create_enable_mpk_req(&endorsed_handle, &info, &access_key, &wrapped_key);
 
     let response = model.mailbox_execute(
         CommandId::OCP_LOCK_ENABLE_MPK.into(),
@@ -162,13 +150,7 @@ fn test_enable_mpk_modified_ml_kem_enc() {
         })
         .unwrap();
 
-        let mut cmd = create_enable_mpk_req(
-            &endorsed_handle,
-            &info,
-            &metadata,
-            &access_key,
-            &wrapped_key,
-        );
+        let mut cmd = create_enable_mpk_req(&endorsed_handle, &info, &access_key, &wrapped_key);
 
         if let MailboxReq::OcpLockEnableMpk(ref mut req) = cmd {
             // Modify the ML-KEM `enc` (kem_ciphertext) to trigger FIPS 203 implicit rejection
@@ -229,13 +211,7 @@ fn test_enable_mpk_hybrid_modified_ml_kem_and_invalid_p384_enc() {
     })
     .unwrap();
 
-    let mut cmd = create_enable_mpk_req(
-        &endorsed_handle,
-        &info,
-        &metadata,
-        &access_key,
-        &wrapped_key,
-    );
+    let mut cmd = create_enable_mpk_req(&endorsed_handle, &info, &access_key, &wrapped_key);
 
     if let MailboxReq::OcpLockEnableMpk(ref mut req) = cmd {
         // Corrupt both the ML-KEM ciphertext (`kem_ciphertext[..1568]`) and the P-384 ECDH public
@@ -291,13 +267,7 @@ fn test_enable_mpk_unknown_hpke_handle() {
     })
     .unwrap();
 
-    let mut unknown_cmd = create_enable_mpk_req(
-        &endorsed_handle,
-        &info,
-        &metadata,
-        &access_key,
-        &wrapped_key,
-    );
+    let mut unknown_cmd = create_enable_mpk_req(&endorsed_handle, &info, &access_key, &wrapped_key);
     if let MailboxReq::OcpLockEnableMpk(ref mut req) = unknown_cmd {
         req.sealed_access_key.hpke_handle.handle = u32::MAX;
     }
@@ -319,13 +289,7 @@ fn test_enable_mpk_unknown_hpke_handle() {
 
     assert_eq!(old_handles, get_all_validated_hpke_handles(&mut model));
 
-    let cmd = create_enable_mpk_req(
-        &endorsed_handle,
-        &info,
-        &metadata,
-        &access_key,
-        &wrapped_key,
-    );
+    let cmd = create_enable_mpk_req(&endorsed_handle, &info, &access_key, &wrapped_key);
     let response = model.mailbox_execute(
         CommandId::OCP_LOCK_ENABLE_MPK.into(),
         cmd.as_bytes().unwrap(),
