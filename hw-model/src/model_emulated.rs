@@ -220,6 +220,23 @@ impl ModelEmulated {
         self.cpu.bus.inner().bus.entropy_zeroize_counts()
     }
 
+    /// Completed firmware-override SHA3 operations on [ES0, ES1], including flushes.
+    pub fn entropy_source_conditioner_operations(&self) -> [u64; 2] {
+        self.cpu
+            .bus
+            .inner()
+            .bus
+            .entropy_source_conditioner_operations()
+    }
+
+    pub fn inject_entropy_source_conditioner_error(&mut self, secondary: bool) {
+        self.cpu
+            .bus
+            .inner_mut()
+            .bus
+            .inject_entropy_source_conditioner_error(secondary);
+    }
+
     /// Set the modeled combiner's sticky error status through its test register.
     pub fn inject_entropy_combiner_error(&mut self, mask: u32) {
         self.cpu
