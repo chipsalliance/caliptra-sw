@@ -660,22 +660,24 @@ impl<'a> Mldsa87<'a> {
     }
 
     /// Sign the PCR digest with PCR signing private key (seed) in keyvault slot 8 (KV8).
-    /// KV8 contains the Alias FMC MLDSA keypair seed.
+    /// KV8 contains the dedicated PCR signing MLDSA keypair seed.
+    /// KEYGEN_SIGN regenerates the public key from this seed, so it remains readable after
+    /// the operation completes and must be copied before the hardware is zeroized.
     ///
     /// # Arguments
     ///
     /// * `pcr_digest` - Witness proving a PCR digest is currently live in SHA512 hardware
     /// * `trng` - TRNG driver instance
-    ///
-    /// # Returns
-    ///
-    /// * `Mldsa87Signature` - Generated signature
+    /// * `signature_out` - Buffer for the generated signature
+    /// * `pub_key_out` - Buffer for the regenerated public key
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     pub fn pcr_sign_flow(
         &mut self,
         pcr_digest: PcrDigestLive<'_>,
         trng: &mut Trng,
-    ) -> CaliptraResult<Mldsa87Signature> {
+        signature_out: &mut Mldsa87Signature,
+        pub_key_out: &mut Mldsa87PubKey,
+    ) -> CaliptraResult<()> {
         let _ = pcr_digest;
         let mldsa = self.mldsa87.regs_mut();
 
@@ -692,13 +694,18 @@ impl<'a> Mldsa87<'a> {
         // Wait for command to complete
         Mldsa87::wait(mldsa, || mldsa.mldsa_status().read().valid())?;
 
-        // Copy signature
-        let signature = Mldsa87Signature::read_from_reg(mldsa.mldsa_signature());
+        // Read directly into caller buffers, without large intermediate arrays or return values.
+        for (i, word) in signature_out.0.iter_mut().enumerate() {
+            *word = mldsa.mldsa_signature().at(i).read();
+        }
+        for (i, word) in pub_key_out.0.iter_mut().enumerate() {
+            *word = mldsa.mldsa_pubkey().at(i).read();
+        }
 
         // Clear the hardware.
         mldsa.mldsa_ctrl().write(|w| w.zeroize(true));
 
-        Ok(signature)
+        Ok(())
     }
 
     /// Zeroize the hardware registers.

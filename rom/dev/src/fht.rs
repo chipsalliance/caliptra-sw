@@ -22,11 +22,11 @@ use caliptra_common::{
     },
     FirmwareHandoffTable, HandOffDataHandle, Vault, FHT_INVALID_HANDLE, FHT_MARKER,
 };
-use caliptra_drivers::RomAddr;
+use caliptra_drivers::{
+    hand_off::{FHT_MAJOR_VERSION, FHT_MINOR_VERSION, ROM_CAP_DEDICATED_PCR_KEYS},
+    RomAddr,
+};
 use caliptra_image_verify::MAX_FIRMWARE_SVN;
-
-const FHT_MAJOR_VERSION: u16 = 1;
-const FHT_MINOR_VERSION: u16 = 0;
 
 #[derive(Debug, Default)]
 pub struct FhtDataStore {}
@@ -76,6 +76,12 @@ pub fn initialize_fht(env: &mut RomEnv) {
         fuse_log_addr: &pdata.rom.fuse_log as *const _ as u32,
         fw_key_ladder_max_svn: MAX_FIRMWARE_SVN as u16,
         fw_key_ladder_kv_hdl: FhtDataStore::fw_key_ladder_store(),
+        // Fake ROM supplies canned certificates, not the dedicated PCR-key contract.
+        rom_capabilities: if cfg!(feature = "fake-rom") {
+            0
+        } else {
+            ROM_CAP_DEDICATED_PCR_KEYS
+        },
         ..Default::default()
     };
 }

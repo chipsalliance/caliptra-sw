@@ -18,7 +18,7 @@ use caliptra_common::mailbox_api::{
     AlgorithmType, ExtendPcrReq, GetPcrLogResp, IncrementPcrResetCounterReq, MailboxRespHeader,
     QuotePcrsEcc384Req, QuotePcrsEcc384Resp, QuotePcrsMldsa87Req, QuotePcrsMldsa87Resp,
 };
-use caliptra_drivers::{CaliptraError, CaliptraResult, PcrId};
+use caliptra_drivers::{CaliptraError, CaliptraResult, Mldsa87PubKey, Mldsa87Signature, PcrId};
 use zerocopy::{FromBytes, IntoBytes};
 
 pub struct IncrementPcrResetCounterCmd;
@@ -87,24 +87,34 @@ impl GetPcrQuoteCmd {
 
                 resp.signature_r = signature.r.into();
                 resp.signature_s = signature.s.into();
+                // ECC PCR_SIGN does not generate a public key; return ROM's cached identity.
+                // The verifier authenticates these coordinates through the FMC certificate binding.
+                let pub_key = drivers.persistent_data.get().rom.pcr_signing_ecc_pub_key;
+                resp.pub_key_x = pub_key.x.into();
+                resp.pub_key_y = pub_key.y.into();
 
                 Ok(core::mem::size_of::<QuotePcrsEcc384Resp>())
             }
             AlgorithmType::Mldsa87 => {
                 let args = QuotePcrsMldsa87Req::ref_from_bytes(cmd_bytes)
                     .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-                let (mut pcr_hash, signature) =
+                let resp = mutrefbytes::<QuotePcrsMldsa87Resp>(resp)?;
+                // Fill response-backed little-endian arrays before the engine is zeroized.
+                let (mut pcr_hash, ()) =
                     drivers
                         .sha2_512_384
                         .with_pcr_hash(args.nonce.into(), |pcr_digest| {
                             drivers.abr.with_mldsa87(|mut mldsa| {
-                                mldsa.pcr_sign_flow(pcr_digest, &mut drivers.trng)
+                                mldsa.pcr_sign_flow(
+                                    pcr_digest,
+                                    &mut drivers.trng,
+                                    mutrefbytes::<Mldsa87Signature>(&mut resp.signature)?,
+                                    mutrefbytes::<Mldsa87PubKey>(&mut resp.pub_key)?,
+                                )
                             })
                         })?;
-
                 pcr_hash.0.reverse(); // Reverse the order of the DWORDs for MLDSA.
 
-                let resp = mutrefbytes::<QuotePcrsMldsa87Resp>(resp)?;
                 resp.hdr = MailboxRespHeader::default();
                 resp.nonce = args.nonce;
                 for (i, p) in raw_pcrs.iter().enumerate() {
@@ -113,7 +123,6 @@ impl GetPcrQuoteCmd {
                 resp.reset_ctrs = drivers.persistent_data.get().fw.pcr_reset.all_counters();
 
                 resp.digest.copy_from_slice(pcr_hash.0.as_bytes());
-                resp.signature = signature.into();
 
                 Ok(core::mem::size_of::<QuotePcrsMldsa87Resp>())
             }

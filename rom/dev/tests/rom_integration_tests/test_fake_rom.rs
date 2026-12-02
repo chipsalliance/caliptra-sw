@@ -10,8 +10,9 @@ use caliptra_builder::{
     ImageOptions,
 };
 use caliptra_common::{mailbox_api::CommandId, RomBootStatus::*};
-use caliptra_drivers::{Array4x12, CaliptraError};
+use caliptra_drivers::{Array4x12, CaliptraError, FirmwareHandoffTable};
 use caliptra_hw_model::{BootParams, DeviceLifecycle, Fuses, HwModel, InitParams, SecurityState};
+use zerocopy::TryFromBytes;
 
 use crate::helpers;
 
@@ -133,9 +134,9 @@ fn test_fake_rom_fw_load() {
         let rom = caliptra_builder::build_firmware_rom(fake_rom(cfg!(feature = "fpga_subsystem")))
             .unwrap();
 
-        // Build the image we are going to send to ROM to load
+        // Keep FMC alive for the host's FHT query and explicit exit, including on FPGA.
         let image_bundle = caliptra_builder::build_and_sign_image(
-            &FAKE_TEST_FMC_WITH_UART,
+            &FAKE_TEST_FMC_INTERACTIVE,
             &APP_WITH_UART,
             image_options,
         )
@@ -165,6 +166,12 @@ fn test_fake_rom_fw_load() {
         // Make sure we actually get into FMC
         hw.step_until_output_contains("Running Caliptra FMC")
             .unwrap();
+        let data = hw.mailbox_execute(0x1000_0003, &[]).unwrap().unwrap();
+        let fht = FirmwareHandoffTable::try_ref_from_bytes(data.as_slice()).unwrap();
+        assert_eq!(fht.rom_capabilities, 0);
+
+        hw.mailbox_execute(0x1000_000C, &[]).unwrap();
+        hw.step_until_exit_success().unwrap();
     }
 }
 
