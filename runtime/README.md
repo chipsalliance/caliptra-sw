@@ -661,10 +661,16 @@ PcrValue is defined as u8[48]
 | fips\_status | u32          | Indicates if the command is FIPS approved or an error.
 | PCRs         | PcrValue[32] | Values of all PCRs.
 | nonce        | u8[32]       | Return the nonce used as input for convenience.
-| digest       | u8[48]       | Return the digest over the PCR values and the nonce.
+| digest       | u8[48]       | Return the SHA2-384 digest over the PCR values and the nonce. See note below.
 | reset\_ctrs  | u32[32]      | Reset counters for all PCRs.
 | signature\_r | u8[48]       | R portion of the signature over the PCR quote.
 | signature\_s | u8[48]       | S portion of the signature over the PCR quote.
+
+**Hashed data:** The SHA2-384 input is the 32 PCR values as returned in `PCRs`,
+PCR0 first, followed by the nonce with its eight 4-byte words in reverse order.
+The bytes within each word keep their order. For example, for the nonce
+`00 01 02 03  04 05 06 07  ...  1C 1D 1E 1F`, the 32 bytes hashed after the PCRs
+are `1C 1D 1E 1F  18 19 1A 1B  ...  04 05 06 07  00 01 02 03`.
 
 ### EXTEND\_PCR
 
