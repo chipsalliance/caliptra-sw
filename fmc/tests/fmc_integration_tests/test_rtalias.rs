@@ -35,6 +35,7 @@ const RT_ALIAS_SUBJ_ID_SN_GENERATION_COMPLETE: u32 = 0x403;
 const RT_ALIAS_SUBJ_KEY_ID_GENERATION_COMPLETE: u32 = 0x404;
 const RT_ALIAS_CERT_SIG_GENERATION_COMPLETE: u32 = 0x405;
 const RT_ALIAS_DERIVATION_COMPLETE: u32 = 0x406;
+const RT_READY_FOR_COMMANDS: u32 = 0x600;
 
 const PCR_COUNT: usize = 32;
 const PCR_ENTRY_SIZE: usize = core::mem::size_of::<PcrLogEntry>();
@@ -235,6 +236,9 @@ fn test_pcr_log() {
             &image2.to_bytes().unwrap(),
         )
         .unwrap();
+        // ROM acknowledges the upload before FMC/Runtime finish booting.
+        // The flow-status ready bit may still describe the old Runtime.
+        hw.step_until_boot_status(RT_READY_FOR_COMMANDS, true);
 
         // Calculate expected journey PCR value after the update reset
         let rt_tci2 = swap_word_bytes(&image2.manifest.runtime.digest);
@@ -250,12 +254,13 @@ fn test_pcr_log() {
         if cfg!(not(feature = "fpga_realtime")) {
             hw.step_until_boot_status(KatStarted.into(), true);
             hw.step_until_boot_status(KatComplete.into(), true);
+            hw.step_until_boot_status(UpdateResetStarted.into(), true);
         }
-        hw.step_until_boot_status(UpdateResetStarted.into(), true);
 
         assert_eq!(hw.finish_mailbox_execute(), Ok(None));
 
-        hw.step_until_boot_status(RT_ALIAS_DERIVATION_COMPLETE, true);
+        // Runtime readiness is stable, unlike the brief FMC derivation-complete status.
+        hw.step_until_boot_status(RT_READY_FOR_COMMANDS, true);
 
         let pcr_entry_arr = hw
             .mailbox_execute(TEST_CMD_READ_PCR_LOG, &[])
