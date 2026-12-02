@@ -1388,6 +1388,11 @@ impl CaliptraError {
             0x000E0076,
             "Runtime Error: Attested CSR COSE_Sign1 encoding failed"
         ),
+        (
+            RUNTIME_PCR_PRIV_KEY_KV_HDL_HANDOFF_FAILED,
+            0x000E0077,
+            "Runtime Error: PCR Priv Key KV HDL Handoff Failed"
+        ),
         // FMC Errors
         (FMC_GLOBAL_NMI, 0x000F0001, "FMC Error: Global NMI"),
         (
@@ -1475,6 +1480,16 @@ impl CaliptraError {
             FMC_INVALID_FW_PERSISTENT_DATA_VERSION,
             0x000F0016,
             "FMC Error: Invalid FW persistent data version"
+        ),
+        (
+            FMC_REGENERATED_FMC_KEY_MISMATCH,
+            0x000F0017,
+            "FMC Error: Regenerated FMC Alias key does not match FMC Alias public key"
+        ),
+        (
+            FMC_RT_ALIAS_KEY_REPLACE_MISMATCH,
+            0x000F0018,
+            "FMC Error: RT Alias key written over FMC Alias key slot does not match"
         ),
         (
             DRIVER_TRNG_EXT_TIMEOUT,

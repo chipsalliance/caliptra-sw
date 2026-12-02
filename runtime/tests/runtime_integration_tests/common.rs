@@ -10,7 +10,7 @@ use caliptra_common::mailbox_api::InvokeDpeMldsa87Req;
 use caliptra_common::{
     mailbox_api::{
         CommandId, GetFmcAliasCertResp, GetRtAliasCertResp, InvokeDpeReq, InvokeDpeResp,
-        MailboxReq, MailboxReqHeader,
+        MailboxReq, MailboxReqHeader, QuotePcrsReq, QuotePcrsResp,
     },
     memory_layout::{ROM_ORG, ROM_SIZE, ROM_STACK_ORG, ROM_STACK_SIZE, STACK_ORG, STACK_SIZE},
     FMC_ORG, FMC_SIZE, RUNTIME_ORG, RUNTIME_SIZE,
@@ -36,7 +36,7 @@ use openssl::{
     x509::{X509Builder, X509},
     x509::{X509Name, X509NameBuilder},
 };
-use zerocopy::{FromZeros, IntoBytes, TryFromBytes};
+use zerocopy::{FromBytes, FromZeros, IntoBytes, TryFromBytes};
 
 pub const TEST_LABEL: [u8; 48] = [
     48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 35, 34, 33, 32, 31, 30, 29, 28, 27, 26, 25,
@@ -80,6 +80,33 @@ pub fn run_rt_test(args: RuntimeTestArgs) -> DefaultHwModel {
 
 pub fn run_rt_test_return_fw(args: RuntimeTestArgs) -> (DefaultHwModel, ImageBundle) {
     run_rt_test_base(args, false)
+}
+
+/// Sends QUOTE_PCRS with `nonce` and returns the response.
+pub fn quote_pcrs(model: &mut DefaultHwModel, nonce: [u8; 32]) -> QuotePcrsResp {
+    let mut cmd = MailboxReq::QuotePcrs(QuotePcrsReq {
+        hdr: MailboxReqHeader { chksum: 0 },
+        nonce,
+    });
+    cmd.populate_chksum().unwrap();
+
+    let resp = model
+        .mailbox_execute(u32::from(CommandId::QUOTE_PCRS), cmd.as_bytes().unwrap())
+        .unwrap()
+        .unwrap();
+
+    QuotePcrsResp::read_from_bytes(resp.as_slice()).unwrap()
+}
+
+/// Steps until runtime is idle waiting for a mailbox command, failing fast
+/// with the error code on a fatal error instead.
+pub fn wait_for_runtime_idle(model: &mut DefaultHwModel) {
+    model.step_until(|m| {
+        let status = m.soc_ifc().cptra_flow_status().read();
+        (status.ready_for_runtime() && status.mailbox_flow_done())
+            || m.soc_ifc().cptra_fw_error_fatal().read() != 0
+    });
+    assert_eq!(model.soc_ifc().cptra_fw_error_fatal().read(), 0);
 }
 
 // Boot the runtime image and wait until it is ready for commands. Shared by

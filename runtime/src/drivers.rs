@@ -819,6 +819,28 @@ impl Drivers {
         }
     }
 
+    /// Get the KeyId of the hardware PCR signing key slot. FMC hands it off as
+    /// the FMC Alias private key slot and leaves the RT Alias private key in it.
+    ///
+    /// # Arguments
+    ///
+    /// * `fht` - Firmware Handoff Table
+    ///
+    /// # Returns
+    ///
+    /// * `KeyId` - PCR signing key slot
+    pub fn get_key_id_pcr_priv_key(fht: &FirmwareHandoffTable) -> CaliptraResult<KeyId> {
+        let ds: DataStore = fht
+            .fmc_priv_key_kv_hdl
+            .try_into()
+            .map_err(|_| CaliptraError::RUNTIME_PCR_PRIV_KEY_KV_HDL_HANDOFF_FAILED)?;
+
+        match ds {
+            DataStore::KeyVaultSlot(key_id) => Ok(key_id),
+            _ => Err(CaliptraError::RUNTIME_PCR_PRIV_KEY_KV_HDL_HANDOFF_FAILED),
+        }
+    }
+
     /// Process the certificate validity info
     ///
     /// # Arguments

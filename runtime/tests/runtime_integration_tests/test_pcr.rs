@@ -1,6 +1,8 @@
 // Licensed under the Apache-2.0 license
 
-use crate::common::{get_fmc_alias_cert, run_rt_test, RuntimeTestArgs};
+use crate::common::{
+    get_rt_alias_cert, quote_pcrs, run_rt_test, wait_for_runtime_idle, RuntimeTestArgs,
+};
 use caliptra_api::SocManager;
 
 use caliptra_common::mailbox_api::{
@@ -9,11 +11,12 @@ use caliptra_common::mailbox_api::{
 };
 use caliptra_drivers::{pcr_log::PcrLogEntry, PcrId};
 use caliptra_error::CaliptraError;
-use caliptra_hw_model::{DefaultHwModel, HwModel, ModelError};
+use caliptra_hw_model::{DefaultHwModel, HwModel, InitParams, ModelError, SecurityState};
 use openssl::{
     bn::BigNum,
     ecdsa::EcdsaSig,
     hash::{Hasher, MessageDigest},
+    pkey::{PKey, Public},
     x509::X509,
 };
 use zerocopy::{FromBytes, IntoBytes};
@@ -24,6 +27,28 @@ fn extend_pcr(current: &[u8; 48], data: &[u8; 48]) -> [u8; 48] {
     let _ = h.update(data);
     let res = h.finish().unwrap();
     res.as_bytes().try_into().unwrap()
+}
+
+/// Checks the quote digest covers the returned PCRs and nonce, and that the
+/// signature verifies against the RT Alias key, which the hardware PCR signing
+/// key slot holds once runtime is up. Returns the RT Alias public key.
+fn assert_quote_valid(model: &mut DefaultHwModel, resp: &QuotePcrsResp) -> PKey<Public> {
+    let mut h = Hasher::new(MessageDigest::sha384()).unwrap();
+    resp.pcrs.iter().for_each(|x| h.update(x).unwrap());
+    h.update(&resp.nonce).unwrap();
+    let res = h.finish().unwrap();
+    let digest: [u8; 48] = res.as_bytes().try_into().unwrap();
+    assert_eq!(resp.digest, digest);
+
+    let big_r = BigNum::from_slice(&resp.signature_r).unwrap();
+    let big_s = BigNum::from_slice(&resp.signature_s).unwrap();
+    let sig = EcdsaSig::from_private_components(big_r, big_s).unwrap();
+
+    let rt_resp = get_rt_alias_cert(model);
+    let rt_cert: X509 = X509::from_der(&rt_resp.data[..rt_resp.data_size as usize]).unwrap();
+    let pkey = rt_cert.public_key().unwrap();
+    assert!(sig.verify(&resp.digest, &pkey.ec_key().unwrap()).unwrap());
+    pkey
 }
 
 #[test]
@@ -48,41 +73,50 @@ fn test_pcr_quote() {
         .unwrap()
         .unwrap();
 
-    let mut cmd = MailboxReq::QuotePcrs(QuotePcrsReq {
-        hdr: MailboxReqHeader { chksum: 0 },
-        nonce: [0xf5; 32],
-    });
-    cmd.populate_chksum().unwrap();
-
-    let resp = model
-        .mailbox_execute(u32::from(CommandId::QUOTE_PCRS), cmd.as_bytes().unwrap())
-        .unwrap()
-        .unwrap();
-
-    let resp = QuotePcrsResp::read_from_bytes(resp.as_slice()).unwrap();
-
-    // Compute the digest and compare to mailbox result
-    let mut h = Hasher::new(MessageDigest::sha384()).unwrap();
-    resp.pcrs.iter().for_each(|x| h.update(x).unwrap());
-    h.update(&resp.nonce).unwrap();
-    let res = h.finish().unwrap();
-    let digest: [u8; 48] = res.as_bytes().try_into().unwrap();
-    assert_eq!(resp.digest, digest);
+    let resp = quote_pcrs(&mut model, [0xf5; 32]);
 
     let pcr7_reset_counter: u32 = resp.reset_ctrs[usize::try_from(RESET_PCR).unwrap()];
     // See if incrementing the reset counter worked
     assert_eq!(pcr7_reset_counter, 1);
 
-    // verify signature
-    let big_r = BigNum::from_slice(&resp.signature_r).unwrap();
-    let big_s = BigNum::from_slice(&resp.signature_s).unwrap();
-    let sig = EcdsaSig::from_private_components(big_r, big_s).unwrap();
+    assert_quote_valid(&mut model, &resp);
+}
 
-    let fmc_resp = get_fmc_alias_cert(&mut model);
-    let fmc_cert: X509 = X509::from_der(&fmc_resp.data[..fmc_resp.data_size as usize]).unwrap();
-    let pkey = fmc_cert.public_key().unwrap().ec_key().unwrap();
+/// PCRs and reset counters survive a warm reset, and FMC puts the RT Alias key
+/// back in the PCR signing key slot, so a quote over the same nonce must cover
+/// the same values and verify against the same key.
+#[test]
+fn test_pcr_quote_consistent_across_warm_reset() {
+    const NONCE: [u8; 32] = [0xa5; 32];
 
-    assert!(sig.verify(&resp.digest, &pkey).unwrap());
+    let rom = caliptra_builder::rom_for_fw_integration_tests().unwrap();
+    // Debug locked so the key vault survives warm reset.
+    let security_state = *SecurityState::default().set_debug_locked(true);
+    let mut model = run_rt_test(RuntimeTestArgs {
+        init_params: Some(InitParams {
+            rom: &rom,
+            security_state,
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    wait_for_runtime_idle(&mut model);
+
+    let before = quote_pcrs(&mut model, NONCE);
+    let key_before = assert_quote_valid(&mut model, &before);
+
+    wait_for_runtime_idle(&mut model);
+    model.warm_reset_flow().unwrap();
+    wait_for_runtime_idle(&mut model);
+
+    let after = quote_pcrs(&mut model, NONCE);
+    let key_after = assert_quote_valid(&mut model, &after);
+
+    assert_eq!(after.pcrs, before.pcrs);
+    assert_eq!(after.nonce, before.nonce);
+    assert_eq!(after.digest, before.digest);
+    assert_eq!(after.reset_ctrs, before.reset_ctrs);
+    assert!(key_after.public_eq(&key_before));
 }
 
 fn generate_mailbox_extend_pcr_req(idx: u32, pcr_extension_data: [u8; 48]) -> MailboxReq {

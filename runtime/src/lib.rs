@@ -358,9 +358,11 @@ pub fn handle_mailbox_commands(drivers: &mut Drivers) -> CaliptraResult<()> {
             return Err(CaliptraError::RUNTIME_SHUTDOWN);
         }
 
-        // No command is executing, set the mailbox flow done to true before beginning idle.
-        drivers.soc_ifc.flow_status_set_mailbox_flow_done(true);
+        // No command is executing. Clear the active flag before reporting
+        // mailbox flow done, so a SoC that warm resets once it sees flow done
+        // is never treated as interrupting a command.
         drivers.persistent_data.get_mut().runtime_cmd_active = U8Bool::new(false);
+        drivers.soc_ifc.flow_status_set_mailbox_flow_done(true);
 
         enter_idle(drivers);
 
