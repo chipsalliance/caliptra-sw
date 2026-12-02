@@ -37,10 +37,6 @@ impl RewrapMpkCmd {
             .info
             .get(..cmd.sealed_access_key.info_len as usize)
             .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-        let metadata = current_locked_mpk
-            .metadata
-            .get(..current_locked_mpk.metadata_len as usize)
-            .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
 
         let current_ak_ct = cmd
             .sealed_access_key
@@ -79,7 +75,6 @@ impl RewrapMpkCmd {
             &hpke_handle,
             enc,
             info,
-            metadata,
             &current_enc_ak,
             &new_enc_ak,
         )?;

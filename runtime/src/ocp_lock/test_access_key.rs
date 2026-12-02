@@ -63,7 +63,6 @@ impl TestAccessKeyCmd {
             &hpke_handle,
             enc,
             info,
-            metadata,
             tag,
             ct,
         )?;

@@ -529,13 +529,28 @@ fn encrypt_message_to_hpke_pub_key(
     (enc, ct)
 }
 
+/// Build a GENERATE_MPK request. The access key is sealed with an empty AAD: the HPKE unwrap of an
+/// access key has no AAD input (OCP L.O.C.K. v1.1, Figures 8 and 9). The `metadata` is the AAD of
+/// the Locked MPK encryption only (Figure 11).
 fn create_generate_mpk_req(
     endorsed_key: &ValidatedHpkeHandle,
     info: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_INFO_LEN],
     metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
     access_key: &[u8; 32],
 ) -> MailboxReq {
-    let (enc, ct) = encrypt_message_to_hpke_pub_key(endorsed_key, info, metadata, access_key);
+    create_generate_mpk_req_with_aad(endorsed_key, info, metadata, &[], access_key)
+}
+
+/// Like [`create_generate_mpk_req`], with the AAD used to seal the access key chosen by the caller.
+/// Only for tests that check a non-empty AAD is rejected.
+fn create_generate_mpk_req_with_aad(
+    endorsed_key: &ValidatedHpkeHandle,
+    info: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_INFO_LEN],
+    metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
+    aad: &[u8],
+    access_key: &[u8; 32],
+) -> MailboxReq {
+    let (enc, ct) = encrypt_message_to_hpke_pub_key(endorsed_key, info, aad, access_key);
 
     let mut kem_ciphertext = [0; OCP_LOCK_MAX_ENC_LEN];
     kem_ciphertext[..enc.len()].clone_from_slice(&enc);
@@ -565,7 +580,6 @@ fn create_generate_mpk_req(
 fn create_rewrap_mpk_req(
     endorsed_key: &ValidatedHpkeHandle,
     info: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_INFO_LEN],
-    metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
     current_access_key: &[u8; 32],
     new_access_key: &[u8; 32],
     current_locked_mpk: &WrappedKey,
@@ -586,8 +600,9 @@ fn create_rewrap_mpk_req(
         _ => panic!("Unknown HPKE algorithm"),
     };
 
-    let current_ct = sender_ctx.seal(metadata, current_access_key);
-    let new_ct = sender_ctx.seal(metadata, new_access_key);
+    // The access keys are sealed with an empty AAD (OCP L.O.C.K. v1.1, Figures 8 and 9).
+    let current_ct = sender_ctx.seal(&[], current_access_key);
+    let new_ct = sender_ctx.seal(&[], new_access_key);
 
     let mut kem_ciphertext = [0; OCP_LOCK_MAX_ENC_LEN];
     kem_ciphertext[..enc.len()].clone_from_slice(&enc);
@@ -620,11 +635,11 @@ fn create_rewrap_mpk_req(
 fn create_enable_mpk_req(
     endorsed_key: &ValidatedHpkeHandle,
     info: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_INFO_LEN],
-    metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
     access_key: &[u8; 32],
     locked_mpk: &WrappedKey,
 ) -> MailboxReq {
-    let (enc, ct) = encrypt_message_to_hpke_pub_key(endorsed_key, info, metadata, access_key);
+    // The access key is sealed with an empty AAD (OCP L.O.C.K. v1.1, Figures 8 and 9).
+    let (enc, ct) = encrypt_message_to_hpke_pub_key(endorsed_key, info, &[], access_key);
 
     let mut kem_ciphertext = [0; OCP_LOCK_MAX_ENC_LEN];
     kem_ciphertext[..enc.len()].clone_from_slice(&enc);
@@ -679,7 +694,7 @@ fn get_enabled_mpk(
         cb(&locked_mpk);
     }
 
-    let cmd = create_enable_mpk_req(endorsed_key, info, metadata, access_key, &locked_mpk);
+    let cmd = create_enable_mpk_req(endorsed_key, info, access_key, &locked_mpk);
 
     let response = model
         .mailbox_execute(

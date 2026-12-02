@@ -143,12 +143,13 @@ fn test_test_access_key_warm_reset() {
 fn create_test_access_key_req(
     endorsed_key: &ValidatedHpkeHandle,
     info: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_INFO_LEN],
-    metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
+    _metadata: &[u8; OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN],
     access_key: &[u8; 32],
     locked_mpk: &WrappedKey,
     nonce: &[u8; 32],
 ) -> MailboxReq {
-    let (enc, ct) = encrypt_message_to_hpke_pub_key(endorsed_key, info, metadata, access_key);
+    // The access key is sealed with an empty AAD (OCP L.O.C.K. v1.1, Figures 8 and 9).
+    let (enc, ct) = encrypt_message_to_hpke_pub_key(endorsed_key, info, &[], access_key);
 
     let mut kem_ciphertext = [0; OCP_LOCK_MAX_ENC_LEN];
     kem_ciphertext[..enc.len()].clone_from_slice(&enc);

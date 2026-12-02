@@ -61,7 +61,6 @@ impl GenerateMpkCmd {
             &hpke_handle,
             enc,
             info,
-            metadata,
             tag,
             ct,
         )?;
