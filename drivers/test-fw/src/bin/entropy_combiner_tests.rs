@@ -4,7 +4,11 @@
 #![no_main]
 
 use caliptra_drivers::{Csrng, CsrngSeed, EntropyCombiner, EntropyRegs, PersistentDataAccessor};
-use caliptra_registers::{csrng::CsrngReg, soc_ifc::SocIfcReg};
+use caliptra_registers::{
+    csrng::CsrngReg,
+    entropy_src::{EntropySrc1Reg, EntropySrcReg},
+    soc_ifc::SocIfcReg,
+};
 use caliptra_test_harness::test_suite;
 
 fn kat_and_lock() {
@@ -73,6 +77,15 @@ fn kat_and_lock() {
         // Generate and reseed from both sources after lockdown, including an
         // automatic reseed.
         let mut csrng = result.unwrap();
+        let es0 = unsafe { EntropySrcReg::new() };
+        let es1 = unsafe { EntropySrc1Reg::new() };
+        for regs in [es0.regs(), es1.regs()] {
+            assert_eq!(regs.fw_ov_control().read().fw_ov_mode(), 9);
+            assert_eq!(regs.fw_ov_control().read().fw_ov_entropy_insert(), 9);
+            assert_eq!(regs.fw_ov_sha3_start().read().fw_ov_insert_start(), 9);
+            assert_eq!(regs.entropy_control().read().es_route(), 9);
+            assert_eq!(regs.conf().read().entropy_data_reg_enable(), 9);
+        }
         csrng.generate12().unwrap();
         csrng.reseed(CsrngSeed::EntropySrc).unwrap();
         unsafe { CsrngReg::new() }

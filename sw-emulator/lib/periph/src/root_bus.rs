@@ -559,6 +559,25 @@ impl CaliptraRootBus {
         self.entropy_combiner.inject_error(mask);
     }
 
+    pub fn entropy_source_conditioner_operations(&self) -> [u64; 2] {
+        [
+            self.entropy_src0.borrow().conditioner_operations(),
+            self.entropy_src1
+                .0
+                .as_ref()
+                .map_or(0, |source| source.borrow().conditioner_operations()),
+        ]
+    }
+
+    pub fn inject_entropy_source_conditioner_error(&mut self, secondary: bool) {
+        let source = if secondary {
+            self.entropy_src1.0.as_ref().expect("ES1 is not present")
+        } else {
+            &self.entropy_src0
+        };
+        source.borrow_mut().inject_conditioner_error();
+    }
+
     pub fn enable_secondary_itrng(&mut self, nibbles: Box<dyn Iterator<Item = u8>>) {
         self.entropy_src0
             .borrow_mut()

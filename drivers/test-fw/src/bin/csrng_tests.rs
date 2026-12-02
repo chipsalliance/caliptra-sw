@@ -15,7 +15,7 @@ Abstract:
 #![no_main]
 
 use caliptra_drivers::{Csrng, CsrngSeed, EntropyRegs, PersistentDataAccessor};
-use caliptra_registers::{csrng::CsrngReg, soc_ifc::SocIfcReg};
+use caliptra_registers::{csrng::CsrngReg, entropy_src::EntropySrcReg, soc_ifc::SocIfcReg};
 use caliptra_test_harness::test_suite;
 
 // From:
@@ -38,6 +38,14 @@ fn test_ctr_drbg_ctr0_smoke() {
 
     let mut csrng = Csrng::with_seed(csrng_reg, entropy_regs, &soc_ifc_reg, SEED, persistent_data)
         .expect("construct CSRNG");
+
+    let entropy_src = unsafe { EntropySrcReg::new() };
+    let regs = entropy_src.regs();
+    assert_eq!(regs.fw_ov_control().read().fw_ov_mode(), 9);
+    assert_eq!(regs.fw_ov_control().read().fw_ov_entropy_insert(), 9);
+    assert_eq!(regs.fw_ov_sha3_start().read().fw_ov_insert_start(), 9);
+    assert_eq!(regs.entropy_control().read().es_route(), 9);
+    assert_eq!(regs.conf().read().entropy_data_reg_enable(), 9);
 
     // The original OpenTitan test tosses the first call to generate.
     let _ = csrng

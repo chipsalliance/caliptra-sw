@@ -244,14 +244,14 @@ impl Csrng {
                 &rom.entropy_cfg,
                 rom.entropy_cfg_extension,
                 lock,
-            );
+            )?;
             if let Some(sec) = &sources.secondary {
                 program_entropy_source(
                     &sec.es1,
                     &rom.es1_entropy_cfg,
                     rom.es1_entropy_cfg_extension,
                     lock,
-                );
+                )?;
             }
             sources.set_module_enable(MULTIBIT_TRUE);
             true
@@ -958,12 +958,13 @@ fn program_entropy_source(
     cfg: &EntropyConfiguration,
     ext: EntropyConfigurationExtension,
     lock: bool,
-) {
+) -> CaliptraResult<()> {
     if e.module_enable().read().module_enable() == MULTIBIT_TRUE
         || !e.sw_regupd().read().sw_regupd()
     {
-        return;
+        return Ok(());
     }
+    crate::entropy_src::conditioner_kat(e)?;
     e.alert_threshold().write(|w| {
         w.alert_threshold(cfg.alert_threshold)
             .alert_threshold_inv(!cfg.alert_threshold & 0xffff)
@@ -1025,4 +1026,5 @@ fn program_entropy_source(
     if lock {
         e.sw_regupd().modify(|w| w.sw_regupd(false));
     }
+    Ok(())
 }

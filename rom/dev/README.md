@@ -141,6 +141,19 @@ read-only until power-good reset.
   returns `DRIVER_CSRNG_ENTROPY_TIMEOUT` (`0x000d000e`).
 
 **Caching and locking:**
+- Before configuring and locking each writable source, ROM runs a SHA3-384
+  conditioner KAT on ES0 and, in dual-iTRNG mode, ES1. This tests each source's
+  actual conditioner, independently of the CSRNG and entropy-combiner KATs.
+  Firmware override injects a fixed 48-byte message and routes the digest only
+  to firmware. An empty operation first flushes any aborted conditioner state.
+  All FIFO and completion waits are bounded. A bad state, digest mismatch,
+  timeout, or hardware fault fails initialization before production entropy
+  generation.
+- The source is disabled and its pipeline drained before firmware override is
+  cleared and the original configuration is restored, including on KAT failure.
+  Deterministic test output is never used to seed CSRNG. Normal source
+  configuration and startup health tests follow a successful KAT. Already
+  configured/locked sources are not reopened by FMC, Runtime, or update reset.
 - On cold reset the decoded configuration is stored in ROM persistent data. Warm and update resets reapply the cached values.
 - In production (`debug_locked == true`), the ROM clears `SW_REGUPD` after programming each source. Debug-unlocked parts stay writable for characterization.
 - Before jumping to FMC, the ROM uninstantiates the DRBG, disables the entropy sources, zeroizes the dual-iTRNG combiner, and disables and re-enables CSRNG, so no DRBG or seed state is handed over. FMC and Runtime instantiate their own DRBG.

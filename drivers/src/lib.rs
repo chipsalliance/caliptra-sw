@@ -45,6 +45,7 @@ pub mod dma;
 mod doe;
 mod ecc384;
 mod entropy_combiner;
+mod entropy_src;
 mod error_reporter;
 mod exit_ctrl;
 #[cfg(feature = "fips-test-hooks")]

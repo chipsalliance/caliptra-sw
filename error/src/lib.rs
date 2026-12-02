@@ -1090,6 +1090,26 @@ impl CaliptraError {
             "CSRNG Error: Timed out waiting for entropy"
         ),
         (
+            DRIVER_ENTROPY_SRC_KAT_BAD_STATE,
+            0x000d000f,
+            "Entropy source conditioner KAT requires a disabled, writable source"
+        ),
+        (
+            DRIVER_ENTROPY_SRC_KAT_MISMATCH,
+            0x000d0010,
+            "Entropy source conditioner KAT digest mismatch"
+        ),
+        (
+            DRIVER_ENTROPY_SRC_KAT_TIMEOUT,
+            0x000d0011,
+            "Entropy source conditioner KAT timed out"
+        ),
+        (
+            DRIVER_ENTROPY_SRC_KAT_HW_FAULT,
+            0x000d0012,
+            "Entropy source conditioner KAT reported a hardware fault"
+        ),
+        (
             DRIVER_HANDOFF_INVALID_VAULT,
             0x000D100,
             "Driver Handoff Error: Invalid vault"

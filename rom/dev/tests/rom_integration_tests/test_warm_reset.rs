@@ -106,6 +106,38 @@ fn test_dual_itrng_sticky_fault_is_fatal_in_rom() {
     assert!(!hw.ready_for_fw());
 }
 
+#[cfg(not(any(
+    feature = "verilator",
+    feature = "fpga_realtime",
+    feature = "fpga_subsystem"
+)))]
+#[test]
+fn test_entropy_source_conditioner_kat_failure_is_fatal_in_rom() {
+    let rom = caliptra_builder::build_firmware_rom(helpers::rom_from_env()).unwrap();
+    for secondary in [false, true] {
+        let mut hw = caliptra_hw_model::new_unbooted(InitParams {
+            rom: &rom,
+            subsystem_mode: true,
+            trng_mode: Some(caliptra_hw_model::TrngMode::Internal),
+            itrng1_nibbles: Some(InitParams::default().itrng_nibbles),
+            ..Default::default()
+        })
+        .unwrap();
+        hw.inject_entropy_source_conditioner_error(secondary);
+        hw.boot(BootParams::default()).unwrap();
+        hw.step_until_fatal_error(
+            CaliptraError::DRIVER_ENTROPY_SRC_KAT_MISMATCH.into(),
+            20_000_000,
+        );
+        assert_eq!(
+            hw.entropy_source_conditioner_operations(),
+            if secondary { [2, 2] } else { [2, 0] }
+        );
+        assert!(!hw.ready_for_fw());
+        assert!(!hw.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+    }
+}
+
 fn check_warm_reset_success(dual_itrng: bool) {
     let security_state = *SecurityState::default()
         .set_debug_locked(true)
@@ -204,6 +236,7 @@ fn check_warm_reset_success(dual_itrng: bool) {
     )))]
     if dual_itrng {
         assert_eq!(hw.entropy_combiner_kat_starts(), 1);
+        assert_eq!(hw.entropy_source_conditioner_operations(), [2, 2]);
     }
     hw.warm_reset_flow().unwrap();
     wait_for_runtime(&mut hw);
@@ -222,6 +255,7 @@ fn check_warm_reset_success(dual_itrng: bool) {
     )))]
     if dual_itrng {
         assert_eq!(hw.entropy_combiner_kat_starts(), 2);
+        assert_eq!(hw.entropy_source_conditioner_operations(), [4, 4]);
     }
     if dual_itrng {
         hw.output().take(usize::MAX);
@@ -240,7 +274,10 @@ fn check_warm_reset_success(dual_itrng: bool) {
             feature = "fpga_realtime",
             feature = "fpga_subsystem"
         )))]
-        assert_eq!(hw.entropy_combiner_kat_starts(), 2);
+        {
+            assert_eq!(hw.entropy_combiner_kat_starts(), 2);
+            assert_eq!(hw.entropy_source_conditioner_operations(), [4, 4]);
+        }
         wait_for_runtime(&mut hw);
     }
 }
