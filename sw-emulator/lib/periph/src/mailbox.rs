@@ -334,6 +334,7 @@ impl MailboxRegs {
     /// | `RDY_FOR_CMD`  | write `MBOX_CMD`                      |
     /// | `RDY_FOR_DLEN` | write `MBOX_DLEN`                     |
     /// | `RDY_FOR_DATA` | write `MBOX_DATAIN` or `MBOX_EXECUTE` |
+    /// | `EXECUTE_UC`   | none                                  |
     /// | `MBOX_ERROR`   | none                                  |
     ///
     /// Any other write, or a read of `MBOX_DATAOUT`, is a protocol error that parks
@@ -348,7 +349,7 @@ impl MailboxRegs {
             && self.state_machine.context.locked != 0
             && self.requester == self.state_machine.context.user)
         {
-            // the SoC is not the owner, so reject.
+            // Not the SoC lock owner: the access is not a protocol error.
             return false;
         }
 
@@ -356,6 +357,10 @@ impl MailboxRegs {
             States::RdyForCmd => &[Access::Cmd],
             States::RdyForDlen => &[Access::Dlen],
             States::RdyForData => &[Access::DataIn, Access::Execute],
+            // The request is with the microcontroller: the SoC has to wait for
+            // the response and must not touch the mailbox, not even to clear
+            // MBOX_EXECUTE.
+            States::ExecUc => &[],
             States::Error => &[],
             _ => return false,
         };
@@ -600,6 +605,7 @@ statemachine! {
         ExecUc + UcExecClear [is_locked] / unlock = Idle,
         ExecUc + SetStatus = ExecSoc,
         ExecUc + WrUnlock  / unlock_and_reset = Idle,
+        ExecUc + OutOfOrder = Error,
 
         ExecSoc + DataRead / dequeue = ExecSoc,
         ExecSoc + DlenWrite(DataLength) / init_dlen = ExecSoc,
@@ -1345,5 +1351,97 @@ mod tests {
         uc_regs.status().write(|w| w.status(|w| w.cmd_failure()));
         let _ = uc_regs.dataout().read();
         assert!(uc_regs.status().read().mbox_fsm_ps().mbox_rdy_for_cmd());
+    }
+
+    /// A mailbox with a request of SoC agent 1 pending for the microcontroller:
+    /// `EXECUTE_UC`.
+    fn soc_mailbox_in_execute_uc() -> (MailboxInternal, MailboxExternal) {
+        let (caliptra, mut soc) = soc_owned_mailbox(Stage::DlenWritten);
+        let regs = soc.regs();
+        regs.datain().write(|_| 0x1111_1111);
+        regs.datain().write(|_| 0x2222_2222);
+        regs.execute().write(|w| w.execute(true));
+        assert!(regs.status().read().mbox_fsm_ps().mbox_execute_uc());
+        (caliptra, soc)
+    }
+
+    /// Once the request is with the microcontroller the SoC lock owner has to
+    /// wait for the response: any write, and a read of MBOX_DATAOUT, parks the
+    /// FSM in MBOX_ERROR without releasing the lock.
+    #[test]
+    fn test_soc_access_in_execute_uc_is_protocol_error() {
+        let cases = [
+            AccessCase {
+                name: "cmd write",
+                access: |r| r.cmd().write(|_| OOO_CMD),
+                stored_in: StoredIn::Cmd,
+            },
+            AccessCase {
+                name: "dlen write",
+                access: |r| r.dlen().write(|_| OOO_DLEN),
+                stored_in: StoredIn::Dlen,
+            },
+            AccessCase {
+                name: "datain write",
+                access: |r| r.datain().write(|_| 1),
+                stored_in: StoredIn::Nothing,
+            },
+            AccessCase {
+                name: "execute clear",
+                access: |r| r.execute().write(|w| w.execute(false)),
+                stored_in: StoredIn::Execute,
+            },
+            AccessCase {
+                name: "status write",
+                access: |r| r.status().write(|w| w.status(|w| w.cmd_complete())),
+                stored_in: StoredIn::Nothing,
+            },
+            AccessCase {
+                name: "unlock write",
+                access: |r| r.unlock().write(|w| w.unlock(true)),
+                stored_in: StoredIn::Nothing,
+            },
+            AccessCase {
+                name: "dataout read",
+                access: |r| assert_eq!(r.dataout().read(), 0),
+                stored_in: StoredIn::Nothing,
+            },
+        ];
+        for case in &cases {
+            let name = case.name;
+            let (mut caliptra, mut soc) = soc_mailbox_in_execute_uc();
+            let regs = soc.regs();
+            (case.access)(&regs);
+
+            assert!(regs.status().read().mbox_fsm_ps().mbox_error(), "{name}");
+            assert!(regs.status().read().status().cmd_busy(), "{name}");
+            assert_eq!(
+                caliptra.regs.borrow().state_machine.context.locked,
+                1,
+                "{name}"
+            );
+            let want_cmd = if case.stored_in == StoredIn::Cmd {
+                OOO_CMD
+            } else {
+                SOC_CMD
+            };
+            let want_dlen = if case.stored_in == StoredIn::Dlen {
+                OOO_DLEN
+            } else {
+                SOC_DLEN
+            };
+            assert_eq!(regs.cmd().read(), want_cmd, "{name}: cmd");
+            assert_eq!(regs.dlen().read(), want_dlen, "{name}: dlen");
+            // `execute` was set by the request; only the write that clears it changes it.
+            assert_eq!(
+                regs.execute().read().execute(),
+                case.stored_in != StoredIn::Execute,
+                "{name}: execute"
+            );
+
+            // Only Caliptra recovers the mailbox.
+            caliptra.regs().unlock().write(|w| w.unlock(true));
+            assert!(regs.status().read().mbox_fsm_ps().mbox_idle(), "{name}");
+        }
     }
 }

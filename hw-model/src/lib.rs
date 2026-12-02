@@ -2684,6 +2684,130 @@ mod tests {
             .mbox_prot_ooo());
     }
 
+    /// A model whose ROM never services the mailbox, with a request of the SoC
+    /// pending for the microcontroller. The mailbox stays in `MBOX_EXECUTE_UC`.
+    fn soc_mailbox_model_in_execute_uc() -> DefaultHwModel {
+        let mut model = caliptra_hw_model::new(
+            InitParams {
+                rom: &gen_image_hi(),
+                ..Default::default()
+            },
+            BootParams::default(),
+        )
+        .unwrap();
+        assert!(!model.soc_mbox().lock().read().lock());
+        model.soc_mbox().cmd().write(|_| SOC_CMD);
+        model.soc_mbox().dlen().write(|_| SOC_DLEN);
+        // 0x1111_1111 and 0x2222_222 are arbitrary, non-zero 8 bytes payload.
+        model.soc_mbox().datain().write(|_| 0x1111_1111);
+        model.soc_mbox().datain().write(|_| 0x2222_2222);
+        model.soc_mbox().execute().write(|w| w.execute(true));
+        model.step_until_or_timeout(
+            "the mailbox FSM to enter MBOX_EXECUTE_UC",
+            MBOX_FSM_TIMEOUT_CYCLES,
+            |m| m.soc_mbox().status().read().mbox_fsm_ps().mbox_execute_uc(),
+        );
+        model
+    }
+
+    /// Once the request is with the microcontroller the SoC lock owner has to
+    /// wait for the response. Any write, and a read of `MBOX_DATAOUT`, is a
+    /// protocol error (`arc_MBOX_EXECUTE_UC_MBOX_ERROR` in `mbox.sv`).
+    fn assert_soc_access_in_execute_uc_is_error(
+        access: impl FnOnce(&mut DefaultHwModel),
+    ) -> DefaultHwModel {
+        let mut model = soc_mailbox_model_in_execute_uc();
+        access(&mut model);
+        model.step_until_or_timeout(
+            "the mailbox FSM to enter MBOX_ERROR",
+            MBOX_FSM_TIMEOUT_CYCLES,
+            |m| m.soc_mbox().status().read().mbox_fsm_ps().mbox_error(),
+        );
+        // The lock is not released and the SoC cannot report a status.
+        assert!(model.soc_mbox().lock().read().lock());
+        assert!(model.soc_mbox().status().read().status().cmd_busy());
+        if cfg!(feature = "verilator") {
+            assert!(model
+                .soc_ifc()
+                .cptra_hw_error_non_fatal()
+                .read()
+                .mbox_prot_ooo());
+        }
+        model
+    }
+
+    #[test]
+    /// A SoC that gives up on a request (e.g. on a timeout) must not clear
+    /// `execute`. The lock is not released and the mailbox ends up in `MBOX_ERROR`.
+    fn test_soc_mbox_ooo_execute_clear_in_execute_uc() {
+        let mut model = assert_soc_access_in_execute_uc_is_error(|m| {
+            m.soc_mbox().execute().write(|w| w.execute(false))
+        });
+        // The register stores the write.
+        assert!(!model.soc_mbox().execute().read().execute());
+    }
+
+    #[test]
+    fn test_soc_mbox_ooo_status_in_execute_uc() {
+        let mut model = assert_soc_access_in_execute_uc_is_error(|m| {
+            m.soc_mbox()
+                .status()
+                .write(|w| w.status(|w| w.cmd_complete()))
+        });
+        assert!(model.soc_mbox().execute().read().execute());
+    }
+
+    #[test]
+    fn test_soc_mbox_ooo_cmd_in_execute_uc() {
+        let mut model =
+            assert_soc_access_in_execute_uc_is_error(|m| m.soc_mbox().cmd().write(|_| OOO_CMD));
+        assert_eq!(model.soc_mbox().cmd().read(), OOO_CMD);
+    }
+
+    #[test]
+    fn test_soc_mbox_ooo_dlen_in_execute_uc() {
+        let mut model =
+            assert_soc_access_in_execute_uc_is_error(|m| m.soc_mbox().dlen().write(|_| OOO_DLEN));
+        assert_eq!(model.soc_mbox().dlen().read(), OOO_DLEN);
+    }
+
+    #[test]
+    fn test_soc_mbox_ooo_datain_in_execute_uc() {
+        assert_soc_access_in_execute_uc_is_error(|m| m.soc_mbox().datain().write(|_| 1));
+    }
+
+    #[test]
+    fn test_soc_mbox_ooo_dataout_read_in_execute_uc() {
+        assert_soc_access_in_execute_uc_is_error(|m| {
+            // The request data is for the microcontroller, so the SoC reads zero.
+            assert_eq!(m.soc_mbox().dataout().read(), 0);
+        });
+    }
+
+    #[test]
+    fn test_soc_mbox_ooo_unlock_in_execute_uc() {
+        assert_soc_access_in_execute_uc_is_error(|m| {
+            m.soc_mbox().unlock().write(|w| w.unlock(true))
+        });
+    }
+
+    #[test]
+    /// Reads of the other registers are no protocol error in `MBOX_EXECUTE_UC`.
+    fn test_soc_mbox_reads_in_execute_uc_are_not_errors() {
+        let mut model = soc_mailbox_model_in_execute_uc();
+        assert!(model.soc_mbox().lock().read().lock());
+        let _ = model.soc_mbox().user().read();
+        assert_eq!(model.soc_mbox().cmd().read(), SOC_CMD);
+        assert_eq!(model.soc_mbox().dlen().read(), SOC_DLEN);
+        assert!(model.soc_mbox().execute().read().execute());
+        assert!(model
+            .soc_mbox()
+            .status()
+            .read()
+            .mbox_fsm_ps()
+            .mbox_execute_uc());
+    }
+
     #[test]
     pub fn test_mailbox_receive() {
         let rom = caliptra_builder::build_firmware_rom(&firmware::hw_model_tests::MAILBOX_SENDER)
