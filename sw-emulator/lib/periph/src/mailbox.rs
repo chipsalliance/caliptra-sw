@@ -545,6 +545,9 @@ impl MailboxRegs {
             return Ok(());
         }
         let _ = self.state_machine.process_event(Events::WrUnlock);
+
+        // The RTL clears MBOX_EXECUTE on a force unlock (see soc_ifc/rtl/mbox.sv:705@a2192d9)
+        self.execute.reg.set(0);
         Ok(())
     }
 
@@ -585,7 +588,7 @@ statemachine! {
 
         //move from rdy for dlen to rdy for data when dlen is written to.
         RdyForDlen + DlenWrite(DataLength) / init_dlen = RdyForData,
-        RdyForDlen + WrUnlock = Idle,
+        RdyForDlen + WrUnlock / unlock_and_reset = Idle,
         RdyForDlen + OutOfOrder = Error,
 
         RdyForData + DataWrite(DataIn) / enqueue = RdyForData,
@@ -1294,6 +1297,8 @@ mod tests {
         caliptra.regs().unlock().write(|w| w.unlock(true));
         assert!(soc_regs.status().read().mbox_fsm_ps().mbox_idle());
         assert_eq!(caliptra.regs.borrow().state_machine.context.locked, 0);
+        // The force unlock also clears the stored out-of-order `execute`.
+        assert!(!soc_regs.execute().read().execute());
         assert!(!soc_regs.lock().read().lock());
     }
 
@@ -1442,6 +1447,31 @@ mod tests {
             // Only Caliptra recovers the mailbox.
             caliptra.regs().unlock().write(|w| w.unlock(true));
             assert!(regs.status().read().mbox_fsm_ps().mbox_idle(), "{name}");
+            assert!(!regs.execute().read().execute(), "{name}");
         }
+    }
+
+    #[test]
+    fn test_force_unlock() {
+        for stage in [Stage::Locked, Stage::CmdWritten, Stage::DlenWritten] {
+            let (mut caliptra, mut soc) = soc_owned_mailbox(stage);
+            let soc_regs = soc.regs();
+
+            caliptra.regs().unlock().write(|w| w.unlock(true));
+            assert!(soc_regs.status().read().mbox_fsm_ps().mbox_idle());
+            assert_eq!(caliptra.regs.borrow().state_machine.context.locked, 0);
+
+            // The mailbox can be locked again.
+            assert!(!soc_regs.lock().read().lock());
+            assert!(soc_regs.lock().read().lock());
+            assert!(soc_regs.status().read().mbox_fsm_ps().mbox_rdy_for_cmd());
+        }
+
+        let (mut caliptra, mut soc) = soc_mailbox_in_execute_uc();
+        let soc_regs = soc.regs();
+        assert!(soc_regs.execute().read().execute());
+        caliptra.regs().unlock().write(|w| w.unlock(true));
+        assert!(soc_regs.status().read().mbox_fsm_ps().mbox_idle());
+        assert!(!soc_regs.execute().read().execute());
     }
 }
