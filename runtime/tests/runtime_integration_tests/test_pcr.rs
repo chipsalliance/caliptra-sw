@@ -29,13 +29,23 @@ fn extend_pcr(current: &[u8; 48], data: &[u8; 48]) -> [u8; 48] {
     res.as_bytes().try_into().unwrap()
 }
 
+// Every byte differs, so the digest depends on the order the nonce is hashed in.
+const QUOTE_NONCE: [u8; 32] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+];
+
 /// Checks the quote digest covers the returned PCRs and nonce, and that the
 /// signature verifies against the RT Alias key, which the hardware PCR signing
 /// key slot holds once runtime is up. Returns the RT Alias public key.
 fn assert_quote_valid(model: &mut DefaultHwModel, resp: &QuotePcrsResp) -> PKey<Public> {
     let mut h = Hasher::new(MessageDigest::sha384()).unwrap();
     resp.pcrs.iter().for_each(|x| h.update(x).unwrap());
-    h.update(&resp.nonce).unwrap();
+    // The nonce is hashed from its last 4-byte word to its first.
+    resp.nonce
+        .chunks_exact(4)
+        .rev()
+        .for_each(|x| h.update(x).unwrap());
     let res = h.finish().unwrap();
     let digest: [u8; 48] = res.as_bytes().try_into().unwrap();
     assert_eq!(resp.digest, digest);
@@ -73,7 +83,8 @@ fn test_pcr_quote() {
         .unwrap()
         .unwrap();
 
-    let resp = quote_pcrs(&mut model, [0xf5; 32]);
+    let resp = quote_pcrs(&mut model, QUOTE_NONCE);
+    assert_eq!(resp.nonce, QUOTE_NONCE);
 
     let pcr7_reset_counter: u32 = resp.reset_ctrs[usize::try_from(RESET_PCR).unwrap()];
     // See if incrementing the reset counter worked
