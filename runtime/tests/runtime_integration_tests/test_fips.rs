@@ -518,33 +518,15 @@ fn test_fips_shutdown() {
 #[cfg_attr(feature = "fpga_subsystem", ignore)]
 #[test]
 fn test_fips_shutdown_zeroizes_persistent_data() {
-    use caliptra_drivers::{
-        memory_layout, DataVault, FwPersistentData, PersistentData, RomPersistentData,
-    };
+    use caliptra_drivers::{memory_layout, DataVault, PersistentData, RomPersistentData};
     use core::mem::{offset_of, size_of};
 
     let persistent_data_offset = memory_layout::PERSISTENT_DATA_ORG - memory_layout::DCCM_ORG;
     let persistent_data_size = size_of::<PersistentData>();
 
-    // Regions excluded from the byte-level zero check:
-    //  - DPE state: external crate whose fieldless-enum Zeroize derives are
-    //    no-ops on the discriminant byte (pre-existing upstream limitation).
-    //    The DPE slot starts at the beginning of FwPersistentData; its size is
-    //    the offset of the next field (ecc_rtalias_tbs).
-    //  - DataVault: intentionally kept via #[zeroize(skip)].
-    let dpe_slot_size = offset_of!(FwPersistentData, ecc_rtalias_tbs);
-    let skip_ranges: &[(usize, usize)] = &[
-        (
-            offset_of!(PersistentData, fw),
-            offset_of!(PersistentData, fw) + dpe_slot_size,
-        ),
-        (
-            offset_of!(PersistentData, rom) + offset_of!(RomPersistentData, data_vault),
-            offset_of!(PersistentData, rom)
-                + offset_of!(RomPersistentData, data_vault)
-                + size_of::<DataVault>(),
-        ),
-    ];
+    // The ROM data vault is intentionally retained across shutdown.
+    let vault_start = offset_of!(PersistentData, rom) + offset_of!(RomPersistentData, data_vault);
+    let vault_range = vault_start..vault_start + size_of::<DataVault>();
 
     let mut model = run_rt_test(RuntimeTestArgs::default());
 
@@ -567,7 +549,7 @@ fn test_fips_shutdown_zeroizes_persistent_data() {
 
     let dccm = model.dccm_read(persistent_data_offset, persistent_data_size);
     for (offset, &byte) in dccm.iter().enumerate() {
-        if skip_ranges.iter().any(|(s, e)| offset >= *s && offset < *e) {
+        if vault_range.contains(&offset) {
             continue;
         }
         assert_eq!(
