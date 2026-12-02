@@ -91,6 +91,7 @@ pub const ALL_RELEASES: &[ReleaseEntry] = &[
     ReleaseEntry { name: "fw-2.1.2",  tag: "fw-2.1.2",  ty: ReleaseType::Fw, asset_tag: None, build: false },
     ReleaseEntry { name: "fw-2.1.3",  tag: "fw-2.1.3",  ty: ReleaseType::Fw, asset_tag: None, build: false },
     ReleaseEntry { name: "fw-2.1.4",  tag: "fw-2.1.4",  ty: ReleaseType::Fw, asset_tag: Some("rom-2.1.3-1"), build: false },
+    ReleaseEntry { name: "fw-2.1.5",  tag: "fw-2.1.5",  ty: ReleaseType::Fw, asset_tag: None, build: false },
 ];
 
 #[derive(Default)]
@@ -870,5 +871,6 @@ mod tests {
         assert_eq!(rtl_compat("fw-2.1.2", ReleaseType::Fw), "2.1");
         assert_eq!(rtl_compat("fw-2.1.3", ReleaseType::Fw), "2.1");
         assert_eq!(rtl_compat("fw-2.1.4", ReleaseType::Fw), "2.1");
+        assert_eq!(rtl_compat("fw-2.1.5", ReleaseType::Fw), "2.1");
     }
 }
