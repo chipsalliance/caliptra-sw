@@ -3,7 +3,7 @@
 use caliptra_api::soc_mgr::SocManager;
 use caliptra_cfi_lib::CfiState;
 use caliptra_emu_bus::Bus;
-use caliptra_emu_periph::MailboxRequester;
+use caliptra_emu_periph::{CaliptraRootBus, MailboxRequester};
 use caliptra_emu_types::RvSize;
 use caliptra_hw_model::{DefaultHwModel, HwModel, InitParams, SecurityState};
 use caliptra_hw_model_types::DEFAULT_CPTRA_OBF_KEY;
@@ -120,6 +120,13 @@ pub unsafe extern "C" fn caliptra_model_init_default(
     let Some(hw_version) = parse_hw_version(params.hw_version) else {
         return CALIPTRA_MODEL_INVALID_ARG;
     };
+
+    // Some backends do not initialize CCM from these buffers. Apply the same
+    // size limits at the C API boundary before constructing any backend.
+    if params.iccm.len > CaliptraRootBus::ICCM_SIZE || params.dccm.len > CaliptraRootBus::DCCM_SIZE
+    {
+        return CALIPTRA_MODEL_ERROR;
+    }
 
     // Generate Model and cast to caliptra_model
     let hw_model = match caliptra_hw_model::new_unbooted(InitParams {
@@ -392,22 +399,26 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "verilator"))]
     #[test]
-    fn test_c_binding_init_error_oversized_iccm() {
-        unsafe {
-            let mut model: *mut caliptra_model = ptr::dangling_mut::<caliptra_model>();
-
-            // Oversized ICCM must return CALIPTRA_MODEL_ERROR instead of aborting
-            // on the emulator backend, and clear the output pointer.
-            let oversized = vec![0u8; 1024 * 1024];
-            let mut bad_iccm = empty_params();
-            bad_iccm.iccm = caliptra_buffer {
+    fn test_c_binding_init_error_oversized_ccm() {
+        for (is_iccm, capacity) in [
+            (true, CaliptraRootBus::ICCM_SIZE),
+            (false, CaliptraRootBus::DCCM_SIZE),
+        ] {
+            let mut model = ptr::dangling_mut::<caliptra_model>();
+            let oversized = vec![0u8; capacity + 1];
+            let mut params = empty_params();
+            let buffer = if is_iccm {
+                &mut params.iccm
+            } else {
+                &mut params.dccm
+            };
+            *buffer = caliptra_buffer {
                 data: oversized.as_ptr(),
                 len: oversized.len(),
             };
             assert_eq!(
-                caliptra_model_init_default(bad_iccm, &mut model),
+                unsafe { caliptra_model_init_default(params, &mut model) },
                 CALIPTRA_MODEL_ERROR
             );
             assert!(model.is_null());
