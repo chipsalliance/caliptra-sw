@@ -586,13 +586,17 @@ impl MailboxRegs {
         Ok(result.get())
     }
 
-    pub fn write_unlock(&mut self, _size: RvSize, _val: RvData) -> Result<(), BusError> {
+    pub fn write_unlock(&mut self, _size: RvSize, val: RvData) -> Result<(), BusError> {
         if self.reject(Access::Unlock) {
             return Ok(());
         }
         // Only the Caliptra microcontroller can force unlock the mailbox; the
         // RTL drops SoC writes to MBOX_UNLOCK.
         if matches!(self.requester, MailboxRequester::SocUser(_)) {
+            return Ok(());
+        }
+        // The RTL only unlocks when the unlock bit is set (see soc_ifc/rtl/mbox.sv:257@a2192d9)
+        if val & 1 == 0 {
             return Ok(());
         }
         let _ = self.state_machine.process_event(Events::WrUnlock);
@@ -1342,7 +1346,9 @@ mod tests {
         assert!(soc_regs.status().read().mbox_fsm_ps().mbox_error());
         assert_eq!(caliptra.regs.borrow().state_machine.context.locked, 1);
 
-        // Caliptra can.
+        // Caliptra can, but only by setting the unlock bit.
+        caliptra.regs().unlock().write(|w| w.unlock(false));
+        assert!(soc_regs.status().read().mbox_fsm_ps().mbox_error());
         caliptra.regs().unlock().write(|w| w.unlock(true));
         assert!(soc_regs.status().read().mbox_fsm_ps().mbox_idle());
         assert_eq!(caliptra.regs.borrow().state_machine.context.locked, 0);
@@ -1518,6 +1524,11 @@ mod tests {
         for stage in [Stage::Locked, Stage::CmdWritten, Stage::DlenWritten] {
             let (mut caliptra, mut soc) = soc_owned_mailbox(stage);
             let soc_regs = soc.regs();
+
+            // Writing the unlock bit as 0 does not unlock.
+            caliptra.regs().unlock().write(|w| w.unlock(false));
+            assert!(!soc_regs.status().read().mbox_fsm_ps().mbox_idle());
+            assert_eq!(caliptra.regs.borrow().state_machine.context.locked, 1);
 
             caliptra.regs().unlock().write(|w| w.unlock(true));
             assert!(soc_regs.status().read().mbox_fsm_ps().mbox_idle());
