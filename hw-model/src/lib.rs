@@ -2809,6 +2809,33 @@ mod tests {
     }
 
     #[test]
+    /// A SoC agent that does not hold the lock is not a valid receiver, so the
+    /// RTL drops its write to `MBOX_STATUS` (`swwe = valid_receiver`). It is not a
+    /// protocol error of the lock owner either.
+    fn test_soc_mbox_status_write_without_lock_is_dropped() {
+        let mut model = soc_locked_mailbox_model(SocMboxStage::Locked);
+        let owner = model.soc_mbox().user().read();
+        let other = if owner == 2 { 3 } else { 2 };
+
+        model.set_axi_user(other);
+        model
+            .soc_mbox()
+            .status()
+            .write(|w| w.status(|w| w.cmd_failure()));
+        model.soc_mbox().cmd().write(|_| OOO_CMD);
+        model.soc_mbox().dlen().write(|_| OOO_DLEN);
+        model.soc_mbox().execute().write(|w| w.execute(true));
+        model.set_axi_user(owner);
+
+        let status = model.soc_mbox().status().read();
+        assert!(status.status().cmd_busy());
+        assert!(status.mbox_fsm_ps().mbox_rdy_for_cmd());
+        assert_eq!(model.soc_mbox().cmd().read(), 0);
+        assert_eq!(model.soc_mbox().dlen().read(), 0);
+        assert!(!model.soc_mbox().execute().read().execute());
+    }
+
+    #[test]
     pub fn test_mailbox_receive() {
         let rom = caliptra_builder::build_firmware_rom(&firmware::hw_model_tests::MAILBOX_SENDER)
             .unwrap();

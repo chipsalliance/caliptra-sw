@@ -367,6 +367,47 @@ impl MailboxRegs {
         !accepted.contains(&access)
     }
 
+    /// Returns `true` if the current requester is a valid requester, which is
+    /// what the RTL requires to store a write to `MBOX_CMD`, `MBOX_DLEN`,
+    /// `MBOX_DATAIN` and `MBOX_EXECUTE` (`swwe = valid_requester`):
+    ///
+    /// - the microcontroller if it holds the lock, or in `EXECUTE_UC`
+    /// - the SoC agent that holds the lock
+    fn valid_requester(&self) -> bool {
+        let context = &self.state_machine.context;
+        if context.locked == 0 {
+            return false;
+        }
+        match self.requester {
+            MailboxRequester::Caliptra => {
+                context.user == MailboxRequester::Caliptra
+                    || matches!(self.state_machine.state(), States::ExecUc)
+            }
+            soc => context.user == soc,
+        }
+    }
+
+    /// Returns `true` if the current requester is a valid receiver, which is
+    /// what the RTL requires to store a write to `MBOX_STATUS`
+    /// (`swwe = valid_receiver`):
+    ///
+    /// - the microcontroller in `EXECUTE_UC`
+    /// - a SoC agent in `EXECUTE_SOC`. If a SoC agent holds the lock it has to
+    ///   be that agent.
+    fn valid_receiver(&self) -> bool {
+        let context = &self.state_machine.context;
+        if context.locked == 0 {
+            return false;
+        }
+        match (self.requester, self.state_machine.state()) {
+            (MailboxRequester::Caliptra, States::ExecUc) => true,
+            (MailboxRequester::SocUser(_), States::ExecSoc) => {
+                context.user == MailboxRequester::Caliptra || context.user == self.requester
+            }
+            _ => false,
+        }
+    }
+
     /// Moves the FSM to `MBOX_ERROR` if it does not accept `access` (see
     /// [`Self::fsm_rejects`]) and returns true in that case. Only a force unlock
     /// from Caliptra (`MBOX_UNLOCK` written by the microcontroller) leaves `MBOX_ERROR`.
@@ -413,6 +454,9 @@ impl MailboxRegs {
             self.state_machine.context.cmd = val;
             return Ok(());
         }
+        if !self.valid_requester() {
+            return Ok(());
+        }
         let _ = self.state_machine.process_event(Events::CmdWrite(Cmd(val)));
         Ok(())
     }
@@ -429,6 +473,9 @@ impl MailboxRegs {
             self.state_machine.context.dlen = val;
             return Ok(());
         }
+        if !self.valid_requester() {
+            return Ok(());
+        }
         let _ = self
             .state_machine
             .process_event(Events::DlenWrite(DataLength(val)));
@@ -442,7 +489,7 @@ impl MailboxRegs {
 
     // Todo: Implement write din callback fn
     pub fn write_din(&mut self, _size: RvSize, val: RvData) -> Result<(), BusError> {
-        if self.reject(Access::DataIn) {
+        if self.reject(Access::DataIn) || !self.valid_requester() {
             return Ok(());
         }
         let _ = self
@@ -507,6 +554,10 @@ impl MailboxRegs {
     // Todo: Implement write status callback fn
     pub fn write_status(&mut self, _size: RvSize, val: RvData) -> Result<(), BusError> {
         if self.reject(Access::Status) {
+            return Ok(());
+        }
+        // The RTL only stores the write of a valid receiver.
+        if !self.valid_receiver() {
             return Ok(());
         }
         // Send event to state machine.
@@ -1045,8 +1096,6 @@ mod tests {
         // Write an additional DWORD. This should be a no-op.
         uc_regs.datain().write(|_| 0xDEADBEEF);
 
-        uc_regs.status().write(|w| w.status(|w| w.data_ready()));
-
         uc_regs.execute().write(|w| w.execute(true));
 
         assert!(matches!(
@@ -1056,7 +1105,7 @@ mod tests {
 
         assert_eq!(
             u32::from(uc_regs.status().read()),
-            (Status::STATUS::DATA_READY + Status::MBOX_FSM_PS::MBOX_EXECUTE_SOC).value
+            (Status::STATUS::CMD_BUSY + Status::MBOX_FSM_PS::MBOX_EXECUTE_SOC).value
         );
 
         assert_eq!(uc_regs.cmd().read(), 0x55);
@@ -1327,21 +1376,34 @@ mod tests {
     fn test_ooo_access_by_other_agents_is_not_a_protocol_error() {
         let (mut caliptra, _soc) = soc_owned_mailbox(Stage::Locked);
 
+        // Neither the FSM nor the registers of the lock owner change.
+        let assert_unchanged = |regs: &SocRegs| {
+            let status = regs.status().read();
+            assert!(status.mbox_fsm_ps().mbox_rdy_for_cmd());
+            assert!(status.status().cmd_busy());
+            assert_eq!(regs.cmd().read(), 0);
+            assert_eq!(regs.dlen().read(), 0);
+            assert!(!regs.execute().read().execute());
+        };
+
         let mut other = caliptra.as_external(MailboxRequester::SocUser(2));
         let other_regs = other.regs();
+        other_regs.cmd().write(|_| OOO_CMD);
         other_regs.dlen().write(|_| SOC_DLEN);
         other_regs.datain().write(|_| 1);
         other_regs.execute().write(|w| w.execute(true));
         other_regs.status().write(|w| w.status(|w| w.cmd_failure()));
         other_regs.unlock().write(|w| w.unlock(true));
-        let _ = other_regs.dataout().read();
-        assert!(other_regs.status().read().mbox_fsm_ps().mbox_rdy_for_cmd());
+        assert_eq!(other_regs.dataout().read(), 0);
+        assert_unchanged(&other_regs);
 
         let uc_regs = caliptra.regs();
+        uc_regs.cmd().write(|_| OOO_CMD);
         uc_regs.dlen().write(|_| SOC_DLEN);
         uc_regs.datain().write(|_| 1);
+        uc_regs.status().write(|w| w.status(|w| w.cmd_failure()));
         let _ = uc_regs.dataout().read();
-        assert!(uc_regs.status().read().mbox_fsm_ps().mbox_rdy_for_cmd());
+        assert_unchanged(&other_regs);
     }
 
     /// Same for a mailbox locked by the Caliptra microcontroller itself.
