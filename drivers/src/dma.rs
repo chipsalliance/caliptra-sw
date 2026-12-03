@@ -673,6 +673,20 @@ impl<'a> DmaRecovery<'a> {
 
     #[cfg(feature = "rom")]
     pub fn recovery_reason_from_firmware_verification_error(err: CaliptraError) -> u32 {
+        u32::from(Self::compact_firmware_recovery_reason(err))
+    }
+
+    // Keep the byte result out of line so the ROM lookup table stays byte-sized.
+    #[cfg(feature = "rom")]
+    #[inline(never)]
+    fn compact_firmware_recovery_reason(err: CaliptraError) -> u8 {
+        const fn code(value: u32) -> u8 {
+            let [result, 0, 0, 0] = value.to_le_bytes() else {
+                panic!("recovery reason exceeds one byte");
+            };
+            result
+        }
+
         match err {
             CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_INVALID
             | CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_FAILURE
@@ -688,11 +702,11 @@ impl<'a> DmaRecovery<'a> {
             | CaliptraError::IMAGE_VERIFIER_ERR_MLDSA_VENDOR_PUB_KEY_READ_FAILED
             | CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_PUB_KEY_DIGEST_MISMATCH
             | CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_DIGEST_MISMATCH => {
-                Self::RECOVERY_REASON_VENDOR_KEY_INVALID
+                const { code(Self::RECOVERY_REASON_VENDOR_KEY_INVALID) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_PUB_KEY_REVOKED
             | CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_REVOKED => {
-                Self::RECOVERY_REASON_VENDOR_KEY_REVOKED
+                const { code(Self::RECOVERY_REASON_VENDOR_KEY_REVOKED) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_VERIFY_FAILURE
             | CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_SIGNATURE_INVALID
@@ -704,14 +718,14 @@ impl<'a> DmaRecovery<'a> {
             | CaliptraError::IMAGE_VERIFIER_ERR_MLDSA_VENDOR_SIG_READ_FAILED
             | CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_MLDSA_VERIFY_FAILURE
             | CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_MLDSA_SIGNATURE_INVALID => {
-                Self::RECOVERY_REASON_VENDOR_SIGNATURE_INVALID
+                const { code(Self::RECOVERY_REASON_VENDOR_SIGNATURE_INVALID) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_OWNER_PUB_KEY_DIGEST_FAILURE
             | CaliptraError::IMAGE_VERIFIER_ERR_OWNER_PUB_KEY_DIGEST_MISMATCH
             | CaliptraError::IMAGE_VERIFIER_ERR_OWNER_ECC_PUB_KEY_INVALID_ARG
             | CaliptraError::IMAGE_VERIFIER_ERR_LMS_OWNER_PUB_KEY_INVALID
             | CaliptraError::IMAGE_VERIFIER_ERR_MLDSA_OWNER_PUB_KEY_READ_FAILED => {
-                Self::RECOVERY_REASON_OWNER_KEY_INVALID
+                const { code(Self::RECOVERY_REASON_OWNER_KEY_INVALID) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_OWNER_ECC_VERIFY_FAILURE
             | CaliptraError::IMAGE_VERIFIER_ERR_OWNER_ECC_SIGNATURE_INVALID
@@ -722,7 +736,7 @@ impl<'a> DmaRecovery<'a> {
             | CaliptraError::IMAGE_VERIFIER_ERR_MLDSA_OWNER_SIG_READ_FAILED
             | CaliptraError::IMAGE_VERIFIER_ERR_OWNER_MLDSA_VERIFY_FAILURE
             | CaliptraError::IMAGE_VERIFIER_ERR_OWNER_MLDSA_SIGNATURE_INVALID => {
-                Self::RECOVERY_REASON_OWNER_SIGNATURE_INVALID
+                const { code(Self::RECOVERY_REASON_OWNER_SIGNATURE_INVALID) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_FMC_DIGEST_FAILURE
             | CaliptraError::IMAGE_VERIFIER_ERR_FMC_DIGEST_MISMATCH
@@ -731,16 +745,16 @@ impl<'a> DmaRecovery<'a> {
             | CaliptraError::IMAGE_VERIFIER_ERR_TOC_DIGEST_FAILURE
             | CaliptraError::IMAGE_VERIFIER_ERR_TOC_DIGEST_MISMATCH
             | CaliptraError::IMAGE_VERIFIER_ERR_HEADER_DIGEST_FAILURE => {
-                Self::RECOVERY_REASON_FIRMWARE_IMAGE_DIGEST_MISMATCH
+                const { code(Self::RECOVERY_REASON_FIRMWARE_IMAGE_DIGEST_MISMATCH) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_GREATER_THAN_MAX_SUPPORTED => {
-                Self::RECOVERY_REASON_FIRMWARE_VERSION_INVALID
+                const { code(Self::RECOVERY_REASON_FIRMWARE_VERSION_INVALID) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_LESS_THAN_FUSE => {
-                Self::RECOVERY_REASON_ANTI_ROLLBACK_FAILURE
+                const { code(Self::RECOVERY_REASON_ANTI_ROLLBACK_FAILURE) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_DEBUG_IMAGE_NOT_ALLOWED => {
-                Self::RECOVERY_REASON_DEBUG_IMAGE_NOT_ALLOWED
+                const { code(Self::RECOVERY_REASON_DEBUG_IMAGE_NOT_ALLOWED) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_INVALID_PQC_KEY_TYPE_IN_FUSE
             | CaliptraError::IMAGE_VERIFIER_ERR_PQC_KEY_TYPE_INVALID
@@ -749,7 +763,7 @@ impl<'a> DmaRecovery<'a> {
             | CaliptraError::IMAGE_VERIFIER_ERR_PQC_KEY_DESCRIPTOR_TYPE_MISMATCH
             | CaliptraError::IMAGE_VERIFIER_ERR_PQC_KEY_DESCRIPTOR_INVALID_HASH_COUNT
             | CaliptraError::IMAGE_VERIFIER_ERR_PQC_KEY_DESCRIPTOR_HASH_COUNT_GT_MAX => {
-                Self::RECOVERY_REASON_PQC_CONFIGURATION_INVALID
+                const { code(Self::RECOVERY_REASON_PQC_CONFIGURATION_INVALID) }
             }
             CaliptraError::IMAGE_VERIFIER_ERR_TOC_ENTRY_COUNT_INVALID
             | CaliptraError::IMAGE_VERIFIER_ERR_FMC_RUNTIME_OVERLAP
@@ -775,9 +789,9 @@ impl<'a> DmaRecovery<'a> {
             | CaliptraError::IMAGE_VERIFIER_ERR_UPDATE_RESET_FMC_LOAD_ADDR_MISMATCH
             | CaliptraError::IMAGE_VERIFIER_ERR_FMC_ENTRY_POINT_NOT_AT_LOAD_ADDR
             | CaliptraError::IMAGE_VERIFIER_ERR_RUNTIME_ENTRY_POINT_NOT_AT_LOAD_ADDR => {
-                Self::RECOVERY_REASON_FIRMWARE_IMAGE_LAYOUT_INVALID
+                const { code(Self::RECOVERY_REASON_FIRMWARE_IMAGE_LAYOUT_INVALID) }
             }
-            _ => Self::RECOVERY_REASON_CORRUPTED_CRITICAL_DATA,
+            _ => const { code(Self::RECOVERY_REASON_CORRUPTED_CRITICAL_DATA) },
         }
     }
 
