@@ -734,6 +734,9 @@ fn test_uc_to_soc_error_state() {
     // Wait for the test-case to force unlock the mailbox
     model.step_until(|m| m.soc_mbox().status().read().mbox_fsm_ps().mbox_idle());
 
+    // The force unlock also must clear `execute` (see soc_ifc/rtl/mbox.sv:705@a2192d9)
+    assert!(!model.soc_mbox().execute().read().execute());
+
     let _txn = model.wait_for_mailbox_receive().unwrap();
     model.soc_mbox().execute().write(|w| w.execute(true));
 
