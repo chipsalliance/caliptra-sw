@@ -1002,9 +1002,15 @@ PcrValue is defined as u8[48]
 | PCRs               | PcrValue[32] | Values of all PCRs.
 | nonce              | u8[32]       | Return the nonce used as input for convenience.
 | reset\_ctrs        | u32[32]      | Reset counters for all PCRs.
-| digest             | u8[48]       | Return the lower 48 bytes of SHA2-512 digest over the PCR values and the nonce.
+| digest             | u8[48]       | Return the lower 48 bytes of SHA2-512 digest over the PCR values and the nonce. See note below.
 | signature\_r       | u8[48]       | ECC P-384 R portion of the signature over the `ecc_digest`. </br> The FMC Alias ECC P-384 private key stored in Key Vault slot 7 is utilized for the signing operation.
 | signature\_s       | u8[48]       | ECC P-384 S portion of the signature over the `ecc_digest`.
+
+**Hashed data:** The SHA2-512 input is the 32 PCR values as returned in `PCRs`,
+PCR0 first, followed by the nonce with its eight 4-byte words in reverse order.
+The bytes within each word keep their order. For example, for the nonce
+`00 01 02 03  04 05 06 07  ...  1C 1D 1E 1F`, the 32 bytes hashed after the PCRs
+are `1C 1D 1E 1F  18 19 1A 1B  ...  04 05 06 07  00 01 02 03`.
 
 ### QUOTE\_PCRS\_MLDSA87
 
@@ -1041,7 +1047,8 @@ reversed order, and (2) the bytes within each word are reversed. For example, if
 the mailbox response contains `P4 P3 P2 P1  ...  18 07 F6 E5  D4 C3 B2 A1`.
 
 To **independently recompute** this digest from PCR values and nonce, compute the
-SHA2-512 hash, then apply two steps:
+SHA2-512 hash over the same data as [QUOTE_PCRS_ECC384](#quote_pcrs_ecc384)
+(the nonce is hashed with its 4-byte words in reverse order), then apply two steps:
 
 ```
 openssl dgst -sha512 output (64 bytes, shown as 16 four-byte groups):
