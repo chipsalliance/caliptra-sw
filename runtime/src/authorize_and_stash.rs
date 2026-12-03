@@ -127,6 +127,10 @@ impl AuthorizeAndStashCmd {
         if source == ImageHashSource::Invalid {
             Err(CaliptraError::RUNTIME_AUTH_AND_STASH_UNSUPPORTED_IMAGE_SOURCE)?;
         }
+        // Hashing the image over DMA needs the SHA accelerator.
+        if source != ImageHashSource::InRequest {
+            drivers.end_sha_dma_stream();
+        }
 
         let persistent_data = drivers.persistent_data.get();
         let dma_image = DmaRecovery::new(

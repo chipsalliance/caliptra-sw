@@ -24,7 +24,12 @@ pub fn handle_fatal_error(code: u32) -> ! {
         KeyVault::zeroize();
 
         // Lock the SHA Accelerator.
+        #[cfg(not(feature = "runtime"))]
         Sha2_512_384Acc::lock();
+        // A CM_SHA_DMA_INIT stream holds the lock for Caliptra's DMA, which
+        // the uC cannot release; waiting for it would hang here.
+        #[cfg(feature = "runtime")]
+        Sha2_512_384Acc::lock_unless_held_by_dma();
 
         // Stop the watchdog timer.
         // Note: This is an idempotent operation.
