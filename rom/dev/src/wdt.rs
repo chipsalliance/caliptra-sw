@@ -37,8 +37,9 @@ pub fn start_wdt(soc_ifc: &mut SocIfc) {
             wdt_timeout_cycles = 1;
         }
         cprintln!(
-            "[state] Starting the WD Timer {} cycles",
-            wdt_timeout_cycles
+            "[state] Starting the WD Timer 0x{:08x}{:08x} cycles",
+            (wdt_timeout_cycles >> 32) as u32,
+            wdt_timeout_cycles as u32
         );
         caliptra_common::wdt::start_wdt(
             soc_ifc,
