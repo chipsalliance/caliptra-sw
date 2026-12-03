@@ -29,52 +29,31 @@ impl InitDevIdCsrTbsMlDsa87 {
     const SUBJECT_SN_LEN: usize = 64usize;
     const UEID_LEN: usize = 17usize;
     pub const TBS_TEMPLATE_LEN: usize = 2853usize;
-    const TBS_TEMPLATE_BEFORE_KEY: [u8; Self::PUBLIC_KEY_OFFSET] = [
-        48u8, 130u8, 11u8, 33u8, 2u8, 1u8, 0u8, 48u8, 113u8, 49u8, 36u8, 48u8, 34u8, 6u8, 3u8,
-        85u8, 4u8, 3u8, 12u8, 27u8, 67u8, 97u8, 108u8, 105u8, 112u8, 116u8, 114u8, 97u8, 32u8,
-        50u8, 46u8, 49u8, 32u8, 77u8, 108u8, 68u8, 115u8, 97u8, 56u8, 55u8, 32u8, 73u8, 68u8,
-        101u8, 118u8, 73u8, 68u8, 49u8, 73u8, 48u8, 71u8, 6u8, 3u8, 85u8, 4u8, 5u8, 19u8, 64u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 48u8, 130u8, 10u8, 50u8, 48u8, 11u8, 6u8, 9u8, 96u8, 134u8, 72u8,
-        1u8, 101u8, 3u8, 4u8, 3u8, 19u8, 3u8, 130u8, 10u8, 33u8, 0u8,
-    ];
-    const TBS_TEMPLATE_AFTER_KEY_LEN: usize =
-        Self::TBS_TEMPLATE_LEN - Self::PUBLIC_KEY_OFFSET - Self::PUBLIC_KEY_LEN;
-    const TBS_TEMPLATE_AFTER_KEY: [u8; Self::TBS_TEMPLATE_AFTER_KEY_LEN] = [
-        160u8, 115u8, 48u8, 113u8, 6u8, 9u8, 42u8, 134u8, 72u8, 134u8, 247u8, 13u8, 1u8, 9u8, 14u8,
-        49u8, 100u8, 48u8, 98u8, 48u8, 18u8, 6u8, 3u8, 85u8, 29u8, 19u8, 1u8, 1u8, 255u8, 4u8, 8u8,
-        48u8, 6u8, 1u8, 1u8, 255u8, 2u8, 1u8, 7u8, 48u8, 14u8, 6u8, 3u8, 85u8, 29u8, 15u8, 1u8,
-        1u8, 255u8, 4u8, 4u8, 3u8, 2u8, 2u8, 4u8, 48u8, 31u8, 6u8, 6u8, 103u8, 129u8, 5u8, 5u8,
-        4u8, 4u8, 4u8, 21u8, 48u8, 19u8, 4u8, 17u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 48u8, 27u8, 6u8, 3u8, 85u8, 29u8,
-        37u8, 4u8, 20u8, 48u8, 18u8, 6u8, 7u8, 103u8, 129u8, 5u8, 5u8, 4u8, 100u8, 6u8, 6u8, 7u8,
-        103u8, 129u8, 5u8, 5u8, 4u8, 100u8, 12u8,
+    const TBS_TEMPLATE_LZ4: &'static [u8] = &[
+        127u8, 48u8, 130u8, 11u8, 33u8, 2u8, 1u8, 0u8, 132u8, 1u8, 15u8, 28u8, 73u8, 133u8, 1u8,
+        31u8, 95u8, 1u8, 0u8, 44u8, 73u8, 48u8, 130u8, 10u8, 50u8, 76u8, 1u8, 95u8, 3u8, 130u8,
+        10u8, 33u8, 0u8, 86u8, 0u8, 45u8, 15u8, 1u8, 0u8, 255u8, 255u8, 255u8, 255u8, 255u8, 255u8,
+        255u8, 255u8, 255u8, 214u8, 15u8, 17u8, 11u8, 0u8, 15u8, 237u8, 11u8, 0u8, 31u8, 7u8,
+        116u8, 12u8, 13u8, 14u8, 142u8, 10u8, 14u8, 31u8, 12u8, 16u8, 6u8, 9u8, 0u8, 80u8, 5u8,
+        5u8, 4u8, 100u8, 12u8,
     ];
     #[cfg(test)]
     const TBS_TEMPLATE: [u8; Self::TBS_TEMPLATE_LEN] = {
-        let mut result = [0x5F_u8; Self::TBS_TEMPLATE_LEN];
-        let before = Self::TBS_TEMPLATE_BEFORE_KEY;
-        let after = Self::TBS_TEMPLATE_AFTER_KEY;
-        let mut i = 0;
-        while i < before.len() {
-            result[i] = before[i];
-            i += 1;
-        }
-        i = 0;
-        while i < after.len() {
-            result[Self::PUBLIC_KEY_OFFSET + Self::PUBLIC_KEY_LEN + i] = after[i];
-            i += 1;
-        }
+        let mut result = [0u8; Self::TBS_TEMPLATE_LEN];
+        crate::lz4::decompress(
+            Self::TBS_TEMPLATE_LZ4,
+            crate::lz4::dicts::ROM_DICT,
+            &mut result,
+        );
         result
     };
     pub fn new(params: &InitDevIdCsrTbsMlDsa87Params) -> Self {
-        let mut tbs = [0x5F_u8; Self::TBS_TEMPLATE_LEN];
-        tbs[..Self::PUBLIC_KEY_OFFSET].copy_from_slice(&Self::TBS_TEMPLATE_BEFORE_KEY);
-        tbs[Self::PUBLIC_KEY_OFFSET + Self::PUBLIC_KEY_LEN..]
-            .copy_from_slice(&Self::TBS_TEMPLATE_AFTER_KEY);
+        let mut tbs = [0u8; Self::TBS_TEMPLATE_LEN];
+        crate::lz4::decompress(
+            Self::TBS_TEMPLATE_LZ4,
+            crate::lz4::dicts::ROM_DICT,
+            &mut tbs,
+        );
         let mut template = Self { tbs };
         template.apply(params);
         template
