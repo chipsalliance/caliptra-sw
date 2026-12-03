@@ -52,7 +52,7 @@ impl ClearKeyCacheCmd {
         dma_encryption_engine.clear_ctrl();
 
         // Check if the encryption engine is ready
-        dma_encryption_engine.check_ready()?;
+        dma_encryption_engine.check_ready(soc_ifc, cmd_mtimeout)?;
 
         // Write Zeroization command
         dma_encryption_engine.execute_zeroization_command();
