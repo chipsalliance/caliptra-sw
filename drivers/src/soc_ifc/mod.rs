@@ -24,6 +24,7 @@ use crate::{memory_layout, FuseBank};
 
 pub type Lifecycle = DeviceLifecycleE;
 
+#[cfg_attr(all(target_arch = "riscv32", feature = "rom"), inline(never))]
 pub fn report_boot_status(val: u32) {
     let mut soc_ifc = unsafe { soc_ifc::SocIfcReg::new() };
 

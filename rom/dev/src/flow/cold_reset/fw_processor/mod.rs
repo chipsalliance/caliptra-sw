@@ -746,80 +746,36 @@ impl FirmwareProcessor {
         log: &mut FuseLogArray,
         log_info: &ImageVerificationLogInfo,
     ) -> CaliptraResult<()> {
-        // Log VendorPubKeyIndex
-        log_fuse_data(
-            log,
-            FuseLogEntryId::VendorEccPubKeyIndex,
-            log_info.vendor_ecc_pub_key_idx.as_bytes(),
-        )?;
-
-        // Log VendorPubKeyRevocation
-        log_fuse_data(
-            log,
-            FuseLogEntryId::VendorEccPubKeyRevocation,
-            log_info
-                .fuse_vendor_ecc_pub_key_revocation
-                .bits()
-                .as_bytes(),
-        )?;
-
-        // Log cold-boot FW SVN
-        log_fuse_data(
-            log,
-            FuseLogEntryId::ColdBootFwSvn,
-            log_info.fw_log_info.manifest_svn.as_bytes(),
-        )?;
-
-        // Log ManifestReserved0
-        log_fuse_data(
-            log,
-            FuseLogEntryId::ManifestReserved0,
-            log_info.fw_log_info.reserved.as_bytes(),
-        )?;
-
-        // Log DeprecatedFuseFmcSvn (which is now the same as FuseFwSvn)
+        let fw = &log_info.fw_log_info;
+        // Preserve the legacy duplicate SVN entry and log order.
         #[allow(deprecated)]
-        log_fuse_data(
-            log,
-            FuseLogEntryId::_DeprecatedFuseFmcSvn,
-            log_info.fw_log_info.fuse_svn.as_bytes(),
-        )?;
-
-        // Log ManifestFwSvn
-        log_fuse_data(
-            log,
-            FuseLogEntryId::ManifestFwSvn,
-            log_info.fw_log_info.manifest_svn.as_bytes(),
-        )?;
-
-        // Log ManifestReserved1
-        log_fuse_data(
-            log,
-            FuseLogEntryId::ManifestReserved1,
-            log_info.fw_log_info.reserved.as_bytes(),
-        )?;
-
-        // Log FuseFwSvn
-        log_fuse_data(
-            log,
-            FuseLogEntryId::FuseFwSvn,
-            log_info.fw_log_info.fuse_svn.as_bytes(),
-        )?;
-
-        // Log VendorPqcPubKeyIndex
-        log_fuse_data(
-            log,
-            FuseLogEntryId::VendorPqcPubKeyIndex,
-            log_info.vendor_pqc_pub_key_idx.as_bytes(),
-        )?;
-
-        // Log VendorPqcPubKeyRevocation
-        log_fuse_data(
-            log,
-            FuseLogEntryId::VendorPqcPubKeyRevocation,
-            log_info.fuse_vendor_pqc_pub_key_revocation.as_bytes(),
-        )?;
-
+        let entries = [
+            (
+                FuseLogEntryId::VendorEccPubKeyIndex,
+                log_info.vendor_ecc_pub_key_idx,
+            ),
+            (
+                FuseLogEntryId::VendorEccPubKeyRevocation,
+                log_info.fuse_vendor_ecc_pub_key_revocation.bits(),
+            ),
+            (FuseLogEntryId::ColdBootFwSvn, fw.manifest_svn),
+            (FuseLogEntryId::ManifestReserved0, fw.reserved),
+            (FuseLogEntryId::_DeprecatedFuseFmcSvn, fw.fuse_svn),
+            (FuseLogEntryId::ManifestFwSvn, fw.manifest_svn),
+            (FuseLogEntryId::ManifestReserved1, fw.reserved),
+            (FuseLogEntryId::FuseFwSvn, fw.fuse_svn),
+            (
+                FuseLogEntryId::VendorPqcPubKeyIndex,
+                log_info.vendor_pqc_pub_key_idx,
+            ),
+            (
+                FuseLogEntryId::VendorPqcPubKeyRevocation,
+                log_info.fuse_vendor_pqc_pub_key_revocation,
+            ),
+        ];
+        for (id, value) in entries {
+            log_fuse_data(log, id, value.as_bytes())?;
+        }
         Ok(())
     }
 
