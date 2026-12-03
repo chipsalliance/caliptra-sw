@@ -1,12 +1,12 @@
 // Licensed under the Apache-2.0 license
 
-use crate::common::{assert_error, run_rt_test, RuntimeTestArgs};
+use crate::common::{assert_error, run_rt_test, start_rt_test_pqc_model, RuntimeTestArgs};
 use crate::test_activate_firmware::TEST_SRAM_BASE;
 use caliptra_api::{
     mailbox::{
         CmHashAlgorithm, CmShaDmaFinalReq, CmShaDmaInitReq, CmShaDmaReq, CmShaDmaResp,
-        CmShaDmaUpdateReq, CommandId, MailboxReq, MailboxReqHeader, MailboxRespHeader,
-        MailboxRespHeaderVarSize, ResponseVarSize,
+        CmShaDmaUpdateReq, CommandId, FirmwareVerifyResp, FirmwareVerifyResult, MailboxReq,
+        MailboxReqHeader, MailboxRespHeader, MailboxRespHeaderVarSize, ResponseVarSize,
     },
     SocManager,
 };
@@ -14,6 +14,7 @@ use caliptra_builder::ImageOptions;
 use caliptra_common::checksum::{calc_checksum, verify_checksum};
 use caliptra_error::CaliptraError;
 use caliptra_hw_model::{DefaultHwModel, HwModel, ModelError};
+use caliptra_image_types::FwVerificationPqcKeyType;
 use sha2::{Digest, Sha384, Sha512};
 use zerocopy::{FromBytes, IntoBytes};
 
@@ -632,6 +633,143 @@ fn test_cm_sha_dma_stream_ended_by_firmware_update() {
     model.step_until_ready_for_runtime();
 
     // The stream ended and released the accelerator.
+    let err = stream_final(&mut model, 0, 0).unwrap_err();
+    assert_error(&mut model, CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM, err);
+    assert_digest(&mut model, CmHashAlgorithm::Sha384, a_addr, &a);
+}
+
+/// Send a request without a payload (SELF_TEST_START, SHUTDOWN, ...).
+fn send_header_only(model: &mut DefaultHwModel, cmd: CommandId) -> Result<Vec<u8>, ModelError> {
+    let cmd = u32::from(cmd);
+    let req = MailboxReqHeader {
+        chksum: calc_checksum(cmd, &[]),
+    };
+    model
+        .mailbox_execute(cmd, req.as_bytes())
+        .map(|resp| resp.unwrap_or_default())
+}
+
+/// Wait until a self-test has run, and check that it passed.
+fn wait_for_self_test(model: &mut DefaultHwModel) {
+    model.step_until_or_timeout("self-test completion", 20_000_000, |m| {
+        (m.cpu_halted() && m.output().peek().contains("[kat] --"))
+            || m.soc_ifc().cptra_fw_error_fatal().read() != 0
+    });
+    assert_eq!(model.soc_ifc().cptra_fw_error_fatal().read(), 0);
+    model.output().take(usize::MAX);
+}
+
+// While a stream is open, Caliptra's DMA holds the SHA accelerator lock,
+// which the uC can neither take nor release. Anything else that needs the
+// accelerator must end the stream first.
+
+#[cfg_attr(
+    any(
+        feature = "verilator",
+        feature = "fpga_realtime",
+        feature = "fpga_subsystem"
+    ),
+    ignore
+)]
+#[test]
+fn test_cm_sha_dma_stream_ended_by_self_test() {
+    let mut model = subsystem_model();
+    let ((a_addr, a), _) = staged_regions(&mut model);
+    model.output().take(usize::MAX);
+
+    stream_init(&mut model, CmHashAlgorithm::Sha384, a_addr, a.len() as u32).unwrap();
+    // The SHA accelerator KAT would fail if the stream still held the lock.
+    send_header_only(&mut model, CommandId::SELF_TEST_START).unwrap();
+    wait_for_self_test(&mut model);
+    send_header_only(&mut model, CommandId::SELF_TEST_GET_RESULTS).unwrap();
+
+    let err = stream_final(&mut model, 0, 0).unwrap_err();
+    assert_error(&mut model, CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM, err);
+    assert_digest(&mut model, CmHashAlgorithm::Sha384, a_addr, &a);
+}
+
+#[cfg_attr(
+    any(
+        feature = "verilator",
+        feature = "fpga_realtime",
+        feature = "fpga_subsystem"
+    ),
+    ignore
+)]
+#[test]
+fn test_cm_sha_dma_stream_defers_autonomous_self_test() {
+    // An autonomous self-test is due after every command.
+    let mut model = run_rt_test(RuntimeTestArgs {
+        subsystem_mode: true,
+        rom_callback: Some(Box::new(|m| m.set_generic_input_wires(&[0, 1 | (1 << 1)]))),
+        ..Default::default()
+    });
+    model.step_until(|m| m.soc_mbox().status().read().mbox_fsm_ps().mbox_idle());
+    let ((a_addr, a), (b_addr, b)) = staged_regions(&mut model);
+    wait_for_self_test(&mut model);
+
+    for algorithm in ALGORITHMS {
+        stream_init(&mut model, algorithm, a_addr, a.len() as u32).unwrap();
+        for _ in 0..10_000 {
+            model.step();
+        }
+        assert!(!model.output().peek().contains("[kat] ++"));
+        assert_eq!(model.soc_ifc().cptra_fw_error_fatal().read(), 0);
+
+        let resp = stream_final(&mut model, b_addr, b.len() as u32).unwrap();
+        assert_final_digest(&resp, algorithm, &[&a[..], &b[..]].concat());
+        wait_for_self_test(&mut model);
+    }
+}
+
+#[cfg_attr(any(feature = "verilator", feature = "fpga_realtime"), ignore)]
+#[test]
+fn test_cm_sha_dma_stream_ended_by_shutdown() {
+    let mut model = subsystem_model();
+    let ((a_addr, a), _) = staged_regions(&mut model);
+
+    stream_init(&mut model, CmHashAlgorithm::Sha384, a_addr, a.len() as u32).unwrap();
+    // SHUTDOWN waits for the SHA accelerator lock.
+    send_header_only(&mut model, CommandId::SHUTDOWN).unwrap();
+    assert_eq!(model.soc_ifc().cptra_fw_error_fatal().read(), 0);
+    let err = stream_final(&mut model, 0, 0).unwrap_err();
+    assert_eq!(
+        err,
+        ModelError::MailboxCmdFailed(CaliptraError::RUNTIME_SHUTDOWN.into())
+    );
+}
+
+#[cfg_attr(any(feature = "verilator", feature = "fpga_realtime"), ignore)]
+#[test]
+fn test_cm_sha_dma_stream_ended_by_firmware_verify() {
+    let (mut model, image_bundle) = start_rt_test_pqc_model(
+        RuntimeTestArgs {
+            subsystem_mode: true,
+            ..Default::default()
+        },
+        FwVerificationPqcKeyType::default(),
+    );
+    model.step_until(|m| m.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+    let ((a_addr, a), _) = staged_regions(&mut model);
+
+    stream_init(&mut model, CmHashAlgorithm::Sha384, a_addr, a.len() as u32).unwrap();
+    // The image verifier hashes the image with the SHA accelerator.
+    let resp = model
+        .mailbox_execute(
+            u32::from(CommandId::FIRMWARE_VERIFY),
+            &image_bundle.to_bytes().unwrap(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        FirmwareVerifyResp::read_from_bytes(resp.as_slice())
+            .unwrap()
+            .verify_result,
+        FirmwareVerifyResult::Success as u32
+    );
+
+    // FIRMWARE_VERIFY overwrote the staging area.
+    let ((a_addr, a), _) = staged_regions(&mut model);
     let err = stream_final(&mut model, 0, 0).unwrap_err();
     assert_error(&mut model, CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM, err);
     assert_digest(&mut model, CmHashAlgorithm::Sha384, a_addr, &a);

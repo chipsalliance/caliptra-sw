@@ -101,12 +101,12 @@ pub use csrng::{
     Csrng, HealthFailCounts as CsrngHealthFailCounts, Seed as CsrngSeed, MAX_SEED_WORDS,
 };
 pub use data_vault::{ColdResetEntries, DataVault, WarmResetEntries};
-#[cfg(feature = "runtime")]
-pub use dma::DmaShaStreamMode;
 pub use dma::{
     AesDmaMode, AxiAddr, Dma, DmaEncryptionEngine, DmaMmio, DmaOtpCtrl, DmaReadTarget,
     DmaReadTransaction, DmaRecovery, DmaWriteOrigin, DmaWriteTransaction,
 };
+#[cfg(feature = "runtime")]
+pub use dma::{DmaShaStream, DmaShaStreamMode};
 pub use doe::DeobfuscationEngine;
 pub use ecc384::{
     Ecc384, Ecc384PrivKeyIn, Ecc384PrivKeyOut, Ecc384PubKey, Ecc384Result, Ecc384Scalar,

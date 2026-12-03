@@ -1812,16 +1812,20 @@ were sent.
 
 The SHA accelerator holds the hash state, so there is no context and at most one
 stream is in progress:
-- `CM_SHA_DMA_INIT` locks the SHA accelerator, and it stays locked until
-  `CM_SHA_DMA_FINAL`. Meanwhile any other command that needs it fails, as
-  `CM_SHA_DMA` does with `DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED`. The stream is
-  not affected.
+- `CM_SHA_DMA_INIT` locks the SHA accelerator for Caliptra's DMA, and it stays
+  locked until `CM_SHA_DMA_FINAL`. Meanwhile `CM_SHA_DMA` fails with
+  `DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED`, and the stream is not affected.
 - A caller must end every stream with `CM_SHA_DMA_FINAL`. There is no timeout:
-  a stream that is never finished keeps the SHA accelerator locked until the
-  next `CM_SHA_DMA_INIT` or firmware update.
+  a stream that is never finished keeps the SHA accelerator locked until a
+  command below ends it.
 - `CM_SHA_DMA_INIT` while a stream is in progress ends that stream without a
   digest and starts a new one.
-- A firmware update ends a stream in progress without a digest.
+- These commands need the SHA accelerator, so they end a stream in progress
+  without a digest: `SELF_TEST_START`, `SHUTDOWN`, `FIRMWARE_VERIFY`,
+  `AUTHORIZE_AND_STASH` with an image hash read over DMA, and a firmware
+  update.
+- Autonomous self-tests wait until the stream ends.
+- A fatal error leaves the SHA accelerator locked by Caliptra's DMA until reset.
 - `CM_SHA_DMA_UPDATE` and `CM_SHA_DMA_FINAL` without a stream in progress fail
   with `RUNTIME_CM_SHA_DMA_NO_STREAM`.
 
