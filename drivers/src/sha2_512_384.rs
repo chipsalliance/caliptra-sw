@@ -316,16 +316,10 @@ impl Sha2_512_384 {
     ///
     /// * `Sha2DigestOp` - Object representing the digest operation
     pub fn sha384_digest_init(&mut self) -> CaliptraResult<Sha2DigestOp<'_, Sha384>> {
-        let op = Sha2DigestOp {
-            op: self.begin(),
-            state: Sha2DigestState::Init,
-            buf: [0u8; SHA512_BLOCK_BYTE_SIZE],
-            buf_idx: 0,
-            data_size: 0,
+        Ok(Sha2DigestOp {
+            inner: Sha2DigestInner::new(self.begin()),
             _phantom: core::marker::PhantomData,
-        };
-
-        Ok(op)
+        })
     }
 
     /// Initialize a fresh multi step digest operation, clearing previous hardware state.
@@ -334,16 +328,10 @@ impl Sha2_512_384 {
     ///
     /// * `Sha2DigestOp` - Object representing the digest operation
     pub fn sha512_digest_init(&mut self) -> CaliptraResult<Sha2DigestOp<'_, Sha512>> {
-        let op = Sha2DigestOp {
-            op: self.begin(),
-            state: Sha2DigestState::Init,
-            buf: [0u8; SHA512_BLOCK_BYTE_SIZE],
-            buf_idx: 0,
-            data_size: 0,
+        Ok(Sha2DigestOp {
+            inner: Sha2DigestInner::new(self.begin()),
             _phantom: core::marker::PhantomData,
-        };
-
-        Ok(op)
+        })
     }
 
     /// Calculate the SHA2-384 digest for specified data
@@ -479,8 +467,8 @@ enum Sha2DigestState {
     Final,
 }
 
-/// Multi step SHA-384 digest operation
-pub struct Sha2DigestOp<'a, V> {
+/// Non-generic state for multi-step SHA-384 / SHA-512 digest operations.
+struct Sha2DigestInner<'a> {
     /// Active SHA-512 operation guard (zeroizes hardware on Drop)
     op: ActiveOp<'a>,
 
@@ -495,13 +483,19 @@ pub struct Sha2DigestOp<'a, V> {
 
     /// Data size
     data_size: usize,
-
-    /// Phantom data to use the type parameter
-    _phantom: core::marker::PhantomData<V>,
 }
 
-impl<V> Sha2DigestOp<'_, V> {
-    /// Check if this the first digest operation
+impl<'a> Sha2DigestInner<'a> {
+    fn new(op: ActiveOp<'a>) -> Self {
+        Self {
+            op,
+            state: Sha2DigestState::Init,
+            buf: [0u8; SHA512_BLOCK_BYTE_SIZE],
+            buf_idx: 0,
+            data_size: 0,
+        }
+    }
+
     fn is_first(&self) -> bool {
         self.state == Sha2DigestState::Init
     }
@@ -510,16 +504,108 @@ impl<V> Sha2DigestOp<'_, V> {
         self.state == Sha2DigestState::Restore
     }
 
-    /// Reset internal buffer state
     fn reset_buf_state(&mut self) {
         self.buf.fill(0);
         self.buf_idx = 0;
         self.state = Sha2DigestState::Pending;
     }
 
+    #[inline(never)]
+    fn restore(&mut self, previous_size: usize, digest: &Array4x16) {
+        self.data_size = previous_size;
+
+        // restore the digest if we have processed more than a block of data
+        if self.data_size >= SHA512_BLOCK_BYTE_SIZE {
+            self.state = Sha2DigestState::Restore;
+            self.op.write_restore_digest(digest);
+        }
+    }
+
+    #[inline(never)]
+    fn save_buffer(&mut self, buffer: &mut [u8; SHA512_BLOCK_BYTE_SIZE]) -> CaliptraResult<usize> {
+        let len = self.buf_idx;
+
+        // PANIC-FREE: Following check optimizes the out of bounds
+        // panic in indexing the `buffer`
+        if self.buf_idx >= buffer.len() {
+            Err(CaliptraError::DRIVER_SHA2_512_384_INDEX_OUT_OF_BOUNDS)?;
+        }
+
+        buffer[..len].copy_from_slice(&self.buf[..len]);
+        Ok(self.data_size)
+    }
+
+    #[inline(never)]
+    fn update(&mut self, mode: ShaMode, data: &[u8]) -> CaliptraResult<()> {
+        if self.state == Sha2DigestState::Final {
+            return Err(CaliptraError::DRIVER_SHA2_512_384_INVALID_STATE_ERR);
+        }
+
+        if data.len() > SHA512_MAX_DATA_SIZE {
+            return Err(CaliptraError::DRIVER_SHA2_512_384_MAX_DATA_ERR);
+        }
+
+        for byte in data {
+            self.data_size += 1;
+
+            // PANIC-FREE: Following check optimizes the out of bounds
+            // panic in indexing the `buf`
+            if self.buf_idx >= self.buf.len() {
+                return Err(CaliptraError::DRIVER_SHA2_512_384_INDEX_OUT_OF_BOUNDS);
+            }
+
+            // Copy the data to the buffer
+            self.buf[self.buf_idx] = *byte;
+            self.buf_idx += 1;
+
+            // If the buffer is full calculate the digest of accumulated data
+            if self.buf_idx == self.buf.len() {
+                self.op
+                    .digest_block(mode, &self.buf, self.is_first(), false, self.is_restore())?;
+                self.reset_buf_state();
+            }
+        }
+
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn finalize_block(&mut self, mode: ShaMode) -> CaliptraResult<()> {
+        if self.state == Sha2DigestState::Final {
+            return Err(CaliptraError::DRIVER_SHA2_512_384_INVALID_STATE_ERR);
+        }
+
+        if self.buf_idx > self.buf.len() {
+            return Err(CaliptraError::DRIVER_SHA2_512_384_INVALID_SLICE);
+        }
+
+        // Calculate the digest of the final block
+        let buf = &self.buf[..self.buf_idx];
+        self.op.digest_partial_block(
+            mode,
+            buf,
+            self.is_first(),
+            self.data_size,
+            self.is_restore(),
+        )?;
+
+        self.state = Sha2DigestState::Final;
+        Ok(())
+    }
+}
+
+/// Multi step SHA-384 digest operation
+pub struct Sha2DigestOp<'a, V> {
+    inner: Sha2DigestInner<'a>,
+
+    /// Phantom data to use the type parameter
+    _phantom: core::marker::PhantomData<V>,
+}
+
+impl<V> Sha2DigestOp<'_, V> {
     /// Read the intermediate SHA-512 state from hardware without finalizing.
     pub fn read_intermediate_digest(&mut self) -> Array4x16 {
-        self.op.sha512_read_digest()
+        self.inner.op.sha512_read_digest()
     }
 }
 
@@ -531,7 +617,7 @@ impl<'a> Sha2DigestOpTrait<'a, Sha384> for Sha2DigestOp<'a, Sha384> {
     }
 
     fn read_digest(&mut self) -> Self::DigestType {
-        self.op.sha384_read_digest()
+        self.inner.op.sha384_read_digest()
     }
 
     fn as_digest_op(&mut self) -> &mut Sha2DigestOp<'a, Sha384> {
@@ -547,7 +633,7 @@ impl<'a> Sha2DigestOpTrait<'a, Sha512> for Sha2DigestOp<'a, Sha512> {
     }
 
     fn read_digest(&mut self) -> Self::DigestType {
-        self.op.sha512_read_digest()
+        self.inner.op.sha512_read_digest()
     }
 
     fn as_digest_op(&mut self) -> &mut Sha2DigestOp<'a, Sha512> {
@@ -559,28 +645,8 @@ fn finalize_op<'a, V, T: Sha2DigestOpTrait<'a, V>>(
     op: &mut T,
     digest: &mut T::DigestType,
 ) -> CaliptraResult<()> {
-    let this = op.as_digest_op();
-    if this.state == Sha2DigestState::Final {
-        return Err(CaliptraError::DRIVER_SHA2_512_384_INVALID_STATE_ERR);
-    }
-
-    if this.buf_idx > this.buf.len() {
-        return Err(CaliptraError::DRIVER_SHA2_512_384_INVALID_SLICE);
-    }
-
-    // Calculate the digest of the final block
-    let buf = &this.buf[..this.buf_idx];
-    this.op.digest_partial_block(
-        T::sha_mode(),
-        buf,
-        this.is_first(),
-        this.data_size,
-        this.is_restore(),
-    )?;
-
-    this.state = Sha2DigestState::Final;
+    op.as_digest_op().inner.finalize_block(T::sha_mode())?;
     *digest = op.read_digest();
-
     Ok(())
 }
 
@@ -605,71 +671,18 @@ pub trait Sha2DigestOpTrait<'a, V>: Sized {
         digest: &Array4x16,
         buffer: &[u8],
     ) -> CaliptraResult<()> {
-        let this = self.as_digest_op();
-        this.data_size = previous_size;
-
-        // restore the digest if we have processed more than a block of data
-        if this.data_size >= SHA512_BLOCK_BYTE_SIZE {
-            this.state = Sha2DigestState::Restore;
-            this.op.write_restore_digest(digest);
-        }
-
+        self.as_digest_op().inner.restore(previous_size, digest);
         self.update(buffer)
     }
 
     /// Writes the current buffer to the argument and returns the total size so far (including the buffer).
     fn save_buffer(&mut self, buffer: &mut [u8; SHA512_BLOCK_BYTE_SIZE]) -> CaliptraResult<usize> {
-        let this = self.as_digest_op();
-        let len = this.buf_idx;
-
-        // PANIC-FREE: Following check optimizes the out of bounds
-        // panic in indexing the `buffer`
-        if this.buf_idx >= buffer.len() {
-            Err(CaliptraError::DRIVER_SHA2_512_384_INDEX_OUT_OF_BOUNDS)?;
-        }
-
-        buffer[..len].copy_from_slice(&this.buf[..len]);
-        Ok(this.data_size)
+        self.as_digest_op().inner.save_buffer(buffer)
     }
 
     /// Update the digest with data
     fn update(&mut self, data: &[u8]) -> CaliptraResult<()> {
-        let this = self.as_digest_op();
-        if this.state == Sha2DigestState::Final {
-            return Err(CaliptraError::DRIVER_SHA2_512_384_INVALID_STATE_ERR);
-        }
-
-        if data.len() > SHA512_MAX_DATA_SIZE {
-            return Err(CaliptraError::DRIVER_SHA2_512_384_MAX_DATA_ERR);
-        }
-
-        for byte in data {
-            this.data_size += 1;
-
-            // PANIC-FREE: Following check optimizes the out of bounds
-            // panic in indexing the `buf`
-            if this.buf_idx >= this.buf.len() {
-                return Err(CaliptraError::DRIVER_SHA2_512_384_INDEX_OUT_OF_BOUNDS);
-            }
-
-            // Copy the data to the buffer
-            this.buf[this.buf_idx] = *byte;
-            this.buf_idx += 1;
-
-            // If the buffer is full calculate the digest of accumulated data
-            if this.buf_idx == this.buf.len() {
-                this.op.digest_block(
-                    Self::sha_mode(),
-                    &this.buf,
-                    this.is_first(),
-                    false,
-                    this.is_restore(),
-                )?;
-                this.reset_buf_state();
-            }
-        }
-
-        Ok(())
+        self.as_digest_op().inner.update(Self::sha_mode(), data)
     }
 
     /// Finalize the digest operation and zeroize hardware after copying the digest.
@@ -701,45 +714,45 @@ impl<'a> DpeHasher<'a> {
 
     pub fn driver(&mut self) -> &mut Sha2_512_384 {
         self.active = None;
-        self.op.state = Sha2DigestState::Final;
-        self.op.op.zeroize();
-        self.op.op.sha
+        self.op.inner.state = Sha2DigestState::Final;
+        self.op.inner.op.zeroize();
+        self.op.inner.op.sha
     }
 }
 
 #[cfg(feature = "runtime")]
 impl caliptra_dpe_crypto::Hasher for DpeHasher<'_> {
     fn initialize(&mut self) -> Result<(), caliptra_dpe_crypto::CryptoError> {
-        self.op.op.zeroize();
-        self.op.state = Sha2DigestState::Init;
-        self.op.buf = [0u8; SHA512_BLOCK_BYTE_SIZE];
-        self.op.buf_idx = 0;
-        self.op.data_size = 0;
+        self.op.inner.op.zeroize();
+        self.op.inner.state = Sha2DigestState::Init;
+        self.op.inner.buf = [0u8; SHA512_BLOCK_BYTE_SIZE];
+        self.op.inner.buf_idx = 0;
+        self.op.inner.data_size = 0;
         self.active = Some(());
         Ok(())
     }
     fn update(&mut self, bytes: &[u8]) -> Result<(), caliptra_dpe_crypto::CryptoError> {
         if self.active.is_none() {
-            self.op.op.zeroize();
+            self.op.inner.op.zeroize();
             return Err(caliptra_dpe_crypto::CryptoError::HashError(u32::from(
                 CaliptraError::DRIVER_SHA2_512_384_INVALID_STATE_ERR,
             )));
         }
         if let Err(e) = self.op.update(bytes) {
             self.active = None;
-            self.op.op.zeroize();
+            self.op.inner.op.zeroize();
             return Err(caliptra_dpe_crypto::CryptoError::HashError(u32::from(e)));
         }
         Ok(())
     }
     fn finish(&mut self) -> Result<caliptra_dpe_crypto::Digest, caliptra_dpe_crypto::CryptoError> {
         if self.active.take().is_none() {
-            self.op.op.zeroize();
+            self.op.inner.op.zeroize();
             return Err(caliptra_dpe_crypto::CryptoError::HashError(0));
         }
         let mut digest = Array4x12::default();
         let result = finalize_op(&mut self.op, &mut digest);
-        self.op.op.zeroize();
+        self.op.inner.op.zeroize();
         result.map_err(|e| caliptra_dpe_crypto::CryptoError::HashError(u32::from(e)))?;
         Ok(caliptra_dpe_crypto::Digest::Sha384(
             caliptra_dpe_crypto::Sha384(digest.into()),
