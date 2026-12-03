@@ -158,6 +158,33 @@ impl LocalDevIdLayer {
         Ok(())
     }
 
+    #[cfg_attr(feature = "cfi", cfi_impl_fn)]
+    fn derive_stable_identity_root(
+        env: &mut RomEnv,
+        cdi: KeyId,
+        stable_key: KeyId,
+        label: &[u8],
+        log_name: &str,
+    ) -> CaliptraResult<()> {
+        cprintln!("[ldev] Deriving {}.KEYID = {}", log_name, stable_key as u8);
+        Crypto::hmac_kdf(
+            &mut env.hmac,
+            &mut env.trng,
+            cdi,
+            label,
+            None,
+            stable_key,
+            HmacMode::Hmac512,
+            KeyUsage::default().set_aes_key_en(),
+        )?;
+        // Write-lock the stable identity root slot so later (potentially
+        // compromised) FMC/runtime firmware cannot overwrite or erase the
+        // ROM-anchored root. Consumers only need read access (key usage),
+        // which the write lock does not affect.
+        env.key_vault.set_key_write_lock(stable_key);
+        Ok(())
+    }
+
     /// Derive stable identity root key from IDevID CDI.
     ///
     /// # Arguments
@@ -171,26 +198,13 @@ impl LocalDevIdLayer {
         idev: KeyId,
         stable_idev: KeyId,
     ) -> CaliptraResult<()> {
-        cprintln!(
-            "[ldev] Deriving DOT_STABLE_IDEV.KEYID = {}",
-            stable_idev as u8
-        );
-        Crypto::hmac_kdf(
-            &mut env.hmac,
-            &mut env.trng,
+        Self::derive_stable_identity_root(
+            env,
             idev,
-            b"stable_identity_root_idev",
-            None,
             stable_idev,
-            HmacMode::Hmac512,
-            KeyUsage::default().set_aes_key_en(),
-        )?;
-        // Write-lock the stable identity root slot so later (potentially
-        // compromised) FMC/runtime firmware cannot overwrite or erase the
-        // ROM-anchored root. Consumers only need read access (key usage),
-        // which the write lock does not affect.
-        env.key_vault.set_key_write_lock(stable_idev);
-        Ok(())
+            b"stable_identity_root_idev",
+            "DOT_STABLE_IDEV",
+        )
     }
 
     /// Derive stable identity root key from LDevID CDI.
@@ -206,26 +220,13 @@ impl LocalDevIdLayer {
         ldev: KeyId,
         stable_ldev: KeyId,
     ) -> CaliptraResult<()> {
-        cprintln!(
-            "[ldev] Deriving DOT_STABLE_LDEV.KEYID = {}",
-            stable_ldev as u8
-        );
-        Crypto::hmac_kdf(
-            &mut env.hmac,
-            &mut env.trng,
+        Self::derive_stable_identity_root(
+            env,
             ldev,
-            b"stable_identity_root_ldev",
-            None,
             stable_ldev,
-            HmacMode::Hmac512,
-            KeyUsage::default().set_aes_key_en(),
-        )?;
-        // Write-lock the stable identity root slot so later (potentially
-        // compromised) FMC/runtime firmware cannot overwrite or erase the
-        // ROM-anchored root. Consumers only need read access (key usage),
-        // which the write lock does not affect.
-        env.key_vault.set_key_write_lock(stable_ldev);
-        Ok(())
+            b"stable_identity_root_ldev",
+            "DOT_STABLE_LDEV",
+        )
     }
 
     /// Derive Dice Layer Key Pair

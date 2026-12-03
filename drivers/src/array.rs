@@ -84,13 +84,9 @@ impl<const W: usize, const B: usize> From<[u8; B]> for Array4xN<W, B> {
 }
 
 #[inline(never)]
-unsafe fn u32_be_to_u8_impl<const W: usize, const B: usize>(
-    dest: &mut MaybeUninit<[u8; B]>,
-    src: &Array4xN<W, B>,
-) {
-    let ptr = dest.as_mut_ptr() as *mut [u8; 4];
-    for i in 0..W {
-        ptr.add(i).write(src.0[i].to_be_bytes());
+unsafe fn u32_be_to_u8_words(dest: *mut [u8; 4], src: *const u32, words: usize) {
+    for i in 0..words {
+        dest.add(i).write((*src.add(i)).to_be_bytes());
     }
 }
 
@@ -104,32 +100,38 @@ impl<const W: usize, const B: usize> From<Array4xN<W, B>> for [u8; B] {
 impl<const W: usize, const B: usize> From<&Array4xN<W, B>> for [u8; B] {
     #[inline(always)]
     fn from(value: &Array4xN<W, B>) -> Self {
+        const { assert!(B == W * 4) };
+        // SAFETY: `B == W * 4`, `[u8; 4]` has alignment 1, `value.0` has `W`
+        // initialized `u32` words, and `u32_be_to_u8_words` initializes all `B` bytes.
         unsafe {
             let mut result = MaybeUninit::<[u8; B]>::uninit();
-            u32_be_to_u8_impl(&mut result, value);
+            u32_be_to_u8_words(result.as_mut_ptr() as *mut [u8; 4], value.0.as_ptr(), W);
             result.assume_init()
         }
     }
 }
 
 #[inline(never)]
-unsafe fn u8_to_u32_be_impl<const W: usize, const B: usize>(
-    dest: &mut MaybeUninit<Array4xN<W, B>>,
-    src: &[u8; B],
-) {
-    let dest = dest.as_mut_ptr() as *mut u32;
-    for i in 0..W {
+unsafe fn u8_to_u32_be_words(dest: *mut u32, src: *const [u8; 4], words: usize) {
+    for i in 0..words {
         dest.add(i)
-            .write(u32::from_be_bytes(src[i * 4..][..4].try_into().unwrap()));
+            .write(u32::from_be_bytes(src.add(i).read_unaligned()));
     }
 }
 
 impl<const W: usize, const B: usize> From<&[u8; B]> for Array4xN<W, B> {
     #[inline(always)]
     fn from(value: &[u8; B]) -> Self {
+        const { assert!(B == W * 4) };
         let mut result = MaybeUninit::<Array4xN<W, B>>::uninit();
+        // SAFETY: `B == W * 4`, `Array4xN` is `#[repr(transparent)]` over `[u32; W]`
+        // (providing `u32` alignment), `src` is read unaligned, and all `W` words are initialized.
         unsafe {
-            u8_to_u32_be_impl(&mut result, value);
+            u8_to_u32_be_words(
+                result.as_mut_ptr() as *mut u32,
+                value.as_ptr() as *const [u8; 4],
+                W,
+            );
             result.assume_init()
         }
     }
@@ -216,15 +218,11 @@ impl<const W: usize, const B: usize> From<[u8; B]> for LEArray4xN<W, B> {
     }
 }
 
+#[cfg(not(target_endian = "little"))]
 #[inline(never)]
-// [CAP2][TODO] does this get optimized away if host is LE?
-unsafe fn u32_le_to_u8_impl<const W: usize, const B: usize>(
-    dest: &mut MaybeUninit<[u8; B]>,
-    src: &LEArray4xN<W, B>,
-) {
-    let ptr = dest.as_mut_ptr() as *mut [u8; 4];
-    for i in 0..W {
-        ptr.add(i).write(src.0[i].to_le_bytes());
+unsafe fn u32_le_to_u8_words(dest: *mut [u8; 4], src: *const u32, words: usize) {
+    for i in 0..words {
+        dest.add(i).write((*src.add(i)).to_le_bytes());
     }
 }
 
@@ -238,32 +236,50 @@ impl<const W: usize, const B: usize> From<LEArray4xN<W, B>> for [u8; B] {
 impl<const W: usize, const B: usize> From<&LEArray4xN<W, B>> for [u8; B] {
     #[inline(always)]
     fn from(value: &LEArray4xN<W, B>) -> Self {
+        const { assert!(B == W * 4) };
+        // SAFETY: `B == W * 4`; on little-endian targets `value.0` and `[u8; B]` have
+        // identical byte layout and byte-pointer copy has alignment 1; all `B` bytes are written.
         unsafe {
             let mut result = MaybeUninit::<[u8; B]>::uninit();
-            u32_le_to_u8_impl(&mut result, value);
+            #[cfg(target_endian = "little")]
+            core::ptr::copy_nonoverlapping(
+                value.0.as_ptr() as *const u8,
+                result.as_mut_ptr() as *mut u8,
+                B,
+            );
+            #[cfg(not(target_endian = "little"))]
+            u32_le_to_u8_words(result.as_mut_ptr() as *mut [u8; 4], value.0.as_ptr(), W);
             result.assume_init()
         }
     }
 }
 
+#[cfg(not(target_endian = "little"))]
 #[inline(never)]
-unsafe fn u8_to_u32_le_impl<const W: usize, const B: usize>(
-    dest: &mut MaybeUninit<LEArray4xN<W, B>>,
-    src: &[u8; B],
-) {
-    let dest = dest.as_mut_ptr() as *mut u32;
-    for i in 0..W {
+unsafe fn u8_to_u32_le_words(dest: *mut u32, src: *const [u8; 4], words: usize) {
+    for i in 0..words {
         dest.add(i)
-            .write(u32::from_le_bytes(src[i * 4..][..4].try_into().unwrap()));
+            .write(u32::from_le_bytes(src.add(i).read_unaligned()));
     }
 }
 
 impl<const W: usize, const B: usize> From<&[u8; B]> for LEArray4xN<W, B> {
     #[inline(always)]
     fn from(value: &[u8; B]) -> Self {
+        const { assert!(B == W * 4) };
         let mut result = MaybeUninit::<LEArray4xN<W, B>>::uninit();
+        // SAFETY: `B == W * 4`, `LEArray4xN` is `#[repr(transparent)]` over `[u32; W]`;
+        // on little-endian targets byte-pointer copy initializes all `B` bytes with no alignment
+        // requirement on `value`, and big-endian converts each word explicitly.
         unsafe {
-            u8_to_u32_le_impl(&mut result, value);
+            #[cfg(target_endian = "little")]
+            core::ptr::copy_nonoverlapping(value.as_ptr(), result.as_mut_ptr() as *mut u8, B);
+            #[cfg(not(target_endian = "little"))]
+            u8_to_u32_le_words(
+                result.as_mut_ptr() as *mut u32,
+                value.as_ptr() as *const [u8; 4],
+                W,
+            );
             result.assume_init()
         }
     }

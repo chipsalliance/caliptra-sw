@@ -22,7 +22,8 @@ impl uWrite for Printer {
 
     /// Writes a string slice into this writer, returning whether the write succeeded.
     #[cfg(not(feature = "std"))]
-    #[inline(never)]
+    #[cfg_attr(feature = "emu", inline(never))]
+    #[cfg_attr(not(feature = "emu"), inline(always))]
     fn write_str(&mut self, _str: &str) -> Result<(), Self::Error> {
         #[cfg(feature = "emu")]
         crate::Uart::default().write(_str);
