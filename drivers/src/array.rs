@@ -35,6 +35,7 @@ macro_rules! static_assert {
 pub struct Array4xN<const W: usize, const B: usize>(pub [u32; W]);
 impl<const W: usize, const B: usize> Array4xN<W, B> {
     pub const fn new(val: [u32; W]) -> Self {
+        const { assert!(B == 4 * W) };
         Self(val)
     }
     pub const fn bytes_size() -> usize {
@@ -173,6 +174,7 @@ impl<const W: usize, const B: usize> From<Array4xN<W, B>> for LEArray4xN<W, B> {
 pub struct LEArray4xN<const W: usize, const B: usize>(pub [u32; W]);
 impl<const W: usize, const B: usize> LEArray4xN<W, B> {
     pub const fn new(val: [u32; W]) -> Self {
+        const { assert!(B == 4 * W) };
         Self(val)
     }
 }
