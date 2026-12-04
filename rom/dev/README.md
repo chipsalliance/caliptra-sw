@@ -1229,6 +1229,8 @@ ROM locks the following entities to prevent any updates:
 ![UPDATE RESET](doc/svg/update-reset.svg)
 <br> *(Note: Please note that Image validation for the update reset flow has some differences as compared to the cold boot flow. Please refer to the Image Validation Section for further details.)
 
+If ROM rejects the new image before installation, it reports a nonfatal error and can hand off to FMC with the installed runtime. Installation starts when ROM begins writing the new runtime metadata to the data vault. From that point, any installation error is fatal, including a digest mismatch when ROM checks the runtime copied into ICCM. ROM does not hand off to FMC on such an error.
+
 ## Unknown/spurious reset flow
 
 ### Initialization
@@ -2178,11 +2180,8 @@ Compare the computed hash with the hash specified in the RT TOC.
     - Validate the toc exactly like in cold boot.
     - We still need to make sure that the digest of the FMC which was stored in the data vault register at cold boot
       still matches the FMC image section.
-    - Store the minimum firmware SVN that has run since cold-boot in the data vault.
-    - Ratchet the key ladder if necessary.
-  - If validation fails during ROM boot, the new RT image will not be copied from
-    the mailbox. ROM will boot the existing FMC/Runtime images. Validation
-    errors will be reported via the CPTRA_FW_ERROR_NON_FATAL register.
+  - If ROM rejects the image during these checks, it reports the error in `CPTRA_FW_ERROR_NON_FATAL` and can boot the installed runtime without copying the new image.
+  - After validation, ROM starts installation by writing the new runtime metadata to the data vault. It records the minimum firmware SVN since cold boot and ratchets the key ladder if needed. If any installation step fails, ROM reports a fatal error and stops before handing control to FMC.
 
 ## Fake ROM
 
