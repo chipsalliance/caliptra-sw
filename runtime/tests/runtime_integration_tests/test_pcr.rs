@@ -40,6 +40,24 @@ fn extend_pcr(current: &[u8; 48], data: &[u8; 48]) -> [u8; 48] {
     res.as_bytes().try_into().unwrap()
 }
 
+// Every byte differs, so the digest depends on the order the nonce is hashed in.
+const QUOTE_NONCE: [u8; 32] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+];
+
+/// Returns the SHA2-512 digest that a PCR quote signs: the PCRs followed by the nonce, with the
+/// 4-byte words of the nonce in reverse order.
+fn pcr_quote_digest(pcrs: &[[u8; 48]; 32], nonce: &[u8; 32]) -> [u8; 64] {
+    let mut h = Hasher::new(MessageDigest::sha512()).unwrap();
+    pcrs.iter().for_each(|x| h.update(x).unwrap());
+    nonce
+        .chunks_exact(4)
+        .rev()
+        .for_each(|x| h.update(x).unwrap());
+    h.finish().unwrap().as_bytes().try_into().unwrap()
+}
+
 const PCR_SIGNING_ECC384_DOMAIN: &[u8] = b"CALIPTRA_PCR_SIGNING_PUBLIC_KEY_ECC384";
 const PCR_SIGNING_MLDSA87_DOMAIN: &[u8] = b"CALIPTRA_PCR_SIGNING_PUBLIC_KEY_MLDSA87";
 const PCR_SIGNING_ECC384_PUB_KEY_DIGEST_OID: asn1::ObjectIdentifier =
@@ -175,7 +193,7 @@ fn test_pcr_quote_ecc() {
 
     let mut cmd = MailboxReq::QuotePcrsEcc384(QuotePcrsEcc384Req {
         hdr: MailboxReqHeader { chksum: 0 },
-        nonce: [0xf5; 32],
+        nonce: QUOTE_NONCE,
     });
     cmd.populate_chksum().unwrap();
 
@@ -190,11 +208,8 @@ fn test_pcr_quote_ecc() {
     let resp = QuotePcrsEcc384Resp::read_from_bytes(resp.as_slice()).unwrap();
 
     // Compute the digest and compare to mailbox result
-    let mut h = Hasher::new(MessageDigest::sha512()).unwrap();
-    resp.pcrs.iter().for_each(|x| h.update(x).unwrap());
-    h.update(&resp.nonce).unwrap();
-    let res = h.finish().unwrap();
-    let digest: [u8; 64] = res.as_bytes().try_into().unwrap();
+    assert_eq!(resp.nonce, QUOTE_NONCE);
+    let digest = pcr_quote_digest(&resp.pcrs, &QUOTE_NONCE);
     assert_eq!(resp.digest, &digest[..48]);
 
     let pcr7_reset_counter: u32 = resp.reset_ctrs[usize::try_from(RESET_PCR).unwrap()];
@@ -257,7 +272,7 @@ fn test_pcr_quote_mldsa() {
 
     let mut cmd = MailboxReq::QuotePcrsMldsa87(QuotePcrsMldsa87Req {
         hdr: MailboxReqHeader { chksum: 0 },
-        nonce: [0xf5; 32],
+        nonce: QUOTE_NONCE,
     });
     cmd.populate_chksum().unwrap();
 
@@ -272,11 +287,8 @@ fn test_pcr_quote_mldsa() {
     let resp = QuotePcrsMldsa87Resp::read_from_bytes(resp.as_slice()).unwrap();
 
     // Compute the digest and compare to mailbox result
-    let mut h = Hasher::new(MessageDigest::sha512()).unwrap();
-    resp.pcrs.iter().for_each(|x| h.update(x).unwrap());
-    h.update(&resp.nonce).unwrap();
-    let res = h.finish().unwrap();
-    let mut digest: [u8; 64] = res.as_bytes().try_into().unwrap();
+    assert_eq!(resp.nonce, QUOTE_NONCE);
+    let mut digest = pcr_quote_digest(&resp.pcrs, &QUOTE_NONCE);
 
     // Reverse the sequence of bytes in the digest.
     // This is the byte order Caliptra hardware uses for MLDSA signing the PCR digest.
