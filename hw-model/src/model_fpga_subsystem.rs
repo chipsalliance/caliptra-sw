@@ -169,14 +169,209 @@ const I3C_CLK_HZ: u32 = 12_500_000;
 const FPGA_ITRNG_FIFO_SIZE: usize = 1024;
 const I3C_WRITE_FIFO_SIZE: u16 = 128;
 
+/// Per-FIFO line buffer that prevents mid-line interleaving when Core and MCU
+/// UART FIFOs are drained into the same [`crate::output::OutputSink`].
+///
+/// Lines longer than `MAX_LINE_BUF` flush at the last complete UTF-8 boundary
+/// so a multi-byte character is never split across producers (very long lines
+/// can still interleave at the cap). An unterminated fragment flushes after
+/// `IDLE_FLUSH_TIMEOUT` with no new bytes so callers waiting on prompts without
+/// a trailing newline do not hang.
+#[derive(Default)]
+struct FifoLineBuffer {
+    buf: Vec<u8>,
+    last_byte_at: Option<Instant>,
+}
+
+impl FifoLineBuffer {
+    const MAX_LINE_BUF: usize = 512;
+    const IDLE_FLUSH_TIMEOUT: Duration = Duration::from_millis(5);
+
+    fn utf8_flush_len(buf: &[u8]) -> usize {
+        let mut idx = 0;
+        while idx < buf.len() {
+            match std::str::from_utf8(&buf[idx..]) {
+                Ok(_) => return buf.len(),
+                Err(e) => {
+                    if let Some(err_len) = e.error_len() {
+                        idx += e.valid_up_to() + err_len;
+                    } else {
+                        return idx + e.valid_up_to();
+                    }
+                }
+            }
+        }
+        buf.len()
+    }
+
+    fn flush_all(&mut self, sink: &crate::output::OutputSink) {
+        for b in self.buf.drain(..) {
+            sink.push_uart_char(b);
+        }
+        self.last_byte_at = None;
+    }
+
+    fn flush_utf8_prefix(&mut self, sink: &crate::output::OutputSink) {
+        let n = Self::utf8_flush_len(&self.buf);
+        for b in self.buf.drain(..n) {
+            sink.push_uart_char(b);
+        }
+        if self.buf.is_empty() {
+            self.last_byte_at = None;
+        }
+    }
+
+    fn push(&mut self, other: &mut Self, sink: &crate::output::OutputSink, ch: u8, now: Instant) {
+        match ch {
+            // Exit markers (0x01, 0xff) and unknown generic-load bytes are
+            // forwarded immediately after flushing both pending line tails.
+            0x00 | 0x01 | 0xf5..=0xff => {
+                self.flush_all(sink);
+                other.flush_all(sink);
+                sink.push_uart_char(ch);
+            }
+            _ => {
+                self.buf.push(ch);
+                self.last_byte_at = Some(now);
+                if ch == b'\n' {
+                    self.flush_all(sink);
+                } else if self.buf.len() >= Self::MAX_LINE_BUF {
+                    self.flush_utf8_prefix(sink);
+                }
+            }
+        }
+    }
+
+    fn flush_if_idle(&mut self, sink: &crate::output::OutputSink, now: Instant) {
+        if !self.buf.is_empty()
+            && self
+                .last_byte_at
+                .is_some_and(|t| now.saturating_duration_since(t) >= Self::IDLE_FLUSH_TIMEOUT)
+        {
+            self.flush_all(sink);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.buf.clear();
+        self.last_byte_at = None;
+    }
+}
+
 #[cfg(test)]
 mod warm_reset_timing_tests {
-    use super::FPGA_WARM_RESET_HOLD_TIME;
+    use super::{Duration, FifoLineBuffer, Instant, Output, FPGA_WARM_RESET_HOLD_TIME};
+    use crate::ExitStatus;
 
     #[test]
     fn reset_hold_covers_32_core_clocks() {
         const CORE_HZ: u128 = 17_910_431;
         assert!(FPGA_WARM_RESET_HOLD_TIME.as_nanos() * CORE_HZ >= 32 * 1_000_000_000);
+    }
+
+    #[test]
+    fn line_buffered_fifos_do_not_interleave_mid_line() {
+        let mut output = Output::new(std::io::sink());
+        let sink = output.sink();
+        let mut core_buf = FifoLineBuffer::default();
+        let mut mcu_buf = FifoLineBuffer::default();
+        let now = Instant::now();
+
+        let core_msg = b"[fwproc] Recv command 0x494d4453\n";
+        let mcu_msg = b"[mcu-rom-i3c-svc] Both signatures verified\n";
+
+        // Feed alternating 16-byte chunks, mirroring handle_log()'s MAX_STEPS = 16.
+        let mut core_chunks = core_msg.chunks(16);
+        let mut mcu_chunks = mcu_msg.chunks(16);
+        loop {
+            let c = core_chunks.next();
+            let m = mcu_chunks.next();
+            if c.is_none() && m.is_none() {
+                break;
+            }
+            if let Some(chunk) = c {
+                for &b in chunk {
+                    core_buf.push(&mut mcu_buf, &sink, b, now);
+                }
+            }
+            if let Some(chunk) = m {
+                for &b in chunk {
+                    mcu_buf.push(&mut core_buf, &sink, b, now);
+                }
+            }
+        }
+
+        assert_eq!(
+            output.take(usize::MAX),
+            "[fwproc] Recv command 0x494d4453\n[mcu-rom-i3c-svc] Both signatures verified\n"
+        );
+    }
+
+    #[test]
+    fn unterminated_fragment_flushes_after_idle_timeout() {
+        let mut output = Output::new(std::io::sink());
+        let mut core_buf = FifoLineBuffer::default();
+        let mut mcu_buf = FifoLineBuffer::default();
+        let t0 = Instant::now();
+
+        for &b in b"|ready|" {
+            core_buf.push(&mut mcu_buf, &output.sink(), b, t0);
+        }
+        core_buf.flush_if_idle(&output.sink(), t0);
+        assert_eq!(output.take(usize::MAX), "");
+
+        core_buf.flush_if_idle(&output.sink(), t0 + FifoLineBuffer::IDLE_FLUSH_TIMEOUT);
+        assert_eq!(output.take(usize::MAX), "|ready|");
+    }
+
+    #[test]
+    fn exit_markers_flush_both_pending_tails() {
+        for (marker, expected_status) in [(0xff, ExitStatus::Passed), (0x01, ExitStatus::Failed)] {
+            let mut output = Output::new(std::io::sink());
+            let sink = output.sink();
+            let mut core_buf = FifoLineBuffer::default();
+            let mut mcu_buf = FifoLineBuffer::default();
+            let now = Instant::now();
+
+            for &b in b"core-tail" {
+                core_buf.push(&mut mcu_buf, &sink, b, now);
+            }
+            for &b in b"mcu-tail" {
+                mcu_buf.push(&mut core_buf, &sink, b, now);
+            }
+            core_buf.push(&mut mcu_buf, &sink, marker, now);
+
+            assert_eq!(output.take(usize::MAX), "core-tailmcu-tail");
+            assert_eq!(output.exit_status(), Some(expected_status));
+        }
+    }
+
+    #[test]
+    fn cap_flush_preserves_multibyte_utf8_across_producers() {
+        let mut output = Output::new(std::io::sink());
+        let sink = output.sink();
+        let mut core_buf = FifoLineBuffer::default();
+        let mut mcu_buf = FifoLineBuffer::default();
+        let now = Instant::now();
+
+        // 511 ASCII bytes + first byte of a 3-byte UTF-8 char ('€' = E2 82 AC)
+        // reaches MAX_LINE_BUF = 512 without splitting the UTF-8 sequence.
+        let mut core_line = vec![b'a'; FifoLineBuffer::MAX_LINE_BUF - 1];
+        core_line.extend_from_slice("€\n".as_bytes());
+        for &b in &core_line[..FifoLineBuffer::MAX_LINE_BUF] {
+            core_buf.push(&mut mcu_buf, &sink, b, now);
+        }
+        // Interleave an MCU line while the lead byte 0xE2 is still buffered.
+        for &b in b"mcu\n" {
+            mcu_buf.push(&mut core_buf, &sink, b, now);
+        }
+        for &b in &core_line[FifoLineBuffer::MAX_LINE_BUF..] {
+            core_buf.push(&mut mcu_buf, &sink, b, now);
+        }
+
+        let expected = format!("{}mcu\n€\n", "a".repeat(FifoLineBuffer::MAX_LINE_BUF - 1));
+        assert_eq!(output.take(usize::MAX), expected);
+        let _ = Duration::from_millis(0);
     }
 }
 
@@ -432,6 +627,8 @@ pub struct ModelFpgaSubsystem {
     pub fuses: Fuses,
     pub otp_init: Vec<u8>,
     pub output: Output,
+    core_log_buf: FifoLineBuffer,
+    mcu_log_buf: FifoLineBuffer,
     pub recovery_started: bool,
     pub bmc: Bmc,
     pub from_bmc: mpsc::Receiver<Event>,
@@ -801,6 +998,8 @@ impl ModelFpgaSubsystem {
         }
 
         println!("Clearing output and exit status");
+        self.core_log_buf.clear();
+        self.mcu_log_buf.clear();
         let _ = self.output.sink().flush();
         loop {
             let s = self.output.take(1000);
@@ -811,63 +1010,67 @@ impl ModelFpgaSubsystem {
         self.output.clear_exit_status();
     }
 
-    fn handle_log(&mut self) {
-        // limit steps so that we don't starve the flash controller and BMC
-        const MAX_STEPS: i32 = 16;
-        for _ in 0..MAX_STEPS {
-            // Check if the FIFO is full (which probably means there was an overrun)
-            if self
-                .wrapper
-                .fifo_regs()
-                .log_fifo_status
-                .is_set(FifoStatus::Full)
-            {
+    fn flush_log_buffers(&mut self) {
+        let cycle = u64::from(self.wrapper.regs().cycle_count.get());
+        let sink = self.output.sink();
+        sink.set_now(cycle);
+        self.core_log_buf.flush_all(&sink);
+        self.mcu_log_buf.flush_all(&sink);
+    }
+
+    fn drain_fifo(
+        status: &tock_registers::registers::ReadOnly<u32, FifoStatus::Register>,
+        data_reg: &tock_registers::registers::ReadOnly<u32, FifoData::Register>,
+        max_steps: usize,
+        mut on_byte: impl FnMut(u8),
+    ) -> bool {
+        for _ in 0..max_steps {
+            if status.is_set(FifoStatus::Full) {
                 panic!("FPGA log FIFO overran");
             }
-            if self
-                .wrapper
-                .fifo_regs()
-                .log_fifo_status
-                .is_set(FifoStatus::Empty)
-            {
-                break;
+            if status.is_set(FifoStatus::Empty) {
+                return true;
             }
-            let data = self.wrapper.fifo_regs().log_fifo_data.extract();
-            // Add byte to log if it is valid
+            let data = data_reg.extract();
             if data.is_set(FifoData::CharValid) {
-                self.output()
-                    .sink()
-                    .push_uart_char(data.read(FifoData::NextChar) as u8);
+                on_byte(data.read(FifoData::NextChar) as u8);
             }
         }
+        status.is_set(FifoStatus::Empty)
+    }
 
-        if self.enable_mcu_uart_log {
-            for _ in 0..MAX_STEPS {
-                // Check if the FIFO is full (which probably means there was an overrun)
-                if self
-                    .wrapper
-                    .fifo_regs()
-                    .dbg_fifo_status
-                    .is_set(FifoStatus::Full)
-                {
-                    panic!("FPGA log FIFO overran");
-                }
-                if self
-                    .wrapper
-                    .fifo_regs()
-                    .dbg_fifo_status
-                    .is_set(FifoStatus::Empty)
-                {
-                    break;
-                }
-                let data = self.wrapper.fifo_regs().dbg_fifo_data_pop.extract();
-                // Add byte to log if it is valid
-                if data.is_set(FifoData::CharValid) {
-                    self.output()
-                        .sink()
-                        .push_uart_char(data.read(FifoData::NextChar) as u8);
-                }
-            }
+    fn handle_log(&mut self) {
+        // limit steps so that we don't starve the flash controller and BMC
+        const MAX_STEPS: usize = 16;
+        let cycle = u64::from(self.wrapper.regs().cycle_count.get());
+        let sink = self.output.sink();
+        sink.set_now(cycle);
+        let fifo = self.wrapper.fifo_regs();
+
+        if !self.enable_mcu_uart_log {
+            Self::drain_fifo(&fifo.log_fifo_status, &fifo.log_fifo_data, MAX_STEPS, |b| {
+                sink.push_uart_char(b);
+            });
+            return;
+        }
+
+        let now = Instant::now();
+        let core_empty =
+            Self::drain_fifo(&fifo.log_fifo_status, &fifo.log_fifo_data, MAX_STEPS, |b| {
+                self.core_log_buf.push(&mut self.mcu_log_buf, &sink, b, now)
+            });
+        if core_empty {
+            self.core_log_buf.flush_if_idle(&sink, now);
+        }
+
+        let mcu_empty = Self::drain_fifo(
+            &fifo.dbg_fifo_status,
+            &fifo.dbg_fifo_data_pop,
+            MAX_STEPS,
+            |b| self.mcu_log_buf.push(&mut self.core_log_buf, &sink, b, now),
+        );
+        if mcu_empty {
+            self.mcu_log_buf.flush_if_idle(&sink, now);
         }
     }
 
@@ -2109,6 +2312,8 @@ impl HwModel for ModelFpgaSubsystem {
             realtime_thread_exit_flag,
 
             output,
+            core_log_buf: FifoLineBuffer::default(),
+            mcu_log_buf: FifoLineBuffer::default(),
             recovery_started: false,
             bmc,
             from_bmc,
@@ -2612,6 +2817,7 @@ impl HwModel for ModelFpgaSubsystem {
     }
 
     fn warm_reset(&mut self) {
+        self.flush_log_buffers();
         // Mark I3C as not ready since warm reset clears the dynamic address assignment
         self.i3c_controller()
             .unwrap()
@@ -2942,6 +3148,7 @@ impl SocManager for ModelFpgaSubsystem {
 
 impl Drop for ModelFpgaSubsystem {
     fn drop(&mut self) {
+        self.flush_log_buffers();
         self.realtime_thread_exit_flag
             .store(false, Ordering::Release);
         self.realtime_thread.take().unwrap().join().unwrap();
