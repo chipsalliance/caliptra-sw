@@ -228,11 +228,12 @@ fn check_warm_reset_success(dual_itrng: bool) {
         helpers::test_start_firmware_load(&mut hw, &binding);
         assert_eq!(hw.finish_mailbox_execute(), Ok(None));
         // On FPGA, log output from before the update can still arrive late, so
-        // only accept a Runtime banner printed after the update-reset success.
+        // only accept a Runtime banner printed after FMC boots from the update
+        // reset (ROM logging is disabled in nolog builds).
         hw.step_until_or_timeout("updated Runtime listening", 20_000_000, |m| {
             assert_eq!(m.soc_ifc().cptra_fw_error_fatal().read(), 0);
             let out = m.output().peek();
-            out.find("[update-reset Success]")
+            out.find("Running Caliptra FMC")
                 .is_some_and(|i| out[i..].contains("[rt] RT listening for mailbox commands"))
         });
         #[cfg(not(any(
