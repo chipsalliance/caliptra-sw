@@ -143,7 +143,8 @@ pub struct AesContext {
     pub key: AesKeyBlock,
     pub last_ciphertext: AesBlock,
     pub last_block_index: u8,
-    _padding: [u8; 75],
+    pub flags: u8,
+    _padding: [u8; 74],
 }
 
 impl Default for AesContext {
@@ -153,7 +154,8 @@ impl Default for AesContext {
             key: AesKeyBlock::default(),
             last_ciphertext: AesBlock::default(),
             last_block_index: 0,
-            _padding: [0; 75],
+            flags: 0,
+            _padding: [0; 74],
         }
     }
 }

@@ -69,6 +69,10 @@ pub struct UnencryptedCmk {
 }
 
 impl UnencryptedCmk {
+    /// Set in `version` when the key material is an ECDH shared secret that has not
+    /// been through a KDF. Using such a key is not FIPS approved, see runtime/README.md.
+    pub const VERSION_FLAG_UNDERIVED_SHARED_SECRET: u16 = 1 << 15;
+
     #[allow(unused)]
     pub fn key_id(&self) -> u32 {
         self.id[0] as u32 | ((self.id[1] as u32) << 8) | ((self.id[2] as u32) << 16)
