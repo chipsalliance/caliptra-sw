@@ -1290,6 +1290,146 @@ int pqc_set_seed_and_get_identity(const test_info* info)
     return 0;
 }
 
+static int invoke_dpe_mldsa87(struct caliptra_invoke_dpe_mldsa87_req *req, struct caliptra_invoke_dpe_mldsa87_resp *resp, const char *name)
+{
+    int status = caliptra_invoke_dpe_mldsa87(req, resp, false);
+
+    if (status) {
+        printf("%s failed: 0x%x\n", name, status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    uint32_t dpe_status = ((struct dpe_resp_hdr *)resp->data)->status;
+
+    if (dpe_status != DPE_NO_ERROR) {
+        printf("%s DPE status: 0x%x\n", name, dpe_status);
+        return 1;
+    }
+
+    printf("%s: OK\n", name);
+
+    return 0;
+}
+
+static int boot_to_pqc_runtime(const test_info* info)
+{
+    int status = boot_to_ready_for_fw(info, false);
+    if (status) {
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    status = caliptra_upload_fw(&info->image_bundle, false);
+    if (status) {
+        printf("FW Load Failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    struct caliptra_set_pq_seed_req seed_req = { 0 };
+    memset(seed_req.seed, 0x5a, sizeof(seed_req.seed));
+    status = caliptra_set_pq_seed(&seed_req, false);
+    if (status) {
+        printf("SET_PQ_SEED failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    return 0;
+}
+
+// ML-DSA-87 DPE Sign with a caller supplied mu
+int pqc_dpe_sign(const test_info* info)
+{
+    struct caliptra_invoke_dpe_mldsa87_req dpe_req = { 0 };
+    struct caliptra_invoke_dpe_mldsa87_resp dpe_resp = { 0 };
+
+    if (boot_to_pqc_runtime(info)) {
+        return 1;
+    }
+
+    dpe_req.data_size = sizeof(struct dpe_sign_mldsa87_cmd);
+    dpe_req.sign_cmd.cmd_hdr.magic = DPE_MAGIC;
+    dpe_req.sign_cmd.cmd_hdr.cmd_id = DPE_SIGN;
+    dpe_req.sign_cmd.cmd_hdr.profile = DPE_PROFILE_MLDSA87;
+    memset(dpe_req.sign_cmd.to_be_signed, 0xa5, sizeof(dpe_req.sign_cmd.to_be_signed));
+
+    return invoke_dpe_mldsa87(&dpe_req, &dpe_resp, "DPE MLDSA87 Sign (mu)");
+}
+
+static int derive_context_exported_cdi_mldsa87(struct dpe_derive_context_exported_cdi_response *out, int flags)
+{
+    struct caliptra_invoke_dpe_mldsa87_req dpe_req = { 0 };
+    struct caliptra_invoke_dpe_mldsa87_resp dpe_resp = { 0 };
+
+    dpe_req.data_size = sizeof(struct dpe_derive_context_cmd);
+    dpe_req.derive_context_cmd.cmd_hdr.magic = DPE_MAGIC;
+    dpe_req.derive_context_cmd.cmd_hdr.cmd_id = DPE_DERIVE_CONTEXT;
+    dpe_req.derive_context_cmd.cmd_hdr.profile = DPE_PROFILE_MLDSA87;
+    dpe_req.derive_context_cmd.flags = flags;
+
+    if (invoke_dpe_mldsa87(&dpe_req, &dpe_resp, "DPE MLDSA87 Derive Context")) {
+        return 1;
+    }
+
+    memcpy(out, dpe_resp.data, sizeof(struct dpe_derive_context_exported_cdi_response));
+
+    return 0;
+}
+
+// Sign with Exported MLDSA, in external mu and data modes
+int sign_with_exported_mldsa_cdi(const test_info* info)
+{
+    struct dpe_derive_context_exported_cdi_response exported_resp = { 0 };
+    struct caliptra_sign_with_exported_mldsa_req sign_req = { 0 };
+    struct caliptra_sign_with_exported_mldsa_resp sign_resp = { 0 };
+
+    if (boot_to_pqc_runtime(info)) {
+        return 1;
+    }
+
+    if (derive_context_exported_cdi_mldsa87(&exported_resp, DPE_DERIVE_CONTEXT_FLAG_EXPORT_CDI | DPE_DERIVE_CONTEXT_FLAG_CREATE_CERTIFICATE)) {
+        printf("Failed to export CDI\n");
+        return 1;
+    }
+
+    memcpy(sign_req.exported_cdi_handle, exported_resp.exported_cdi_handle, sizeof(sign_req.exported_cdi_handle));
+
+    // Mu
+    sign_req.sign_mode = SIGN_WITH_EXPORTED_MLDSA_MODE_EXTERNAL_MU;
+    sign_req.message_size = MLDSA87_MU_SIZE;
+    memset(sign_req.message, 0xa5, sign_req.message_size);
+
+    int status = caliptra_sign_with_exported_mldsa(&sign_req, &sign_resp, false);
+    if (status) {
+        printf("Sign with exported Mldsa (mu) failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    printf("Sign with exported Mldsa (mu): OK\n");
+
+    // Data
+    const char raw_msg[] = "libcaliptra raw ML-DSA-87 message";
+
+    memset(sign_req.message, 0, sizeof(sign_req.message));
+    sign_req.sign_mode = SIGN_WITH_EXPORTED_MLDSA_MODE_DATA;
+    sign_req.message_size = sizeof(raw_msg);
+    memcpy(sign_req.message, raw_msg, sizeof(raw_msg));
+
+    status = caliptra_sign_with_exported_mldsa(&sign_req, &sign_resp, false);
+    if (status) {
+        printf("Sign with exported Mldsa (data) failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    printf("Sign with exported Mldsa (data): OK\n");
+
+    return 0;
+}
+
 // Issue FW load commands repeatedly
 // Coverage for piecewise FW load and runtime FW updates
 int upload_fw_piecewise(const test_info* info)
@@ -1634,6 +1774,8 @@ int run_tests(const test_info* info)
     run_test(sign_with_exported_ecdsa_cdi, info, "Test Sign with Exported ECDSA");
     run_test(sign_with_exported_ecdsa_cdi_hitless, info, "Test Exported CDI Hitless Update");
     run_test(pqc_set_seed_and_get_identity, info, "Test PQC Set Seed + Get Identity");
+    run_test(pqc_dpe_sign, info, "Test PQC DPE Sign");
+    run_test(sign_with_exported_mldsa_cdi, info, "Test Sign with Exported MLDSA");
     run_test(test_sha_acc, info,"Test SHA ACC");
 
     if (global_test_result) {
