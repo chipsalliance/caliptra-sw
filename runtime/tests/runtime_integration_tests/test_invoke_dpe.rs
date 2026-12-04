@@ -19,7 +19,7 @@ use caliptra_common::mailbox_api::{
 use caliptra_dpe::{
     commands::{
         CertifyKeyCommand, Command, DeriveContextCmd, DeriveContextFlags, GetCertificateChainCmd,
-        GetProfileCmd, InitCtxCmd, RotateCtxCmd, RotateCtxFlags,
+        GetProfileCmd, InitCtxCmd, RotateCtxCmd, RotateCtxFlags, SignFlags, SignMldsa87RawCmd,
     },
     context::ContextHandle,
     error::DpeErrorCode,
@@ -125,13 +125,40 @@ fn test_invoke_dpe_size_too_big() {
         hdr: MailboxReqHeader { chksum: 0 },
         flags: InvokeDpeMldsa87Flags::empty(),
         axi_response: AxiResponseInfo::default(),
-        data_size: InvokeDpeReq::DATA_MAX_SIZE as u32 + 1,
-        data: [0u8; InvokeDpeReq::DATA_MAX_SIZE],
+        data_size: InvokeDpeMldsa87Req::DATA_MAX_SIZE as u32 + 1,
+        data: [0u8; InvokeDpeMldsa87Req::DATA_MAX_SIZE],
     });
     assert_eq!(
         cmd.populate_chksum(),
         Err(CaliptraError::RUNTIME_MAILBOX_API_REQUEST_DATA_LEN_TOO_LARGE)
     );
+}
+
+#[test]
+fn test_invoke_dpe_mldsa87_raw_sign() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+
+    model.step_until_ready_for_runtime();
+
+    let message = [0x5au8; 148];
+    let mut raw_data = [0u8; 1024];
+    raw_data[..message.len()].copy_from_slice(&message);
+    let sign_cmd = SignMldsa87RawCmd {
+        handle: ContextHandle::default(),
+        label: [0u8; 48],
+        flags: SignFlags::IS_RAW,
+        size: message.len() as u32,
+        raw_data,
+    };
+    let mut cmd = Command::from(&sign_cmd);
+    let resp =
+        execute_dpe_cmd_raw(&mut model, CaliptraDpeProfile::Mldsa87, &mut cmd, None).unwrap();
+
+    check_dpe_status(&resp.data, DpeErrorCode::NoError);
+    assert!(matches!(
+        Response::try_read_from_bytes(&cmd, &resp.data).unwrap(),
+        Response::Sign(SignResp::Mldsa87(_))
+    ));
 }
 
 #[test]
