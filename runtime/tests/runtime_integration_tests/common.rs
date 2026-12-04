@@ -672,7 +672,7 @@ pub fn execute_dpe_cmd_raw(
     };
 
     // Fill the request buffer with the correct info
-    let mut cmd_data: [u8; 512] = [0u8; InvokeDpeReq::DATA_MAX_SIZE];
+    let mut cmd_data = [0u8; InvokeDpeMldsa87Req::DATA_MAX_SIZE];
     let cmd_hdr = CommandHdr::new(profile.into(), dpe_cmd.id());
     let cmd_hdr_buf = cmd_hdr.as_bytes();
     cmd_data[..cmd_hdr_buf.len()].copy_from_slice(cmd_hdr_buf);
@@ -681,14 +681,19 @@ pub fn execute_dpe_cmd_raw(
 
     // Get the profile specific mailbox command
     let (cmd_id, mut mbox_cmd) = match profile {
-        CaliptraDpeProfile::Ecc384 => (
-            CommandId::INVOKE_DPE_ECC384,
-            MailboxReq::InvokeDpeEcc384Command(InvokeDpeReq {
-                hdr: MailboxReqHeader { chksum: 0 },
-                data: cmd_data,
-                data_size: (cmd_hdr_buf.len() + dpe_cmd_buf.len()) as u32,
-            }),
-        ),
+        CaliptraDpeProfile::Ecc384 => {
+            let data_size = cmd_hdr_buf.len() + dpe_cmd_buf.len();
+            let mut data = [0u8; InvokeDpeReq::DATA_MAX_SIZE];
+            data[..data_size].copy_from_slice(&cmd_data[..data_size]);
+            (
+                CommandId::INVOKE_DPE_ECC384,
+                MailboxReq::InvokeDpeEcc384Command(InvokeDpeReq {
+                    hdr: MailboxReqHeader { chksum: 0 },
+                    data,
+                    data_size: data_size as u32,
+                }),
+            )
+        }
         CaliptraDpeProfile::Mldsa87 => (
             CommandId::INVOKE_DPE_MLDSA87,
             MailboxReq::InvokeDpeMldsa87Command(InvokeDpeMldsa87Req {

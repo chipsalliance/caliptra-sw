@@ -295,6 +295,30 @@ static int derive_context_exported_cdi(struct dpe_derive_context_exported_cdi_re
     return 0;
 }
 
+static int derive_context_exported_cdi_mldsa87(struct dpe_derive_context_exported_cdi_response *out, int flags)
+{
+    struct caliptra_invoke_dpe_mldsa87_req dpe_req = { 0 };
+    struct caliptra_invoke_dpe_resp dpe_resp = { 0 };
+
+    dpe_req.derive_context_cmd.cmd_hdr.magic = DPE_MAGIC;
+    dpe_req.derive_context_cmd.cmd_hdr.cmd_id = DPE_DERIVE_CONTEXT;
+    dpe_req.derive_context_cmd.cmd_hdr.profile = DPE_PROFILE_MLDSA87;
+    dpe_req.derive_context_cmd.flags = flags;
+    dpe_req.data_size = sizeof(struct dpe_derive_context_cmd);
+
+    int status = caliptra_invoke_dpe_mldsa87_command(&dpe_req, &dpe_resp, false);
+    if (status) {
+        printf("DPE MLDSA87 Command failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    memcpy(out, &dpe_resp.derive_context_exported_cdi_resp, sizeof(struct dpe_derive_context_exported_cdi_response));
+    printf("DPE MLDSA87 Command: OK\n");
+
+    return 0;
+}
+
 int boot_to_ready_for_fw(const test_info* info, bool req_idev_csr)
 {
     int status;
@@ -924,6 +948,62 @@ int rt_test_all_commands(const test_info *info)
         printf("DPE MLDSA87 Command: OK\n");
     }
 
+    // INVOKE_DPE_MLDSA87 SIGN with a caller supplied mu
+    memset(&dpe_mldsa87_req, 0, sizeof(dpe_mldsa87_req));
+    dpe_mldsa87_req.data_size = sizeof(struct dpe_sign_mldsa87_cmd);
+    dpe_mldsa87_req.sign_cmd.cmd_hdr.magic = DPE_MAGIC;
+    dpe_mldsa87_req.sign_cmd.cmd_hdr.cmd_id = DPE_SIGN;
+    dpe_mldsa87_req.sign_cmd.cmd_hdr.profile = DPE_PROFILE_MLDSA87;
+    memset(dpe_mldsa87_req.sign_cmd.to_be_signed, 0xa5, sizeof(dpe_mldsa87_req.sign_cmd.to_be_signed));
+
+    status = caliptra_invoke_dpe_mldsa87_command(&dpe_mldsa87_req, &dpe_resp, false);
+
+    if (status)
+    {
+        printf("DPE MLDSA87 Sign (mu) failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        failure = 1;
+    }
+    else if (dpe_resp.sign_mldsa87_resp.resp_hdr.status != DPE_NO_ERROR)
+    {
+        printf("DPE MLDSA87 Sign (mu) DPE status: 0x%x\n", dpe_resp.sign_mldsa87_resp.resp_hdr.status);
+        failure = 1;
+    }
+    else
+    {
+        printf("DPE MLDSA87 Sign (mu): OK\n");
+    }
+
+    // INVOKE_DPE_MLDSA87 SIGN with a raw message
+    const char raw_msg[] = "libcaliptra raw ML-DSA-87 message";
+
+    memset(&dpe_mldsa87_req, 0, sizeof(dpe_mldsa87_req));
+    dpe_mldsa87_req.data_size = sizeof(struct dpe_sign_mldsa87_raw_cmd);
+    dpe_mldsa87_req.sign_raw_cmd.cmd_hdr.magic = DPE_MAGIC;
+    dpe_mldsa87_req.sign_raw_cmd.cmd_hdr.cmd_id = DPE_SIGN;
+    dpe_mldsa87_req.sign_raw_cmd.cmd_hdr.profile = DPE_PROFILE_MLDSA87;
+    dpe_mldsa87_req.sign_raw_cmd.flags = DPE_SIGN_FLAG_IS_RAW;
+    dpe_mldsa87_req.sign_raw_cmd.size = sizeof(raw_msg);
+    memcpy(dpe_mldsa87_req.sign_raw_cmd.raw_data, raw_msg, sizeof(raw_msg));
+
+    status = caliptra_invoke_dpe_mldsa87_command(&dpe_mldsa87_req, &dpe_resp, false);
+
+    if (status)
+    {
+        printf("DPE MLDSA87 Sign (raw) failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        failure = 1;
+    }
+    else if (dpe_resp.sign_mldsa87_resp.resp_hdr.status != DPE_NO_ERROR)
+    {
+        printf("DPE MLDSA87 Sign (raw) DPE status: 0x%x\n", dpe_resp.sign_mldsa87_resp.resp_hdr.status);
+        failure = 1;
+    }
+    else
+    {
+        printf("DPE MLDSA87 Sign (raw): OK\n");
+    }
+
     // FW_INFO
     struct caliptra_fw_info_resp fw_info_resp;
 
@@ -1461,6 +1541,70 @@ int sign_with_exported_ecdsa_cdi_hitless(const test_info* info)
     return 0;
 }
 
+int sign_with_exported_mldsa_cdi(const test_info* info)
+{
+    struct dpe_derive_context_exported_cdi_response exported_resp = { 0 };
+    struct caliptra_sign_with_exported_mldsa_req sign_req = { 0 };
+    struct caliptra_sign_with_exported_mldsa_resp sign_resp = { 0 };
+
+    int status = boot_to_ready_for_fw(info, false);
+
+    if (status) {
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    status = caliptra_upload_fw(&info->image_bundle, false);
+
+    if (status) {
+        printf("FW Load Failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    if (derive_context_exported_cdi_mldsa87(&exported_resp, DPE_DERIVE_CONTEXT_FLAG_EXPORT_CDI | DPE_DERIVE_CONTEXT_FLAG_CREATE_CERTIFICATE)) {
+        printf("Failed to export CDI\n");
+        return 1;
+    }
+
+    memcpy(sign_req.exported_cdi_handle, exported_resp.exported_cdi_handle, sizeof(sign_req.exported_cdi_handle));
+
+    // Mu
+    sign_req.sign_type = SIGN_WITH_EXPORTED_MLDSA_TYPE_MU;
+    sign_req.tbs_size = 64;
+    memset(sign_req.tbs, 0xa5, sign_req.tbs_size);
+
+    status = caliptra_sign_with_exported_mldsa(&sign_req, &sign_resp, false);
+
+    if (status) {
+        printf("Sign with exported Mldsa (mu) failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    printf("Sign with exported Mldsa (mu): OK\n");
+
+    // Raw
+    const char raw_msg[] = "libcaliptra raw ML-DSA-87 message";
+
+    memset(sign_req.tbs, 0, sizeof(sign_req.tbs));
+    sign_req.sign_type = SIGN_WITH_EXPORTED_MLDSA_TYPE_RAW;
+    sign_req.tbs_size = sizeof(raw_msg);
+    memcpy(sign_req.tbs, raw_msg, sizeof(raw_msg));
+
+    status = caliptra_sign_with_exported_mldsa(&sign_req, &sign_resp, false);
+
+    if (status) {
+        printf("Sign with exported Mldsa (raw) failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        return 1;
+    }
+
+    printf("Sign with exported Mldsa (raw): OK\n");
+
+    return 0;
+}
+
 // Issue FW load commands repeatedly
 // Coverage for piecewise FW load and runtime FW updates
 int upload_fw_piecewise(const test_info *info)
@@ -1610,6 +1754,7 @@ int run_tests(const test_info *info)
     run_test(upload_fw_piecewise, info, "Test Piecewise FW Load");
     run_test(sign_with_exported_ecdsa_cdi, info, "Test Sign with Exported ECDSA");
     run_test(sign_with_exported_ecdsa_cdi_hitless, info, "Test Exported CDI Hitless Update");
+    run_test(sign_with_exported_mldsa_cdi, info, "Test Sign with Exported MLDSA");
 
     if (global_test_result)
     {
