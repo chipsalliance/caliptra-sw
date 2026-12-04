@@ -5,9 +5,9 @@
 
 use caliptra_drivers::{
     memory_layout::ICCM_ORG, report_boot_status, report_fw_error_non_fatal, CaliptraError,
-    PersistentDataAccessor, RomPersistentData, SocIfc,
+    EntropyCombiner, EntropyRegs, PersistentDataAccessor, RomPersistentData, SocIfc, Trng,
 };
-use caliptra_registers::soc_ifc::SocIfcReg;
+use caliptra_registers::{csrng::CsrngReg, soc_ifc::SocIfcReg, soc_ifc_trng::SocIfcTrngReg};
 use caliptra_test_harness::println;
 
 #[no_mangle]
@@ -18,12 +18,28 @@ extern "C" fn main() {
     rom.major_version = RomPersistentData::MAJOR_VERSION;
     rom.minor_version = RomPersistentData::MINOR_VERSION;
 
-    let mut soc_ifc = SocIfc::new(unsafe { SocIfcReg::new() });
+    // Match the real ROM-to-FMC handoff contract: initialize entropy_src / TRNG
+    // and clear DRBG state before jumping to FMC, which uses Trng::new_configured().
+    let soc_ifc_reg = unsafe { SocIfcReg::new() };
+    let mut entropy = unsafe { EntropyRegs::new() };
+    if soc_ifc_reg.regs().cptra_hw_config().read().dual_i_trng_en() {
+        EntropyCombiner::new(entropy.combiner_mut())
+            .kat_and_lock_if_needed()
+            .unwrap();
+    }
+    let mut trng = Trng::new(
+        unsafe { CsrngReg::new() },
+        entropy,
+        unsafe { SocIfcTrngReg::new() },
+        &soc_ifc_reg,
+        persistent_data,
+    )
+    .unwrap();
+    trng.clear_for_handoff().unwrap();
+
+    let mut soc_ifc = SocIfc::new(soc_ifc_reg);
     soc_ifc.set_wdt1_timeout(20_000_000);
-    unsafe { SocIfcReg::new() }
-        .regs_mut()
-        .cptra_wdt_timer1_en()
-        .write(|w| w.timer1_en(true));
+    soc_ifc.configure_wdt1(true);
     report_fw_error_non_fatal(CaliptraError::FMC_HANDOFF_NOT_READY_FOR_RT.into());
     println!("Launching FMC with invalid FHT");
     report_boot_status(0xf000_0000);
