@@ -1495,6 +1495,19 @@ int caliptra_sign_with_exported_ecdsa(struct caliptra_sign_with_exported_ecdsa_r
     return pack_and_execute_command(&p, async);
 }
 
+// Sign with Exported Mldsa
+int caliptra_sign_with_exported_mldsa(struct caliptra_sign_with_exported_mldsa_req *req, struct caliptra_sign_with_exported_mldsa_resp *resp, bool async)
+{
+    if (!req || !resp)
+    {
+        return INVALID_PARAMS;
+    }
+
+    CREATE_PARCEL(p, OP_SIGN_WITH_EXPORTED_MLDSA, req, resp);
+
+    return pack_and_execute_command(&p, async);
+}
+
 // Revoke Exported CDI Handle
 int caliptra_revoke_exported_cdi_handle(struct caliptra_revoke_exported_cdi_handle_req *req, bool async)
 {
