@@ -1974,13 +1974,20 @@ impl<'a> DmaEncryptionEngine<'a> {
         }
     }
 
-    // Check if the encryption engine is ready
-    pub fn check_ready(&self) -> CaliptraResult<()> {
-        let ctrl = EncryptionEngineCtrl(self.read_ctrl());
-        if ctrl.ready_bit() {
-            Ok(())
-        } else {
-            Err(CaliptraError::OCP_LOCK_ENGINE_NOT_READY)
+    /// Check if the encryption engine is ready.
+    ///
+    /// Polls CTRL.RDY for up to `timeout_mtime`
+    pub fn check_ready(&self, soc_ifc: &SocIfc, timeout_mtime: u64) -> CaliptraResult<()> {
+        let start_mtime = soc_ifc.get_timestamp();
+        loop {
+            let ctrl = EncryptionEngineCtrl(self.read_ctrl());
+            if ctrl.ready_bit() {
+                return Ok(());
+            }
+            let elapsed_mtime = soc_ifc.get_timestamp() - start_mtime;
+            if elapsed_mtime > timeout_mtime {
+                return Err(CaliptraError::OCP_LOCK_ENGINE_NOT_READY);
+            }
         }
     }
 
