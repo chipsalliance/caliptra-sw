@@ -892,6 +892,27 @@ impl<'a> DmaRecovery<'a> {
         mmio.check_error(res)?
     }
 
+    /// Like [`Self::with_sha_acc`], but neither takes nor releases the SHA
+    /// accelerator lock, for a stream that holds it across calls.
+    #[cfg(feature = "runtime")]
+    fn with_sha_acc_regs<T, F>(&self, f: F) -> CaliptraResult<T>
+    where
+        F: FnOnce(&ShaAccRegisterBlock<&DmaMmio>) -> CaliptraResult<T>,
+    {
+        let mmio = DmaMmio::new(self.caliptra_base, self.dma);
+        // SAFETY: we aren't referencing memory directly
+        let regs = unsafe {
+            ShaAccRegisterBlock::new_with_mmio(
+                // add the accelerator offset since all registers are relative to 0x2100 but need to be relative to 0x0
+                core::ptr::null_mut::<u32>()
+                    .wrapping_add(Self::SHA_ACC_OFFSET / core::mem::size_of::<u32>()),
+                &mmio,
+            )
+        };
+        let res = f(&regs);
+        mmio.check_error(res)?
+    }
+
     /// Returns the appropriate block mode for the given AXI address.
     fn block_mode_for_addr(&self, addr: AxiAddr) -> BlockMode {
         if addr == self.recovery_base + Self::INDIRECT_FIFO_DATA_OFFSET {
@@ -1727,19 +1748,24 @@ impl<'a> DmaRecovery<'a> {
         };
 
         // Reading LOCK as 0 acquires it for the DMA AXI user.
-        if self.with_sha_acc(|dma_sha| dma_sha.lock().read().lock())? {
-            return Err(CaliptraError::DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED);
-        }
-        let stream = DmaShaStream { mode, total: 0 };
-        let result = self.with_sha_acc(|dma_sha| {
+        let acquired = self.with_sha_acc_regs(|dma_sha| {
+            if dma_sha.lock().read().lock() {
+                return Ok(false);
+            }
             // false means swap endianness to match SHA engine
             dma_sha
                 .mode()
-                .write(|w| w.endian_toggle(false).mode(|_| cmd))
+                .write(|w| w.endian_toggle(false).mode(|_| cmd));
+            Ok(true)
         });
-        if let Err(e) = result {
-            let _ = self.sha_stream_abort(stream);
-            return Err(e);
+        let stream = DmaShaStream { mode, total: 0 };
+        match acquired {
+            Ok(true) => {}
+            Ok(false) => return Err(CaliptraError::DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED),
+            Err(e) => {
+                let _ = self.sha_stream_abort(stream);
+                return Err(e);
+            }
         }
 
         self.sha_stream_update(stream, source, length)
@@ -1761,7 +1787,7 @@ impl<'a> DmaRecovery<'a> {
             .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)
             .and_then(|total| {
                 stream.total = total;
-                self.with_sha_acc(|dma_sha| {
+                self.with_sha_acc_regs(|dma_sha| {
                     dma_sha.dlen().write(|_| total);
                     if length == 0 {
                         return Ok(());
@@ -1769,7 +1795,7 @@ impl<'a> DmaRecovery<'a> {
                     // Safety: the dma_sha is relative to 0, so we can use it to get the offset of the data in register.
                     let write_addr = self.caliptra_base + (dma_sha.datain().ptr as u32 as u64);
                     self.chunked_sha_datain(source, length, write_addr, AesDmaMode::None)
-                })?
+                })
             });
         match result {
             Ok(()) => Ok(stream),
@@ -1802,14 +1828,17 @@ impl<'a> DmaRecovery<'a> {
             Ok(())
         } else {
             // DLEN already holds the total, written by the last update.
-            self.with_sha_acc(|dma_sha| dma_sha.execute().write(|w| w.execute(true)))
-                .and_then(|_| {
-                    // Only reads the digest; the lock is held by the DMA AXI user.
-                    let mut acc_op = sha_acc
-                        .try_start_operation(ShaAccLockState::AssumedLocked)?
-                        .ok_or(CaliptraError::RUNTIME_INTERNAL)?;
-                    acc_op.stream_wait_for_done_512(digest)
-                })
+            self.with_sha_acc_regs(|dma_sha| {
+                dma_sha.execute().write(|w| w.execute(true));
+                Ok(())
+            })
+            .and_then(|_| {
+                // Only reads the digest; the lock is held by the DMA AXI user.
+                let mut acc_op = sha_acc
+                    .try_start_operation(ShaAccLockState::AssumedLocked)?
+                    .ok_or(CaliptraError::RUNTIME_INTERNAL)?;
+                acc_op.stream_wait_for_done_512(digest)
+            })
         };
         let release = self.sha_stream_abort(stream);
         result.and(release)
@@ -1820,7 +1849,10 @@ impl<'a> DmaRecovery<'a> {
     #[cfg(feature = "runtime")]
     pub fn sha_stream_abort(&self, stream: DmaShaStream) -> CaliptraResult<()> {
         let _ = stream;
-        self.with_sha_acc(|dma_sha| dma_sha.lock().write(|w| w.lock(true)))
+        self.with_sha_acc_regs(|dma_sha| {
+            dma_sha.lock().write(|w| w.lock(true));
+            Ok(())
+        })
     }
 }
 
