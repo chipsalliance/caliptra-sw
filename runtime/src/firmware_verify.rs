@@ -43,6 +43,8 @@ pub struct FirmwareVerifyCmd;
 impl FirmwareVerifyCmd {
     #[inline(never)]
     pub(crate) fn execute(drivers: &mut Drivers, src: VerifySrc) -> CaliptraResult<MboxStatusE> {
+        // The image verifier needs the SHA accelerator.
+        drivers.end_sha_dma_stream();
         let mut manifest = ImageManifest::new_zeroed();
         let (image_size, image_source) = match src {
             VerifySrc::Mbox => {

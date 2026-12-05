@@ -1794,6 +1794,125 @@ Command Code: `0x434D_5341` ("CMSA")
 | data_len    | u32           | Length of the digest in bytes: 48 for SHA-384, 64 for SHA-512.
 | hash        | u8[data_len]  | Digest of the range.
 
+### CM\_SHA\_DMA\_INIT
+
+Starts a SHA-384 or SHA-512 digest over several ranges of AXI memory, like
+`CM_SHA_DMA` but split over several commands. Use it when the data is not
+contiguous, when the caller has to change an address window between ranges, or
+when one `CM_SHA_DMA` command would run into the command watchdog.
+
+The sequence is:
+* 1 `CM_SHA_DMA_INIT` command
+* 0 or more `CM_SHA_DMA_UPDATE` commands
+* 1 `CM_SHA_DMA_FINAL` command
+
+Each command reads its range with the DMA engine and streams it into the SHA
+accelerator before it returns. The digest covers the ranges in the order they
+were sent.
+
+The SHA accelerator holds the hash state, so there is no context and at most one
+stream is in progress:
+- `CM_SHA_DMA_INIT` locks the SHA accelerator for Caliptra's DMA, and it stays
+  locked until `CM_SHA_DMA_FINAL`. Meanwhile `CM_SHA_DMA` fails with
+  `DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED`, and the stream is not affected.
+- A caller must end every stream with `CM_SHA_DMA_FINAL`. There is no timeout:
+  a stream that is never finished keeps the SHA accelerator locked until a
+  command below ends it.
+- `CM_SHA_DMA_INIT` while a stream is in progress ends that stream without a
+  digest and starts a new one.
+- These commands need the SHA accelerator, so they end a stream in progress
+  without a digest: `SELF_TEST_START`, `SHUTDOWN`, `FIRMWARE_VERIFY`,
+  `AUTHORIZE_AND_STASH` with an image hash read over DMA, and a firmware
+  update.
+- Autonomous self-tests wait until the stream ends.
+- A fatal error leaves the SHA accelerator locked by Caliptra's DMA until reset.
+- `CM_SHA_DMA_UPDATE` and `CM_SHA_DMA_FINAL` without a stream in progress fail
+  with `RUNTIME_CM_SHA_DMA_NO_STREAM`.
+
+The restrictions of `CM_SHA_DMA` apply to each command and range, with these
+differences:
+- `length` may be 0. Such a range is not read and not checked.
+- A range that is rejected before it is read (bad length or address, or a
+  protected region) leaves the stream as it was.
+- A DMA error reported while a range is fed ends the stream and unlocks the
+  SHA accelerator.
+- The total length of the stream must fit in 32 bits. It may be 0:
+  `CM_SHA_DMA_FINAL` of an empty stream returns the digest of the empty
+  message.
+- `CM_SHA_DMA_FINAL` always ends the stream and unlocks the SHA accelerator,
+  except when its own range is rejected.
+
+The command watchdog applies to each command, not to the whole stream. A range
+that Caliptra's DMA cannot read stops the command as described for
+`CM_SHA_DMA`, and Caliptra must be reset.
+
+Command Code: `0x434D_4249` ("CMBI")
+
+*Table: `CM_SHA_DMA_INIT` input arguments*
+
+| **Name**       | **Type** | **Description**
+| --------       | -------- | ---------------
+| chksum         | u32      | Checksum over other input arguments, computed by the caller. Little endian.
+| flags          | u32      | Reserved. Must be 0.
+| hash_algorithm | u32      | 1 = SHA-384, 2 = SHA-512.
+| axi_addr_lo    | u32      | Lower 32 bits of the AXI address.
+| axi_addr_hi    | u32      | Upper 32 bits of the AXI address.
+| length         | u32      | Number of bytes to hash. May be 0.
+
+*Table: `CM_SHA_DMA_INIT` output arguments*
+
+| **Name**    | **Type** | **Description**
+| --------    | -------- | ---------------
+| chksum      | u32      | Checksum over other output arguments, computed by Caliptra. Little endian.
+| fips_status | u32      | Indicates if the command is FIPS approved or an error.
+
+### CM\_SHA\_DMA\_UPDATE
+
+Hashes the next range of the stream started by `CM_SHA_DMA_INIT`.
+
+Command Code: `0x434D_4255` ("CMBU")
+
+*Table: `CM_SHA_DMA_UPDATE` input arguments*
+
+| **Name**    | **Type** | **Description**
+| --------    | -------- | ---------------
+| chksum      | u32      | Checksum over other input arguments, computed by the caller. Little endian.
+| axi_addr_lo | u32      | Lower 32 bits of the AXI address.
+| axi_addr_hi | u32      | Upper 32 bits of the AXI address.
+| length      | u32      | Number of bytes to hash. May be 0.
+
+*Table: `CM_SHA_DMA_UPDATE` output arguments*
+
+| **Name**    | **Type** | **Description**
+| --------    | -------- | ---------------
+| chksum      | u32      | Checksum over other output arguments, computed by Caliptra. Little endian.
+| fips_status | u32      | Indicates if the command is FIPS approved or an error.
+
+### CM\_SHA\_DMA\_FINAL
+
+Hashes the last range of the stream started by `CM_SHA_DMA_INIT`, returns the
+digest of the whole stream and unlocks the SHA accelerator.
+
+Command Code: `0x434D_4246` ("CMBF")
+
+*Table: `CM_SHA_DMA_FINAL` input arguments*
+
+| **Name**    | **Type** | **Description**
+| --------    | -------- | ---------------
+| chksum      | u32      | Checksum over other input arguments, computed by the caller. Little endian.
+| axi_addr_lo | u32      | Lower 32 bits of the AXI address.
+| axi_addr_hi | u32      | Upper 32 bits of the AXI address.
+| length      | u32      | Number of bytes to hash. May be 0.
+
+*Table: `CM_SHA_DMA_FINAL` output arguments*
+
+| **Name**    | **Type**      | **Description**
+| --------    | --------      | ---------------
+| chksum      | u32           | Checksum over other output arguments, computed by Caliptra. Little endian.
+| fips_status | u32           | Indicates if the command is FIPS approved or an error.
+| data_len    | u32           | Length of the digest in bytes: 48 for SHA-384, 64 for SHA-512.
+| hash        | u8[data_len]  | Digest of the stream.
+
 ### ACTIVATE_FIRMWARE
 
 The MCU uses this command to 'activate' the image that has been previously downloaded through PLDM - T5.

@@ -39,6 +39,12 @@ const SHA384_EMPTY: Array4x12 = Array4x12::new([
     0x38b060a7, 0x51ac9638, 0x4cd9327e, 0xb1b1e36a, 0x21fdb711, 0x14be0743, 0x4c0cc7bf, 0x63f6e1da,
     0x274edebf, 0xe76f65fb, 0xd51ad2f1, 0x4898b95b,
 ]);
+// SHA512 of empty stream
+#[cfg(feature = "runtime")]
+const SHA512_EMPTY: Array4x16 = Array4x16::new([
+    0xcf83e135, 0x7eefb8bd, 0xf1542850, 0xd66d8007, 0xd620e405, 0x0b5715dc, 0x83f4a921, 0xd36ce9ce,
+    0x47d0d13c, 0x5d85f2b0, 0xff8318d2, 0x877eec2f, 0x63b931bd, 0x47417a81, 0xa538327a, 0xf927da3e,
+]);
 
 pub enum DmaReadTarget {
     Mbox(u32),
@@ -886,6 +892,27 @@ impl<'a> DmaRecovery<'a> {
         mmio.check_error(res)?
     }
 
+    /// Like [`Self::with_sha_acc`], but neither takes nor releases the SHA
+    /// accelerator lock, for a stream that holds it across calls.
+    #[cfg(feature = "runtime")]
+    fn with_sha_acc_regs<T, F>(&self, f: F) -> CaliptraResult<T>
+    where
+        F: FnOnce(&ShaAccRegisterBlock<&DmaMmio>) -> CaliptraResult<T>,
+    {
+        let mmio = DmaMmio::new(self.caliptra_base, self.dma);
+        // SAFETY: we aren't referencing memory directly
+        let regs = unsafe {
+            ShaAccRegisterBlock::new_with_mmio(
+                // add the accelerator offset since all registers are relative to 0x2100 but need to be relative to 0x0
+                core::ptr::null_mut::<u32>()
+                    .wrapping_add(Self::SHA_ACC_OFFSET / core::mem::size_of::<u32>()),
+                &mmio,
+            )
+        };
+        let res = f(&regs);
+        mmio.check_error(res)?
+    }
+
     /// Returns the appropriate block mode for the given AXI address.
     fn block_mode_for_addr(&self, addr: AxiAddr) -> BlockMode {
         if addr == self.recovery_base + Self::INDIRECT_FIFO_DATA_OFFSET {
@@ -1697,6 +1724,168 @@ impl<'a> DmaRecovery<'a> {
 
             Ok(digest)
         })
+    }
+
+    /// Start a SHA accelerator stream that is fed over several calls.
+    ///
+    /// Locks the accelerator for Caliptra's DMA, selects the stream mode and
+    /// feeds `length` bytes from `source` (`length` may be 0). The returned
+    /// [`DmaShaStream`] stands for the lock: only [`Self::sha_stream_finish`]
+    /// and [`Self::sha_stream_abort`] consume it, and they release the lock.
+    /// The uC cannot release a lock held by the DMA, so the caller must keep
+    /// the token until the stream ends. If feeding fails, the lock is released
+    /// before the error is returned.
+    #[cfg(feature = "runtime")]
+    pub fn sha_stream_start(
+        &self,
+        mode: DmaShaStreamMode,
+        source: AxiAddr,
+        length: u32,
+    ) -> CaliptraResult<DmaShaStream> {
+        let cmd = match mode {
+            DmaShaStreamMode::Sha384 => ShaCmdE::ShaStream384,
+            DmaShaStreamMode::Sha512 => ShaCmdE::ShaStream512,
+        };
+
+        // Reading LOCK as 0 acquires it for the DMA AXI user.
+        let acquired = self.with_sha_acc_regs(|dma_sha| {
+            if dma_sha.lock().read().lock() {
+                return Ok(false);
+            }
+            // false means swap endianness to match SHA engine
+            dma_sha
+                .mode()
+                .write(|w| w.endian_toggle(false).mode(|_| cmd));
+            Ok(true)
+        });
+        let stream = DmaShaStream { mode, total: 0 };
+        match acquired {
+            Ok(true) => {}
+            Ok(false) => return Err(CaliptraError::DRIVER_DMA_SHA_ACCELERATOR_NOT_LOCKED),
+            Err(e) => {
+                let _ = self.sha_stream_abort(stream);
+                return Err(e);
+            }
+        }
+
+        self.sha_stream_update(stream, source, length)
+    }
+
+    /// Feed `length` bytes from `source` into `stream`. DLEN is set to the
+    /// new total first, so the accelerator never sees more data than DLEN.
+    /// If feeding fails, the lock is released before the error is returned.
+    #[cfg(feature = "runtime")]
+    pub fn sha_stream_update(
+        &self,
+        mut stream: DmaShaStream,
+        source: AxiAddr,
+        length: u32,
+    ) -> CaliptraResult<DmaShaStream> {
+        let result = stream
+            .total
+            .checked_add(length)
+            .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)
+            .and_then(|total| {
+                stream.total = total;
+                self.with_sha_acc_regs(|dma_sha| {
+                    dma_sha.dlen().write(|_| total);
+                    if length == 0 {
+                        return Ok(());
+                    }
+                    // Safety: the dma_sha is relative to 0, so we can use it to get the offset of the data in register.
+                    let write_addr = self.caliptra_base + (dma_sha.datain().ptr as u32 as u64);
+                    self.chunked_sha_datain(source, length, write_addr, AesDmaMode::None)
+                })
+            });
+        match result {
+            Ok(()) => Ok(stream),
+            Err(e) => {
+                let _ = self.sha_stream_abort(stream);
+                Err(e)
+            }
+        }
+    }
+
+    /// Finish `stream` after its last [`Self::sha_stream_update`], and
+    /// release the accelerator, also on error. Writes all 16 digest words; a
+    /// SHA-384 digest is the first 12.
+    ///
+    /// An empty stream gives the digest of the empty message without using
+    /// the accelerator: in streaming mode it starts on the first DATAIN write,
+    /// so EXECUTE without data never sets VALID.
+    #[cfg(feature = "runtime")]
+    pub fn sha_stream_finish(
+        &self,
+        stream: DmaShaStream,
+        sha_acc: &mut Sha2_512_384Acc,
+        digest: &mut Array4x16,
+    ) -> CaliptraResult<()> {
+        let result = if stream.total == 0 {
+            match stream.mode {
+                DmaShaStreamMode::Sha384 => digest.0[..12].copy_from_slice(&SHA384_EMPTY.0),
+                DmaShaStreamMode::Sha512 => *digest = SHA512_EMPTY,
+            }
+            Ok(())
+        } else {
+            // DLEN already holds the total, written by the last update.
+            self.with_sha_acc_regs(|dma_sha| {
+                dma_sha.execute().write(|w| w.execute(true));
+                Ok(())
+            })
+            .and_then(|_| {
+                // Only reads the digest; the lock is held by the DMA AXI user.
+                let mut acc_op = sha_acc
+                    .try_start_operation(ShaAccLockState::AssumedLocked)?
+                    .ok_or(CaliptraError::RUNTIME_INTERNAL)?;
+                acc_op.stream_wait_for_done_512(digest)
+            })
+        };
+        let release = self.sha_stream_abort(stream);
+        result.and(release)
+    }
+
+    /// End `stream` without a digest and release the SHA accelerator lock.
+    /// The lock has to be released over DMA for it to take effect.
+    #[cfg(feature = "runtime")]
+    pub fn sha_stream_abort(&self, stream: DmaShaStream) -> CaliptraResult<()> {
+        let _ = stream;
+        self.with_sha_acc_regs(|dma_sha| {
+            dma_sha.lock().write(|w| w.lock(true));
+            Ok(())
+        })
+    }
+}
+
+/// Digest selected by [`DmaRecovery::sha_stream_start`].
+#[cfg(feature = "runtime")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DmaShaStreamMode {
+    Sha384,
+    Sha512,
+}
+
+/// A SHA accelerator stream started by [`DmaRecovery::sha_stream_start`].
+///
+/// Holding it means Caliptra's DMA holds the accelerator lock. It cannot be
+/// copied, and only [`DmaRecovery::sha_stream_finish`] and
+/// [`DmaRecovery::sha_stream_abort`] consume it, releasing the lock.
+#[cfg(feature = "runtime")]
+#[must_use]
+pub struct DmaShaStream {
+    mode: DmaShaStreamMode,
+    // bytes fed so far
+    total: u32,
+}
+
+#[cfg(feature = "runtime")]
+impl DmaShaStream {
+    pub fn mode(&self) -> DmaShaStreamMode {
+        self.mode
+    }
+
+    /// Bytes fed so far.
+    pub fn total(&self) -> u32 {
+        self.total
     }
 }
 
