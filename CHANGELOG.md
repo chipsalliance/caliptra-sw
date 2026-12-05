@@ -6,7 +6,7 @@ ROM 2.2.0 RC1 updates subsystem provisioning and boot measurements, introduces
 dedicated PCR quote signing keys, and supports dual-source entropy on capable
 Caliptra 2.2 hardware.
 
-These notes cover ROM changes since `rom-2.1.3-1` through `9c4d5473` on
+These notes highlight ROM changes since `rom-2.1.3-1` through `9c4d5473` on
 `caliptra-2.2-dev`. The embedded ROM version is 2.2.0. This prerelease is not
 a qualified release.
 
@@ -46,14 +46,9 @@ a qualified release.
 - **Boot & Image Loading**:
   - Enforce the maximum supported firmware SVN even when anti-rollback is
     disabled or the device is unprovisioned (#4251).
-  - Defer `ready_for_mb_processing` until ROM enters the mailbox polling loop (#4109).
-  - Report non-authentication firmware download failures as `Recovery failed`
-    (`RECOVERY_STATUS` 0xC), retaining authentication-error reporting (#4360).
   - Disable branch prediction before startup to avoid speculative ICCM faults
     ([885b07fe](https://github.com/chipsalliance/caliptra-sw/commit/885b07fe25024e2e246ef3e95d076ee79884ebdf)).
 - **Security & State Cleanup**:
-  - Add missing CFI assertions in ROM/image verification and align debug-unlock
-    token checks with the verified control flow (#4458, #4459).
   - Match inclusive entropy health-test cutoffs and bound CSRNG entropy waits (#4448).
   - Clear DRBG and queued entropy state before FMC handoff; zeroize the active
     entropy sources and dual-source combiner while retaining lock/policy state (#4448, #4475).
@@ -61,7 +56,7 @@ a qualified release.
   - Zeroize SHA and ECC engine state between cryptographic operations (#4441, #4422).
 - **ROM Footprint**:
   - Reduce ROM size by sharing boot-status/fuse-log paths and compacting
-    firmware-recovery reporting and driver code (#4521, #4522, #4524).
+    the recovery-reason lookup and driver code (#4521, #4522, #4524).
 
 ### Compatibility & Qualification Notes
 
@@ -92,8 +87,6 @@ Highlights present on `caliptra-2.2-dev`:
   of AXI memory (#4493).
 - Share the DMA hash path so the largest OCP update bundle fits the unchanged
   262,144-byte mailbox limit (#4493).
-- Report non-authentication recovery failures with `RECOVERY_STATUS` 0xC and
-  the failing image index, while retaining authentication-error reporting (#4493).
 - On subsystem hardware, reserve PCRs 4 and 5 for ICCM Current and Journey
   measurements, respectively.
 - Add `CM_KEY_GEN`, command-count self-tests, and live Field Entropy status
@@ -111,8 +104,6 @@ This version identifies development builds, not a finalized or qualified release
   drained by runtime (#4449).
 - Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
   reset (#4481).
-- Report non-authentication firmware download failures with `RECOVERY_STATUS`
-  0xC (#4493).
 
 # fw-2.1.4
 
