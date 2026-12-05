@@ -43,11 +43,6 @@ a qualified release.
 
 ### Fixes
 
-- **Boot & Image Loading**:
-  - Enforce the maximum supported firmware SVN even when anti-rollback is
-    disabled or the device is unprovisioned (#4251).
-  - Disable branch prediction before startup to avoid speculative ICCM faults
-    ([885b07fe](https://github.com/chipsalliance/caliptra-sw/commit/885b07fe25024e2e246ef3e95d076ee79884ebdf)).
 - **Security & State Cleanup**:
   - Match inclusive entropy health-test cutoffs and bound CSRNG entropy waits (#4448).
   - Clear DRBG and queued entropy state before FMC handoff; zeroize the active
