@@ -1,3 +1,75 @@
+# rom-2.2.0rc1
+
+## Caliptra ROM 2.2.0 RC1 Release Notes
+
+First Caliptra 2.2 ROM release candidate. These notes cover ROM changes since
+`rom-2.1.3-1` through `9c4d5473` on `caliptra-2.2-dev`.
+This is a prerelease, not a finalized or qualified release. The embedded ROM
+version is 2.2.0.
+
+### Features
+
+- **Caliptra 2.2 Hardware & Provisioning**:
+  - Use named subsystem firmware-configuration registers and independent
+    numeric SoC manifest SVN fuse floors ([23406353](https://github.com/chipsalliance/caliptra-sw/commit/2340635355b9835f912c5a47c52cb1db9fdebcad)).
+  - Consume the SoC-provisioned owner public-key hash instead of installing it
+    through the ROM mailbox ([1d2afa90](https://github.com/chipsalliance/caliptra-sw/commit/1d2afa905c73731597c6e51d62bd64a06791e33a)).
+  - Use hardware signature-verification verdicts and the 2.2 HMAC final-block
+    protocol ([3e36c25c](https://github.com/chipsalliance/caliptra-sw/commit/3e36c25c3cc8a4cc432359e558882e24f3c6cc5d),
+    [8561515a](https://github.com/chipsalliance/caliptra-sw/commit/8561515a72929dcfb09fe53922fbca2f6c082fe9)).
+  - Advertise dedicated PCR quote signing-key support through the ROM-owned
+    firmware handoff capability (#4470).
+- **Boot Measurements & CSR Authentication**:
+  - Reject ROM `STASH_MEASUREMENT`; the SoC submits boot measurements through
+    the stash register bank, which runtime drains before mailbox processing (#4449).
+  - Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
+    resets. Debug-locked CSR mode uses an all-zero key after locking;
+    debug-unlocked operation uses the public debug key (#4481).
+- **Entropy Sources**:
+  - Configure ES0 and ES1 independently from
+    `CPTRA_iTRNG_ENTROPY_CONFIG_{0,1,2}` and
+    `CPTRA_iTRNG1_ENTROPY_CONFIG_{0,1,2}`, including single-bit or
+    multi-channel health tests and cached warm/update-reset configuration (#4448).
+  - Support dual-iTRNG through the SHA3-384 entropy combiner, with a ROM KAT,
+    locked FIPS policy, and no fallback to ES0 when ES1 is absent or failing (#4448).
+
+### Fixes
+
+- **Boot & Image Loading**:
+  - Remove Boot Flow Monitor setup while retaining post-load ICCM digest
+    verification and hardware ICCM Current/Journey PCR reservations (#4490).
+  - Enforce the maximum supported firmware SVN even when anti-rollback is
+    disabled or the device is unprovisioned (#4251).
+  - Defer `ready_for_mb_processing` until ROM enters the mailbox polling loop (#4109).
+  - Report non-authentication firmware download failures as `Recovery failed`
+    (`RECOVERY_STATUS` 0xC), retaining authentication-error reporting (#4360).
+  - Disable branch prediction before startup to avoid speculative ICCM faults
+    ([885b07fe](https://github.com/chipsalliance/caliptra-sw/commit/885b07fe25024e2e246ef3e95d076ee79884ebdf)).
+- **Security & State Cleanup**:
+  - Add missing CFI assertions in ROM/image verification and align debug-unlock
+    token checks with the verified control flow (#4458, #4459).
+  - Match inclusive entropy health-test cutoffs and bound CSRNG entropy waits (#4448).
+  - Clear DRBG and queued entropy state before FMC handoff; zeroize the active
+    entropy sources and dual-source combiner while retaining lock/policy state (#4448, #4475).
+  - Byte-scrub persistent data, including padding, during zeroization (#4511).
+  - Zeroize SHA and ECC engine state between cryptographic operations (#4441, #4422).
+- **ROM Footprint**:
+  - Reduce ROM size by sharing boot-status/fuse-log paths and compacting
+    firmware-recovery reporting and driver code (#4521, #4522, #4524).
+
+### Compatibility & Qualification Notes
+
+- This ROM targets the pinned Caliptra 2.2 register layout; MCU provisioning
+  and FMC/runtime firmware must support the corresponding configuration,
+  handoff, and stash-bank protocols.
+- Dual-source operation requires hardware with ES1 and entropy-combiner
+  support. The FPGA dual-source cases remain opt-in and require a compatible
+  dual-iTRNG image; single-source/bypass passes are not dual-source validation.
+- Default entropy thresholds are not an approved qualification profile.
+  Integrators must derive cutoffs from their characterized noise sources.
+
+**Full Changelog**: https://github.com/chipsalliance/caliptra-sw/compare/rom-2.1.3-1...rom-2.2.0rc1
+
 # fw-2.2.0
 
 This is a combined runtime and FMC development version, not a finalized or
