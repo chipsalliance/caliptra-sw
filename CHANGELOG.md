@@ -2,10 +2,13 @@
 
 ## Caliptra ROM 2.2.0 RC1 Release Notes
 
-First Caliptra 2.2 ROM release candidate. These notes cover ROM changes since
-`rom-2.1.3-1` through `9c4d5473` on `caliptra-2.2-dev`.
-This is a prerelease, not a finalized or qualified release. The embedded ROM
-version is 2.2.0.
+ROM 2.2.0 RC1 updates subsystem provisioning and boot measurements, introduces
+dedicated PCR quote signing keys, and supports dual-source entropy on capable
+Caliptra 2.2 hardware.
+
+These notes cover ROM changes since `rom-2.1.3-1` through `9c4d5473` on
+`caliptra-2.2-dev`. The embedded ROM version is 2.2.0. This prerelease is not
+a qualified release.
 
 ### Features
 
@@ -17,11 +20,16 @@ version is 2.2.0.
   - Use hardware signature-verification verdicts and the 2.2 HMAC final-block
     protocol ([3e36c25c](https://github.com/chipsalliance/caliptra-sw/commit/3e36c25c3cc8a4cc432359e558882e24f3c6cc5d),
     [8561515a](https://github.com/chipsalliance/caliptra-sw/commit/8561515a72929dcfb09fe53922fbca2f6c082fe9)).
-  - Advertise dedicated PCR quote signing-key support through the ROM-owned
-    firmware handoff capability (#4470).
+  - Provision dedicated PCR quote signing keys and erase temporary FMC Alias
+    private material before entering FMC. The firmware handoff table
+    advertises this key lifecycle to FMC (#4470).
 - **Boot Measurements & CSR Authentication**:
-  - Reject ROM `STASH_MEASUREMENT`; the SoC submits boot measurements through
-    the stash register bank, which runtime drains before mailbox processing (#4449).
+  - Submit early SoC boot measurements through the stash register bank instead
+    of ROM `STASH_MEASUREMENT`. Runtime drains the bank into DPE and PCR31
+    before accepting mailbox commands (#4449).
+  - Verify the ICCM digest after loading firmware. On subsystem hardware,
+    PCRs 4 and 5 are reserved for ICCM Current and Journey measurements,
+    respectively.
   - Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
     resets. Debug-locked CSR mode uses an all-zero key after locking;
     debug-unlocked operation uses the public debug key (#4481).
@@ -36,8 +44,6 @@ version is 2.2.0.
 ### Fixes
 
 - **Boot & Image Loading**:
-  - Remove Boot Flow Monitor setup while retaining post-load ICCM digest
-    verification and hardware ICCM Current/Journey PCR reservations (#4490).
   - Enforce the maximum supported firmware SVN even when anti-rollback is
     disabled or the device is unprovisioned (#4251).
   - Defer `ready_for_mb_processing` until ROM enters the mailbox polling loop (#4109).
@@ -59,9 +65,9 @@ version is 2.2.0.
 
 ### Compatibility & Qualification Notes
 
-- This ROM targets the pinned Caliptra 2.2 register layout; MCU provisioning
-  and FMC/runtime firmware must support the corresponding configuration,
-  handoff, and stash-bank protocols.
+- This ROM targets Caliptra 2.2 hardware with the register layout from
+  Caliptra-SS `3b177cc6` (#4513). Use MCU provisioning and FMC/runtime firmware
+  that support the 2.2 configuration, handoff, and stash-bank protocols.
 - Dual-source operation requires hardware with ES1 and entropy-combiner
   support. The FPGA dual-source cases remain opt-in and require a compatible
   dual-iTRNG image; single-source/bypass passes are not dual-source validation.
@@ -88,8 +94,8 @@ Highlights present on `caliptra-2.2-dev`:
   262,144-byte mailbox limit (#4493).
 - Report non-authentication recovery failures with `RECOVERY_STATUS` 0xC and
   the failing image index, while retaining authentication-error reporting (#4493).
-- Preserve hardware ICCM Current and Journey PCR reservations independently
-  of Boot Flow Monitor enablement (#4490).
+- On subsystem hardware, reserve PCRs 4 and 5 for ICCM Current and Journey
+  measurements, respectively.
 - Add `CM_KEY_GEN`, command-count self-tests, and live Field Entropy status
   reporting through `FW_INFO` (#4444).
 
@@ -105,8 +111,6 @@ This version identifies development builds, not a finalized or qualified release
   drained by runtime (#4449).
 - Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
   reset (#4481).
-- Remove Boot Flow Monitor setup while retaining hardware ICCM Current and
-  Journey PCR reservations (#4490).
 - Report non-authentication firmware download failures with `RECOVERY_STATUS`
   0xC (#4493).
 
