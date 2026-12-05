@@ -37,12 +37,12 @@ use caliptra_common::{
         CmMldsaPublicKeyResp, CmMldsaSignReq, CmMldsaSignResp, CmMldsaVerifyReq,
         CmMlkemDecapsulateReq, CmMlkemDecapsulateResp, CmMlkemEncapsulateReq,
         CmMlkemEncapsulateResp, CmMlkemKeyGenReq, CmMlkemKeyGenResp, CmRandomGenerateReq,
-        CmRandomGenerateResp, CmRandomStirReq, CmShaDmaFinalReq, CmShaDmaInitReq, CmShaDmaReq,
-        CmShaDmaResp, CmShaDmaUpdateReq, CmShaFinalResp, CmShaInitReq, CmShaInitResp,
-        CmShaUpdateReq, CmShake256FinalReq, CmShake256FinalResp, CmShake256InitReq,
-        CmShake256InitResp, CmShake256UpdateReq, CmStableKeyType, CmStatusResp, Cmk as MailboxCmk,
-        CommandId, MailboxRespHeader, MailboxRespHeaderVarSize, ResponseVarSize,
-        CMB_AES_GCM_ENCRYPTED_CONTEXT_SIZE, CMB_ECDH_CONTEXT_SIZE, CMB_ECDH_ENCRYPTED_CONTEXT_SIZE,
+        CmRandomGenerateResp, CmRandomStirReq, CmShaDmaReq, CmShaDmaResp, CmShaDmaUpdateReq,
+        CmShaFinalResp, CmShaInitReq, CmShaInitResp, CmShaUpdateReq, CmShake256FinalReq,
+        CmShake256FinalResp, CmShake256InitReq, CmShake256InitResp, CmShake256UpdateReq,
+        CmStableKeyType, CmStatusResp, Cmk as MailboxCmk, CommandId, MailboxRespHeader,
+        MailboxRespHeaderVarSize, ResponseVarSize, CMB_AES_GCM_ENCRYPTED_CONTEXT_SIZE,
+        CMB_ECDH_CONTEXT_SIZE, CMB_ECDH_ENCRYPTED_CONTEXT_SIZE,
         CMB_SHAKE256_CONTEXT_PLAINTEXT_SIZE, CMB_SHAKE256_CONTEXT_SIZE, CMB_SHA_CONTEXT_SIZE,
         CMK_MAX_KEY_SIZE_BITS, CMK_SIZE_BYTES, CM_STABLE_KEY_INFO_SIZE_BYTES, MAX_CMB_DATA_SIZE,
         MLKEM1024_SHARED_KEY_SIZE,
@@ -894,9 +894,11 @@ impl Commands {
         drivers.ensure_pl0()?;
         let mut digest = Array4x16::default();
         let mode = match cmd_id {
-            CommandId::CM_SHA_DMA => {
+            CommandId::CM_SHA_DMA | CommandId::CM_SHA_DMA_INIT => {
+                // CmShaDmaInitReq has the same layout as CmShaDmaReq.
                 let cmd = CmShaDmaReq::ref_from_bytes(cmd_bytes)
                     .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+                let init = cmd_id == CommandId::CM_SHA_DMA_INIT;
                 let stream = sha_dma_start(
                     drivers,
                     cmd.flags,
@@ -904,8 +906,12 @@ impl Commands {
                     cmd.axi_addr_lo,
                     cmd.axi_addr_hi,
                     cmd.length,
-                    false,
+                    init,
                 )?;
+                if init {
+                    drivers.sha_dma_stream = Some(stream);
+                    return header_only_resp(resp);
+                }
                 let mode = stream.mode();
                 sha_dma_engine(&drivers.soc_ifc, &drivers.dma).sha_stream_finish(
                     stream,
@@ -914,36 +920,22 @@ impl Commands {
                 )?;
                 mode
             }
-            CommandId::CM_SHA_DMA_INIT => {
-                let cmd = CmShaDmaInitReq::ref_from_bytes(cmd_bytes)
-                    .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-                drivers.sha_dma_stream = Some(sha_dma_start(
-                    drivers,
-                    cmd.flags,
-                    cmd.hash_algorithm,
-                    cmd.axi_addr_lo,
-                    cmd.axi_addr_hi,
-                    cmd.length,
-                    true,
-                )?);
-                return header_only_resp(resp);
-            }
-            CommandId::CM_SHA_DMA_UPDATE => {
+            _ => {
+                // CmShaDmaFinalReq has the same layout as CmShaDmaUpdateReq.
                 let cmd = CmShaDmaUpdateReq::ref_from_bytes(cmd_bytes)
                     .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-                sha_dma_feed(drivers, cmd.axi_addr_lo, cmd.axi_addr_hi, cmd.length, None)?;
-                return header_only_resp(resp);
-            }
-            _ => {
-                let cmd = CmShaDmaFinalReq::ref_from_bytes(cmd_bytes)
-                    .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-                sha_dma_feed(
+                let update = cmd_id == CommandId::CM_SHA_DMA_UPDATE;
+                let mode = sha_dma_feed(
                     drivers,
                     cmd.axi_addr_lo,
                     cmd.axi_addr_hi,
                     cmd.length,
-                    Some(&mut digest),
-                )?
+                    (!update).then_some(&mut digest),
+                )?;
+                if update {
+                    return header_only_resp(resp);
+                }
+                mode
             }
         };
         let len = match mode {
@@ -3213,19 +3205,22 @@ fn sha_dma_feed(
 ) -> CaliptraResult<DmaShaStreamMode> {
     let stream = drivers
         .sha_dma_stream
-        .as_ref()
-        .ok_or(CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM)?;
-    let mode = stream.mode();
-    stream
-        .total()
-        .checked_add(length)
-        .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-    let source = sha_dma_source(&drivers.soc_ifc, lo, hi, length, true)?;
-
-    let stream = drivers
-        .sha_dma_stream
         .take()
         .ok_or(CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM)?;
+    let mode = stream.mode();
+    // A rejected range leaves the stream as it was.
+    let source = match stream
+        .total()
+        .checked_add(length)
+        .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)
+        .and_then(|_| sha_dma_source(&drivers.soc_ifc, lo, hi, length, true))
+    {
+        Ok(source) => source,
+        Err(e) => {
+            drivers.sha_dma_stream = Some(stream);
+            return Err(e);
+        }
+    };
     let dma = sha_dma_engine(&drivers.soc_ifc, &drivers.dma);
     let stream = dma.sha_stream_update(stream, source, length)?;
     match digest {
