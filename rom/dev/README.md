@@ -25,6 +25,8 @@ following topics:
 
 v2.2 (development):
 
+Release-candidate notes: [rom-2.2.0rc1](../../CHANGELOG.md#rom-220rc1).
+
 - Use the [named subsystem configuration registers](#named-subsystem-firmware-configuration-22)
   and [numeric SoC manifest SVN fuse layout](#soc-manifest-svn-fuses-independent-numeric-values-22).
 - Reject the ROM `STASH_MEASUREMENT` command; boot-time SoC measurements use
