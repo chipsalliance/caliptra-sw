@@ -1,3 +1,71 @@
+# rom-2.2.0rc1
+
+## Caliptra ROM 2.2.0 RC1 Release Notes
+
+ROM 2.2.0 RC1 updates subsystem provisioning and boot measurements, introduces
+dedicated PCR quote signing keys, and supports dual-source entropy on capable
+Caliptra 2.2 hardware.
+
+These notes highlight ROM changes since `rom-2.1.3-1` through `9c4d5473` on
+`caliptra-2.2-dev`. The embedded ROM version is 2.2.0. This prerelease is not
+a qualified release.
+
+### Features
+
+- **Caliptra 2.2 Hardware & Provisioning**:
+  - Use named subsystem firmware-configuration registers and independent
+    numeric SoC manifest SVN fuse floors ([23406353](https://github.com/chipsalliance/caliptra-sw/commit/2340635355b9835f912c5a47c52cb1db9fdebcad)).
+  - Consume the SoC-provisioned owner public-key hash instead of installing it
+    through the ROM mailbox ([1d2afa90](https://github.com/chipsalliance/caliptra-sw/commit/1d2afa905c73731597c6e51d62bd64a06791e33a)).
+  - Use hardware signature-verification verdicts and the 2.2 HMAC final-block
+    protocol ([3e36c25c](https://github.com/chipsalliance/caliptra-sw/commit/3e36c25c3cc8a4cc432359e558882e24f3c6cc5d),
+    [8561515a](https://github.com/chipsalliance/caliptra-sw/commit/8561515a72929dcfb09fe53922fbca2f6c082fe9)).
+  - Provision dedicated PCR quote signing keys and erase temporary FMC Alias
+    private material before entering FMC. The firmware handoff table
+    advertises this key lifecycle to FMC (#4470).
+- **Boot Measurements & CSR Authentication**:
+  - Submit early SoC boot measurements through the stash register bank instead
+    of ROM `STASH_MEASUREMENT`. Runtime drains the bank into DPE and PCR31
+    before accepting mailbox commands (#4449).
+  - Verify the ICCM digest after loading firmware. On subsystem hardware,
+    PCRs 4 and 5 are reserved for ICCM Current and Journey measurements,
+    respectively.
+  - Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
+    resets. Debug-locked CSR mode uses an all-zero key after locking;
+    debug-unlocked operation uses the public debug key (#4481).
+- **Entropy Sources**:
+  - Configure ES0 and ES1 independently from
+    `CPTRA_iTRNG_ENTROPY_CONFIG_{0,1,2}` and
+    `CPTRA_iTRNG1_ENTROPY_CONFIG_{0,1,2}`, including single-bit or
+    multi-channel health tests and cached warm/update-reset configuration (#4448).
+  - Support dual-iTRNG through the SHA3-384 entropy combiner, with a ROM KAT,
+    locked FIPS policy, and no fallback to ES0 when ES1 is absent or failing (#4448).
+
+### Fixes
+
+- **Security & State Cleanup**:
+  - Match inclusive entropy health-test cutoffs and bound CSRNG entropy waits (#4448).
+  - Clear DRBG and queued entropy state before FMC handoff; zeroize the active
+    entropy sources and dual-source combiner while retaining lock/policy state (#4448, #4475).
+  - Byte-scrub persistent data, including padding, during zeroization (#4511).
+  - Zeroize SHA and ECC engine state between cryptographic operations (#4441, #4422).
+- **ROM Footprint**:
+  - Reduce ROM size by sharing boot-status/fuse-log paths and compacting
+    the recovery-reason lookup and driver code (#4521, #4522, #4524).
+
+### Compatibility & Qualification Notes
+
+- This ROM targets Caliptra 2.2 hardware with the register layout from
+  Caliptra-SS `3b177cc6` (#4513). Use MCU provisioning and FMC/runtime firmware
+  that support the 2.2 configuration, handoff, and stash-bank protocols.
+- Dual-source operation requires hardware with ES1 and entropy-combiner
+  support. The FPGA dual-source cases remain opt-in and require a compatible
+  dual-iTRNG image; single-source/bypass passes are not dual-source validation.
+- Default entropy thresholds are not an approved qualification profile.
+  Integrators must derive cutoffs from their characterized noise sources.
+
+**Full Changelog**: https://github.com/chipsalliance/caliptra-sw/compare/rom-2.1.3-1...rom-2.2.0rc1
+
 # fw-2.2.0
 
 This is a combined runtime and FMC development version, not a finalized or
@@ -14,10 +82,8 @@ Highlights present on `caliptra-2.2-dev`:
   of AXI memory (#4493).
 - Share the DMA hash path so the largest OCP update bundle fits the unchanged
   262,144-byte mailbox limit (#4493).
-- Report non-authentication recovery failures with `RECOVERY_STATUS` 0xC and
-  the failing image index, while retaining authentication-error reporting (#4493).
-- Preserve hardware ICCM Current and Journey PCR reservations independently
-  of Boot Flow Monitor enablement (#4490).
+- On subsystem hardware, reserve PCRs 4 and 5 for ICCM Current and Journey
+  measurements, respectively.
 - Add `CM_KEY_GEN`, command-count self-tests, and live Field Entropy status
   reporting through `FW_INFO` (#4444).
 
@@ -33,10 +99,6 @@ This version identifies development builds, not a finalized or qualified release
   drained by runtime (#4449).
 - Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
   reset (#4481).
-- Remove Boot Flow Monitor setup while retaining hardware ICCM Current and
-  Journey PCR reservations (#4490).
-- Report non-authentication firmware download failures with `RECOVERY_STATUS`
-  0xC (#4493).
 
 # fw-2.1.4
 
