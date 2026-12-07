@@ -528,6 +528,16 @@ pub mod driver_tests {
         ..BASE_FWID
     };
 
+    pub const CSRNG_ALERT_THRESHOLD_PASS_TESTS: FwId = FwId {
+        bin_name: "csrng_alert_threshold_pass_tests",
+        ..BASE_FWID
+    };
+
+    pub const CSRNG_ALERT_THRESHOLD_FAIL_TESTS: FwId = FwId {
+        bin_name: "csrng_alert_threshold_fail_tests",
+        ..BASE_FWID
+    };
+
     pub const ENTROPY_COMBINER_TESTS: FwId = FwId {
         bin_name: "entropy_combiner_tests",
         ..BASE_FWID
@@ -844,6 +854,8 @@ pub const REGISTERED_FW: &[&FwId] = &[
     &driver_tests::CSRNG_CONFIG_LOCK_TESTS,
     &driver_tests::CSRNG_CONFIG_UNLOCK_TESTS,
     &driver_tests::CSRNG_RUNTIME_HEALTH_FAIL_TESTS,
+    &driver_tests::CSRNG_ALERT_THRESHOLD_PASS_TESTS,
+    &driver_tests::CSRNG_ALERT_THRESHOLD_FAIL_TESTS,
     &driver_tests::ENTROPY_COMBINER_TESTS,
     &driver_tests::CSRNG_RESEED_TESTS,
     &driver_tests::CSRNG_ZEROIZE_TESTS,
