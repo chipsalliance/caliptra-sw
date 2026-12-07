@@ -991,7 +991,7 @@ fn test_csrng_repetition_count() {
     }
 
     // The following tests assumes the CSRNG driver will use this default threshold value.
-    const THRESHOLD: usize = 41;
+    const THRESHOLD: usize = 108;
     const PASS: &FwId = &firmware::driver_tests::CSRNG_PASS_HEALTH_TESTS;
     const FAIL: &FwId = &firmware::driver_tests::CSRNG_FAIL_REPCNT_TESTS;
 
@@ -1049,7 +1049,7 @@ fn test_csrng_repetition_count() {
 fn test_csrng_adaptive_proportion() {
     // Single-bit mode: the Adaptive Proportion test (ADAPTP) counts the ones of
     // the selected lane over a 1024-sample window. The default LO and HI
-    // thresholds are 25% and 75% of the window, i.e. 256 and 768. The RTL
+    // thresholds are 9/64 and 55/64 of the window, i.e. 144 and 880. The RTL
     // cutoffs are inclusive: a count at either threshold fails.
     // The test_data/csrng/N_ones_M_zeros files carry N/4 ones on every lane
     // in each 1024-nibble window; lane 0 is selected.
@@ -1074,22 +1074,22 @@ fn test_csrng_adaptive_proportion() {
 
     test_window(
         PASS,
-        include_bytes!("test_data/csrng/1028_ones_3068_zeros"),
+        include_bytes!("test_data/csrng/580_ones_3516_zeros"),
         None,
     );
     test_window(
         FAIL,
-        include_bytes!("test_data/csrng/1024_ones_3072_zeros"),
+        include_bytes!("test_data/csrng/576_ones_3520_zeros"),
         None,
     );
     test_window(
         PASS,
-        include_bytes!("test_data/csrng/3068_ones_1028_zeros"),
+        include_bytes!("test_data/csrng/3516_ones_580_zeros"),
         None,
     );
     test_window(
         FAIL,
-        include_bytes!("test_data/csrng/3072_ones_1024_zeros"),
+        include_bytes!("test_data/csrng/3520_ones_576_zeros"),
         None,
     );
 
@@ -1159,13 +1159,13 @@ fn adaptps_window(matches: usize) -> Vec<u8> {
 fn test_csrng_adaptive_proportion_symbol() {
     // Multi-channel mode: the Adaptive Proportion Symbol test (ADAPTPS) counts
     // how often the first 4-bit symbol of each window occurs, and fails when
-    // the count reaches the threshold (75% of the window by default).
+    // the count reaches the threshold (55/64 of the window by default, i.e. 880).
     const PASS: &FwId = &firmware::driver_tests::CSRNG_PASS_HEALTH_TESTS;
     const FAIL: &FwId = &firmware::driver_tests::CSRNG_FAIL_ADAPTP_TESTS;
     let windows = |matches| Box::new(adaptps_window(matches).into_iter().cycle());
 
-    test_csrng_with_nibbles(PASS, windows(767));
-    test_csrng_with_nibbles(FAIL, windows(768));
+    test_csrng_with_nibbles(PASS, windows(879));
+    test_csrng_with_nibbles(FAIL, windows(880));
 
     if !HOST_SETS_ENTROPY_THRESHOLDS {
         return;

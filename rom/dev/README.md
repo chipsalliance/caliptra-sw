@@ -135,9 +135,9 @@ read-only until power-good reset.
 
 | Register | Field/Bits | Description |
 | :------- | :--------- | :---------- |
-| `..._CONFIG_0` | `low_threshold` [15:0] | Adaptive Proportion low cutoff. Single-bit mode only; unused in multi-channel mode. Default: 25% of the window. |
-| `..._CONFIG_0` | `high_threshold` [31:16] | Adaptive Proportion high cutoff: `ADAPTP_HI_THRESHOLD` in single-bit mode, `ADAPTPS_THRESHOLD` in multi-channel mode. Default: 75% of the window. |
-| `..._CONFIG_1` | `repetition_count` [15:0] | Repetition Count cutoff: `REPCNT_THRESHOLD` in single-bit mode, `REPCNTS_THRESHOLD` in multi-channel mode. Default: 41. |
+| `..._CONFIG_0` | `low_threshold` [15:0] | Adaptive Proportion low cutoff. Single-bit mode only; unused in multi-channel mode. Default: 9/64 of the window (144 for a 1024-sample window). |
+| `..._CONFIG_0` | `high_threshold` [31:16] | Adaptive Proportion high cutoff: `ADAPTP_HI_THRESHOLD` in single-bit mode, `ADAPTPS_THRESHOLD` in multi-channel mode. Default: 55/64 of the window (880 for a 1024-sample window). |
+| `..._CONFIG_1` | `repetition_count` [15:0] | Repetition Count cutoff: `REPCNT_THRESHOLD` in single-bit mode, `REPCNTS_THRESHOLD` in multi-channel mode. Default: 108. |
 | `..._CONFIG_1` | `alert_threshold` [31:16] | Consecutive failing windows before `entropy_src` alerts and stops. Default: 2. |
 | `..._CONFIG_2` | `fips_window_size` [15:0] | Health-test window in samples (`HEALTH_TEST_WINDOWS.FIPS_WINDOW`): bits of the selected lane in single-bit mode, 4-bit symbols in multi-channel mode. Default: 1024. |
 | `..._CONFIG_2` | `single_bit_mode` [16] | 1: single-bit mode (`CONF.RNG_BIT_ENABLE`). 0: multi-channel mode. |
@@ -145,7 +145,7 @@ read-only until power-good reset.
 | `..._CONFIG_2` | `bypass_mode` [31] | Request conditioning bypass (`ENTROPY_CONTROL.ES_TYPE`) for characterization. Rejected in dual-iTRNG mode. |
 
 **Health-test programming:**
-- A field value of 0 selects the ROM default. The defaults assume a min-entropy of 1 per sample and are loose; integrators should program cutoffs derived from their characterized noise source.
+- A field value of 0 selects the ROM default. At the default 1024-sample window, the defaults assume a min-entropy floor of H = 0.375 per tested sample (`alpha = 2^-40`) to avoid false alarms on real noise sources (`REPCNT`/`REPCNTS = 108`, `ADAPTP_HI`/`ADAPTPS = 880`, `ADAPTP_LO = 144`). In multi-channel mode this is per 4-bit symbol rather than per lane, and `880` is a Caliptra default at `W = 1024` rather than a strict nonbinary SP 800-90B `W = 512` cutoff. For non-default `fips_window_size`, the default Adaptive Proportion cutoffs scale linearly (`55/64` and `9/64` of the window) as a heuristic rather than preserving a fixed false-alarm rate; integrators overriding the window (and in general for production) should program explicit cutoffs derived from their characterized noise source.
 - Single-bit mode programs `REPCNT_THRESHOLD`, `ADAPTP_HI_THRESHOLD` and `ADAPTP_LO_THRESHOLD`. If the effective low cutoff is not below the high cutoff, both use their defaults.
 - Multi-channel mode treats the four lanes as one 4-bit symbol source and programs `REPCNTS_THRESHOLD` and `ADAPTPS_THRESHOLD`.
 - The tests not used by the selected mode keep their reset values, which never fail (`0xFFFF` high cutoffs, `0` low cutoff). The ROM clears `CONF.THRESHOLD_SCOPE`.
