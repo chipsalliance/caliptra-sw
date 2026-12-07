@@ -150,6 +150,10 @@ impl OpenOcdServer {
         }
         let stream = TcpStream::connect(("localhost", openocd_port))
             .context("failed to connect to OpenOCD socket")?;
+        // Each command is a short request that waits for its reply, so send it at once.
+        stream
+            .set_nodelay(true)
+            .context("failed to set TCP_NODELAY on the OpenOCD socket")?;
         let connection = Self {
             server_process: scopeguard::ScopeGuard::into_inner(kill_guard),
             reader: BufReader::new(stream.try_clone()?),
@@ -168,12 +172,15 @@ impl OpenOcdServer {
         if cmd.contains('\x1A') {
             bail!("Tcl command string should be contained inside the string to send.");
         }
+        // The command and its terminator go out in one write. Sent as two segments, the
+        // second one waits for the acknowledgement of the first, which the receiver delays
+        // by about 40 ms.
+        let mut message = Vec::with_capacity(cmd.len() + 1);
+        message.extend_from_slice(cmd.as_bytes());
+        message.push(0x1a);
         self.writer
-            .write_all(cmd.as_bytes())
+            .write_all(&message)
             .context("failed to send a command to the OpenOCD server")?;
-        self.writer
-            .write_all(&[0x1a])
-            .context("failed to send the command terminator to OpenOCD server")?;
         self.writer.flush().context("failed to flush stream")?;
         Ok(())
     }
