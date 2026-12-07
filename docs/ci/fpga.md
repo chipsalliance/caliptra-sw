@@ -68,7 +68,7 @@ These workflows are triggered by pull requests or the nightly release process. T
 
 #### **Job: `test_artifacts` / `test_artifacts_subsystem`**
 - **Purpose:** Executes the tests on the physical FPGA board.
-- **Runner:** Runs on self-hosted runners (`vck190` or `vck190-subsystem`).
+- **Runner:** Runs on self-hosted runners (`vck190-subsystem`).
 - **Key Steps:**
     1.  **Downloads Artifacts:** Retrieves the test binaries, firmware, and bitstream.
     2.  **Mounts Binaries:** Mounts the squashfs image containing the tests.
