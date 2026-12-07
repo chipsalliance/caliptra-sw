@@ -39,7 +39,7 @@ impl DeriveMekCmd {
         dma_encryption_engine.clear_ctrl();
 
         // Wait until encryption engine to be ready
-        dma_encryption_engine.check_ready()?;
+        dma_encryption_engine.check_ready(soc_ifc, cmd_mtimeout)?;
 
         // Write METD
         dma_encryption_engine.write_metadata(&cmd.metadata);
