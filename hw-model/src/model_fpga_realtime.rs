@@ -391,7 +391,6 @@ unsafe impl Send for SendPtr {}
 
 impl SocManager for ModelFpgaRealtime {
     const SOC_IFC_ADDR: u32 = 0x3003_0000;
-    const SOC_IFC_TRNG_ADDR: u32 = 0x3003_0000;
     const SOC_MBOX_ADDR: u32 = 0x3002_0000;
 
     const MAX_WAIT_CYCLES: u32 = 20_000_000;
@@ -410,6 +409,7 @@ impl SocManager for ModelFpgaRealtime {
         writeln!(self.output().logger(), "{args}").unwrap()
     }
 }
+
 impl HwModel for ModelFpgaRealtime {
     type TBus<'a> = FpgaRealtimeBus<'a>;
 
