@@ -1,18 +1,16 @@
 # Licensed under the Apache-2.0 license
-
 schema_version = "1"
-repository = "chipsalliance/caliptra-mcu-sw"
+repository = "chipsalliance/caliptra-infra"
 hw_major_version = "2.1"
-target_branch = "main-2.1"
+target_branch = "main"
 caliptra_variant = "subsystem"
-date = "2026-05-12T07:41:11.358505302+00:00"
-commit_hash = "3745a935865ca6f5a9a01acaf67281f58944beed"
+date = "2026-12-08T00:02:46.805342909+00:00"
+commit_hash = "1472269a00562c5d82b8c938d8d07e0c91b0098a"
 caliptra_ss_commit = "3350c70a296bf897abe8c02e5ec0da69cc83ee16"
-job_id = "25692746245-build-bitstream"
+job_id = "47909270056-build-bitstream"
 segmented = true
-github_pr = 1401
-name = "subsystem-bitstream"
-xsa_url = "https://storage.googleapis.com/caliptra-github-ci-bitstreams/v1/3745a935865ca6f5a9a01acaf67281f58944beed/xsa_ss2p1_3745a93_segmented.xsa"
-pdi_url = "https://storage.googleapis.com/caliptra-github-ci-bitstreams/v1/3745a935865ca6f5a9a01acaf67281f58944beed/runtime_3745a93.pdi"
-xsa_hash = "254b24e965299d96a1bb71b758a95e7f67629141638581fca045678a2ce2ccf4"
-pdi_hash = "0afe21241d4d09b604ccc774fec8522ccc8d22405590debc3d36e9e0363b071b"
+name = "subsystem-2.1-segmented-bitstream"
+xsa_url = "https://storage.googleapis.com/caliptra-github-ci-bitstreams/v1/1472269a00562c5d82b8c938d8d07e0c91b0098a/subsystem-2.1-segmented/xsa_ss2p1_1472269_segmented.xsa"
+pdi_url = "https://storage.googleapis.com/caliptra-github-ci-bitstreams/v1/1472269a00562c5d82b8c938d8d07e0c91b0098a/subsystem-2.1-segmented/runtime_1472269.pdi"
+xsa_hash = "8687c537234d4d9a46c839c1f0e23ff6a7e3079d5318ca378d954dabb0ac0c8a"
+pdi_hash = "928d28938e65d657f580450011020ce452288cc4a044e9186a97ac04c4e8a52c"
