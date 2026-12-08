@@ -643,6 +643,19 @@ impl XI3CWrapper {
     }
 }
 
+/// Byte offset of the lifecycle controller's STATUS register.
+const LC_STATUS_OFFSET: usize = 0x4;
+/// Byte offset of the lifecycle controller's LC_STATE register.
+const LC_STATE_OFFSET: usize = 0x38;
+
+/// Time to stay off the bus after triggering the AXI reset. The interconnect is ready again
+/// about 10 us after the trigger.
+const AXI_RESET_SETTLE_TIME: Duration = Duration::from_micros(100);
+
+/// Longest wait for the MCU ROM to enable the I3C target after reset. It normally takes less
+/// than a second.
+const I3C_TARGET_READY_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct ModelFpgaSubsystem {
     pub devs: [UioDevice; 2],
     pub wrapper: Arc<Wrapper>,
@@ -762,11 +775,13 @@ impl ModelFpgaSubsystem {
 
     fn axi_reset(&mut self) {
         self.wrapper.regs().control.modify(Control::AxiReset.val(1));
-        // wait a few clock cycles or we can crash the FPGA
-        std::thread::sleep(std::time::Duration::from_micros(1));
+        // The interconnect drops a bus access that reaches it in the first microseconds of
+        // its reset, and the processor core that issued the access then waits forever.
+        std::thread::sleep(AXI_RESET_SETTLE_TIME);
     }
 
-    /// Re-programs all FPGA wrapper registers that are cleared by AXI reset.
+    /// Re-programs all FPGA wrapper registers that are cleared by AXI reset and writes the
+    /// OTP memory. Leaves the subsystem in reset.
     /// Called from both `new_unbooted()` and `cold_reset()`.
     fn setup_hardware_registers(&mut self) {
         let input_wires = self.saved_input_wires;
@@ -844,9 +859,6 @@ impl ModelFpgaSubsystem {
             .regs()
             .mcu_reset_vector
             .set(FPGA_MEMORY_MAP.rom_offset);
-
-        println!("Taking subsystem out of reset");
-        self.set_subsystem_reset(false);
     }
 
     pub fn set_subsystem_reset(&mut self, reset: bool) {
@@ -1160,6 +1172,76 @@ impl ModelFpgaSubsystem {
             .hc_control()
             .read()
             .bus_enable()
+    }
+
+    /// Steps the model until the MCU ROM has enabled the I3C target.
+    ///
+    /// Returns `ModelError::ReadyForFirmwareTimeout` if that takes longer than
+    /// `I3C_TARGET_READY_TIMEOUT`.
+    fn wait_for_i3c_target(&mut self) -> Result<(), ModelError> {
+        let deadline = Instant::now() + I3C_TARGET_READY_TIMEOUT;
+        while !self.i3c_target_configured() {
+            if Instant::now() >= deadline {
+                println!(
+                    "MCU ROM did not enable the I3C target within {:?}",
+                    I3C_TARGET_READY_TIMEOUT
+                );
+                self.print_boot_state();
+                return Err(ModelError::ReadyForFirmwareTimeout {
+                    cycles: self.wrapper.regs().cycle_count.get(),
+                });
+            }
+            self.step();
+        }
+        Ok(())
+    }
+
+    /// Prints the reset, boot and error state of the subsystem.
+    ///
+    /// Reads MCI, OTP and lifecycle controller registers, so the subsystem must be out of
+    /// reset. Caliptra's own registers are not read, because Caliptra can still be in reset.
+    fn print_boot_state(&mut self) {
+        let wrapper = self.wrapper.regs();
+        println!(
+            "Wrapper: control {:#010x}, status {:#010x}, mci_error {:#x}, mcu_reset_vector {:#010x}",
+            wrapper.control.get(),
+            wrapper.status.get(),
+            wrapper.mci_error.get(),
+            wrapper.mcu_reset_vector.get(),
+        );
+        let Some(mci) = self.mmio.mci() else {
+            println!("Subsystem registers are disabled");
+            return;
+        };
+        let mci = mci.regs();
+        println!(
+            "MCI: hw_flow_status {:#x}, fw_flow_status {:#x}, reset_reason {:#x}, reset_status {:#x}, security_state {:#x}",
+            u32::from(mci.hw_flow_status().read()),
+            u32::from(mci.fw_flow_status().read()),
+            u32::from(mci.reset_reason().read()),
+            u32::from(mci.reset_status().read()),
+            u32::from(mci.security_state().read()),
+        );
+        println!(
+            "MCI errors: hw_error_fatal {:#x}, agg_error_fatal {:#x}, fw_error_fatal {:#x}, fw_error_non_fatal {:#x}",
+            u32::from(mci.hw_error_fatal().read()),
+            u32::from(mci.agg_error_fatal().read()),
+            u32::from(mci.fw_error_fatal().read()),
+            u32::from(mci.fw_error_non_fatal().read()),
+        );
+        if let Some(otp) = self.mmio.otp() {
+            println!("OTP: status {:#x}", u32::from(otp.status().read()));
+        }
+        if let Some(lc) = self.mmio.lc_mmio() {
+            // SAFETY: `lc` maps the lifecycle controller registers, which include these offsets.
+            let (status, lc_state) = unsafe {
+                (
+                    lc.add(LC_STATUS_OFFSET / 4).read_volatile(),
+                    lc.add(LC_STATE_OFFSET / 4).read_volatile(),
+                )
+            };
+            println!("Lifecycle controller: status {status:#x}, lc_state {lc_state:#x}");
+        }
     }
 
     pub fn start_recovery_bmc(&mut self) {
@@ -2317,6 +2399,10 @@ impl HwModel for ModelFpgaSubsystem {
 
         // Set up all hardware registers (input wires, keys, OTP, reset vector, etc.)
         m.setup_hardware_registers();
+        if !params.ss_init_params.hold_in_reset {
+            println!("Taking subsystem out of reset");
+            m.set_subsystem_reset(false);
+        }
 
         // Start realtime thread after AXI reset and initial hardware register setup so the
         // wrapper is not accessed concurrently while reset is happening.
@@ -2650,9 +2736,7 @@ impl HwModel for ModelFpgaSubsystem {
         self.bmc
             .push_recovery_image(mcu_firmware.unwrap_or_default().to_vec());
 
-        while !self.i3c_target_configured() {
-            self.step();
-        }
+        self.wait_for_i3c_target()?;
         println!("Done starting MCU");
 
         self.i3c_controller().unwrap().configure();
@@ -2690,9 +2774,7 @@ impl HwModel for ModelFpgaSubsystem {
         self.bmc
             .push_recovery_image(mcu_firmware.unwrap_or_default().to_vec());
 
-        while !self.i3c_target_configured() {
-            self.step();
-        }
+        self.wait_for_i3c_target()?;
         println!("Done starting MCU");
 
         self.i3c_controller().unwrap().configure();
@@ -2960,10 +3042,21 @@ impl HwModel for ModelFpgaSubsystem {
 
             // Full AXI reset to clear all subsystem state including MCU
             println!("AXI reset");
-            self.axi_reset();
+            {
+                // Hold the I3C controller lock so that no other thread starts a controller
+                // access while the bus is in reset. An access that is in flight when the
+                // reset lands gets no response and stalls the processor that issued it.
+                let i3c_controller = self.i3c_controller();
+                let _i3c_guard = i3c_controller
+                    .as_ref()
+                    .map(|i3c| i3c.controller.lock().unwrap());
+                self.axi_reset();
+            }
 
             // Re-program all hardware registers cleared by AXI reset
             self.setup_hardware_registers();
+            println!("Taking subsystem out of reset");
+            self.set_subsystem_reset(false);
         }
     }
 
@@ -3074,16 +3167,18 @@ impl Drop for ModelFpgaSubsystem {
         self.realtime_thread_exit_flag
             .store(false, Ordering::Release);
         self.realtime_thread.take().unwrap().join().unwrap();
-        self.i3c_controller()
-            .unwrap()
-            .controller
-            .lock()
-            .unwrap()
-            .off();
+        // The controller is out of reach while the subsystem is held in reset, and it has
+        // not been started then.
+        if let Some(i3c) = self.i3c_controller() {
+            i3c.controller.lock().unwrap().off();
+        }
 
-        self.set_subsystem_reset(true);
-
-        // reset the AXI bus as we leave
+        // Reset the AXI bus as we leave. The reset also clears the wrapper's control
+        // register, which puts the subsystem in reset together with the interconnect.
+        // Asserting the subsystem reset on its own first can stop the MCU in the middle of
+        // a bus transaction (for example a UART write to the wrapper). The interconnect
+        // never completes that transaction, and the next write to the wrapper hangs.
+        self.mmio.disable();
         self.axi_reset();
 
         // Unmap UIO memory space so that the file lock is released
