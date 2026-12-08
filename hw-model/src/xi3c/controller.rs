@@ -22,6 +22,9 @@ use tock_registers::register_structs;
 use tock_registers::registers::{ReadOnly, ReadWrite};
 
 pub const MAX_TIMEOUT_US: u32 = 2_000_000;
+/// Longest time for an IBI to complete after its first data. An IBI with a full payload takes
+/// less than a millisecond on the bus.
+pub const IBI_COMPLETE_TIMEOUT: Duration = Duration::from_millis(100);
 pub const XI3C_BROADCAST_ADDRESS: u8 = 0x7e;
 
 pub(crate) const XI3C_CCC_BRDCAST_ENEC: u8 = 0x0;
@@ -54,6 +57,14 @@ pub(crate) const XI3C_CR_RESUME_MASK: u32 = 0x4;
 pub(crate) const XI3C_CR_IBI_MASK: u32 = 0x8;
 /// BIT 4 - Hot Join Enable
 pub(crate) const XI3C_CR_HJ_MASK: u32 = 0x10;
+
+/// Response code of a transfer that completed.
+pub(crate) const XI3C_RESP_CODE_SUCCESS: u32 = 0;
+/// Response code of a read that the target ended before the requested byte count.
+pub(crate) const XI3C_RESP_CODE_READ_EARLY_TERM: u32 = 5;
+
+/// Bits 9 to 20 of a response - number of bytes transferred
+pub(crate) const XI3C_RESP_BYTES_MASK: u32 = 0x001f_fe00;
 
 /// BIT 0 - Reset
 pub(crate) const XI3C_SOFT_RESET_MASK: u32 = 0x1;
@@ -162,6 +173,8 @@ pub struct Controller {
     pub cur_device_count: Cell<u8>,
     pub status_handler: Cell<Option<Box<dyn ErrorHandler + Send + Sync>>>,
     pub target_info_table: RefCell<[TargetInfo; 108]>,
+    /// Last word read from the response FIFO.
+    last_response: Cell<u32>,
 }
 
 pub trait ErrorHandler {
@@ -187,6 +200,7 @@ impl Controller {
             cur_device_count: 0.into(),
             status_handler: None.into(),
             target_info_table: RefCell::new([TargetInfo::default(); 108]),
+            last_response: 0.into(),
         }
     }
 
@@ -411,6 +425,14 @@ impl Controller {
                 }
             };
 
+            if recv_buffer.len() < 8 {
+                println!(
+                    "XI3C: Target sent {} of 8 bytes for its address assignment",
+                    recv_buffer.len()
+                );
+                return Err(XI3cError::RecvError);
+            }
+
             println!("XI3C: cur_device_count = {}", self.cur_device_count.get());
             let mut table = self.target_info_table.borrow_mut();
             let cur_device_count = self.cur_device_count.get() as usize;
@@ -450,14 +472,24 @@ impl Controller {
         println!("XI3C: Enable set to {:x}", self.regs().cr.get());
     }
 
+    /// Restarts the controller after a transfer that ended with an error response.
+    ///
+    /// The controller takes no further commands after such a transfer until the resume bit
+    /// is written. The controller clears the bit when it resumes.
     #[inline]
-    pub fn resume(&self, resume: u8) {
+    pub fn resume(&self) {
         assert!(self.ready.get());
-        let mut data = self.regs().cr.get();
-        data &= !XI3C_CR_RESUME_MASK;
-        data |= resume as u32;
-        self.regs().cr.set(data);
-        println!("XI3C: Resume set to {:x}", self.regs().cr.get());
+        self.regs()
+            .cr
+            .set(self.regs().cr.get() | XI3C_CR_RESUME_MASK);
+    }
+
+    /// Clears the FIFOs and restarts the controller after a transfer that failed or timed
+    /// out, so that the next transfer does not start with its command or data. This also
+    /// discards an IBI that is in the FIFOs.
+    fn recover(&self) {
+        self.reset_fifos();
+        self.resume();
     }
 
     #[inline]
@@ -607,7 +639,11 @@ impl Controller {
             .set(tsu_stop.wrapping_sub(2) & (0x3ffff + 5));
     }
 
-    fn get_response(&self) -> Result<(), XI3cError> {
+    /// Waits for the response of a transfer and returns its response code.
+    ///
+    /// Resumes the controller if the code reports an error. Returns `XI3cError::Timeout` if
+    /// no response arrives within `MAX_TIMEOUT_US`.
+    fn response_code(&self) -> Result<u32, XI3cError> {
         let happened = self.wait_for_event(
             XI3C_SR_RESP_NOT_EMPTY_MASK,
             XI3C_SR_RESP_NOT_EMPTY_MASK,
@@ -617,12 +653,29 @@ impl Controller {
             return Err(XI3cError::Timeout);
         }
         let response_data = self.regs().resp_status_fifo.get();
-        let error_code = ((response_data & 0x1e0) >> 5) as i32;
-        if error_code != 0 {
-            Err(XI3cError::SendError)
-        } else {
-            Ok(())
+        self.last_response.set(response_data);
+        let code = (response_data & 0x1e0) >> 5;
+        if code != XI3C_RESP_CODE_SUCCESS {
+            self.resume();
         }
+        Ok(code)
+    }
+
+    fn get_response(&self) -> Result<(), XI3cError> {
+        match self.response_code()? {
+            XI3C_RESP_CODE_SUCCESS => Ok(()),
+            _ => Err(XI3cError::SendError),
+        }
+    }
+
+    /// Waits for the response of a write. After a failure the FIFOs are cleared, because the
+    /// data of the write can still be in the write FIFO.
+    fn finish_send(&self) -> Result<(), XI3cError> {
+        let result = self.get_response();
+        if result.is_err() {
+            self.recover();
+        }
+        result
     }
 
     pub fn send_transfer_cmd(&self, cmd: &Command, data: Ccc) -> Result<(), XI3cError> {
@@ -642,7 +695,7 @@ impl Controller {
         cmd.target_addr = XI3C_BROADCAST_ADDRESS;
         cmd.rw = 0;
         self.fill_cmd_fifo(&cmd);
-        self.get_response()
+        self.finish_send()
     }
 
     pub fn master_send(
@@ -679,10 +732,13 @@ impl Controller {
     /// This function initiates a polled mode send in master mode.
     ///
     /// It sends data to the FIFO and waits for the slave to pick them up.
-    /// If controller fails to send data due arbitration lost or any other error,
-    /// will stop transfer status.
     /// - msg_ptr is the pointer to the send buffer.
     /// - byte_count is the number of bytes to be sent.
+    ///
+    /// Returns `XI3cError::SendError` if the transfer ends with an error response, for example
+    /// when the target does not acknowledge, or `XI3cError::Timeout` if it does not complete
+    /// within `MAX_TIMEOUT_US`. After either error the FIFOs are cleared, which also discards
+    /// an IBI that is in them, and the controller is ready for the next transfer.
     pub fn master_send_polled(
         &self,
         cmd: &Command,
@@ -710,6 +766,7 @@ impl Controller {
         } else {
             // not enough room, stream it in
             self.fill_cmd_fifo(&cmd);
+            let deadline = Instant::now() + Duration::from_micros(MAX_TIMEOUT_US as u64);
             while !msg_ptr.is_empty() {
                 let wr_fifo_space = (self.regs().fifo_lvl_status.get() & 0xffff) as u16;
                 let mut space_index: u16 = 0;
@@ -718,10 +775,19 @@ impl Controller {
                     msg_ptr = &msg_ptr[written..];
                     space_index += 1;
                 }
+                if !msg_ptr.is_empty() && Instant::now() >= deadline {
+                    println!(
+                        "[xi3c] write did not complete with {} of {} bytes left: {}",
+                        msg_ptr.len(),
+                        byte_count,
+                        self.state_summary()
+                    );
+                    self.recover();
+                    return Err(XI3cError::Timeout);
+                }
             }
         }
-        // send cmd fifo last to ensure that data is in fifo before command starts
-        self.get_response()
+        self.finish_send()
     }
 
     pub fn master_recv_polled(
@@ -742,6 +808,12 @@ impl Controller {
         let mut cmd = cmd.clone();
         cmd.byte_count = byte_count;
         cmd.rw = 1;
+        // `master_recv_finish` takes the next response as the end of this transfer, so drop
+        // responses left behind by transfers that timed out.
+        while self.resp_fifo_level() > 0 {
+            let stale = self.regs().resp_status_fifo.get();
+            println!("[xi3c] dropped stale response 0x{stale:x}");
+        }
         self.fill_cmd_fifo(&cmd);
         Ok(())
     }
@@ -779,6 +851,15 @@ impl Controller {
     }
 
     /// Finishes a receive from a target.
+    ///
+    /// Returns the bytes received when the transfer completes. That is fewer than `byte_count`
+    /// if the target ended the transfer early. Returns `XI3cError::SendError` if the target
+    /// did not acknowledge, or `XI3cError::Timeout` if the transfer did not complete within
+    /// `MAX_TIMEOUT_US` or `running` was cleared.
+    ///
+    /// The controller is ready for the next transfer after every return. After a timeout the
+    /// bytes received so far are discarded and the FIFOs are cleared, which also discards an
+    /// IBI that is in them.
     pub fn master_recv_finish(
         &self,
         running: Option<Arc<AtomicBool>>,
@@ -786,13 +867,16 @@ impl Controller {
         byte_count: u16,
     ) -> Result<Vec<u8>, XI3cError> {
         let mut recv_byte_count = if cmd.target_addr == XI3C_BROADCAST_ADDRESS {
-            (byte_count as i32 - 1) as u16
+            byte_count.saturating_sub(1)
         } else {
             byte_count
         };
         let mut recv = vec![];
-        let running = running.unwrap_or_else(|| Arc::new(AtomicBool::new(true)));
-        while running.load(Ordering::Relaxed) && recv_byte_count > 0 {
+        let deadline = Instant::now() + Duration::from_micros(MAX_TIMEOUT_US as u64);
+        while recv_byte_count > 0 {
+            // The response is queued when the transfer ends. Sample it before the read FIFO
+            // level so that the last bytes of a completed transfer are not missed.
+            let complete = self.regs().sr.get() & XI3C_SR_RESP_NOT_EMPTY_MASK != 0;
             let rx_data_available = (self.regs().fifo_lvl_status_1.get() & 0xffff) as u16;
             let mut data_index: u16 = 0;
             while data_index < rx_data_available && recv_byte_count > 0 {
@@ -801,9 +885,37 @@ impl Controller {
                 recv_byte_count = recv_byte_count.saturating_sub(new_bytes.len() as u16);
                 data_index += 1;
             }
+            if complete {
+                break;
+            }
+            let stopped = running
+                .as_ref()
+                .is_some_and(|running| !running.load(Ordering::Relaxed));
+            if stopped || Instant::now() >= deadline {
+                println!(
+                    "[xi3c] read did not complete after {} of {} bytes: {}",
+                    recv.len(),
+                    byte_count,
+                    self.state_summary()
+                );
+                self.recover();
+                return Err(XI3cError::Timeout);
+            }
         }
-        self.get_response()?;
-        Ok(recv)
+        match self.response_code() {
+            Ok(XI3C_RESP_CODE_SUCCESS) => Ok(recv),
+            Ok(XI3C_RESP_CODE_READ_EARLY_TERM) => {
+                // The read FIFO holds whole words, so the last word can carry padding.
+                let received = (self.last_response.get() & XI3C_RESP_BYTES_MASK) >> 9;
+                recv.truncate(received as usize);
+                Ok(recv)
+            }
+            Ok(_) => Err(XI3cError::SendError),
+            Err(err) => {
+                self.recover();
+                Err(err)
+            }
+        }
     }
 
     fn ibi_read_rx_fifo(&self) -> Vec<u8> {
@@ -863,10 +975,11 @@ impl Controller {
     ///
     /// It polls the data register for data to come in during IBI.
     /// If controller fails to read data due to any error, it will return an Err with the status.
+    /// Returns `XI3cError::Timeout` if no IBI data arrives within `timeout`, or if the IBI
+    /// does not complete within `IBI_COMPLETE_TIMEOUT` after its first data. The data of an
+    /// IBI that does not complete is discarded.
     pub fn ibi_recv_polled(&self, timeout: Duration) -> Result<Vec<u8>, XI3cError> {
         let mut recv = vec![];
-        let mut data_index: u16;
-        let mut rx_data_available: u16;
         let timeout = (timeout.as_micros() as u32).min(MAX_TIMEOUT_US);
         let happened = self.wait_for_event(
             XI3C_SR_RD_FIFO_NOT_EMPTY_MASK,
@@ -874,25 +987,45 @@ impl Controller {
             timeout,
         );
         if happened {
-            while self.regs().sr.get() & XI3C_SR_RD_FIFO_NOT_EMPTY_MASK != 0
-                || self.regs().sr.get() & XI3C_SR_RESP_NOT_EMPTY_MASK == 0
-            {
-                rx_data_available = (self.regs().fifo_lvl_status_1.get() & 0xffff) as u16;
-                data_index = 0;
-                while data_index < rx_data_available {
+            // The IBI is complete when its response is queued and the read FIFO is empty.
+            let deadline = Instant::now() + IBI_COMPLETE_TIMEOUT;
+            loop {
+                // Sample the response before the read FIFO so that data that arrives between
+                // the two reads belongs to the next pass.
+                let complete = self.regs().sr.get() & XI3C_SR_RESP_NOT_EMPTY_MASK != 0;
+                let rx_data_available = (self.regs().fifo_lvl_status_1.get() & 0xffff) as u16;
+                for _ in 0..rx_data_available {
                     recv.extend(self.read_rx_fifo(4));
-                    data_index += 1;
                 }
-            }
-            rx_data_available = (self.regs().fifo_lvl_status_1.get() & 0xffff) as u16;
-            data_index = 0;
-            while data_index < rx_data_available {
-                recv.extend(self.read_rx_fifo(4));
-                data_index += 1;
+                if complete && rx_data_available == 0 {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    println!(
+                        "[xi3c] IBI did not complete after {} bytes: {}",
+                        recv.len(),
+                        self.state_summary()
+                    );
+                    return Err(XI3cError::Timeout);
+                }
             }
         }
         self.get_response()?;
         Ok(recv)
+    }
+
+    /// Returns the status and FIFO level registers as text for error messages.
+    ///
+    /// Reads controller registers, so the AXI bus must be out of reset.
+    pub fn state_summary(&self) -> String {
+        format!(
+            "last_response=0x{:x} sr=0x{:x} intr_status=0x{:x} cmd_wr_fifo_lvl=0x{:x} resp_rd_fifo_lvl=0x{:x}",
+            self.last_response.get(),
+            self.regs().sr.get(),
+            self.regs().intr_status.get(),
+            self.regs().fifo_lvl_status.get(),
+            self.regs().fifo_lvl_status_1.get(),
+        )
     }
 
     /// Wait for a specific event to occur in the status register.
