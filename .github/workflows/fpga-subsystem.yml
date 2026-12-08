@@ -112,7 +112,7 @@ jobs:
   build_test_binaries:
     needs: [check_cache, check_mcu_commit]
     if: ${{ !cancelled() && needs.check_cache.result == 'success' && (needs.check_mcu_commit.result == 'success' || needs.check_mcu_commit.result == 'skipped') }}
-    runs-on: [e2-standard-8]
+    runs-on: [e2-standard-8-big-disk]
     timeout-minutes: 60
 
     env:
