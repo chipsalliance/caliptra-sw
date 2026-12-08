@@ -58,6 +58,7 @@ These workflows are triggered by pull requests or the nightly release process. T
 
 #### **Job: `build_test_binaries`**
 - **Purpose:** Cross-compiles the test binaries and firmware for the FPGA's AArch64 architecture.
+- **Runner:** Subsystem builds use `e2-standard-8-big-disk` for a 128 GiB disk; core builds use `e2-standard-8`.
 - **Key Steps:**
     1.  **Sysroot Setup:** Restores or builds a Debian sysroot for cross-compilation.
     2.  **MCU ROM:** (Subsystem only) Builds the MCU ROM firmware.
