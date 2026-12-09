@@ -43,7 +43,7 @@ sha2.workspace = true
 sha3.workspace = true
 caliptra-ureg.workspace = true
 zerocopy.workspace = true
-hpke = { version = "0.12.0", features = ["p384"] }
+hpke = { version = "0.12.0", default-features = false, features = ["p384"] }
 p384.workspace = true
 
 [dev-dependencies]
