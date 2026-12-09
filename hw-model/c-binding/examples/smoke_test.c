@@ -109,7 +109,7 @@ int main(int argc, char *argv[])
         caliptra_model_step(model);
     }
 
-    int status = caliptra_assert_end_of_stash(model);
+    status = caliptra_assert_end_of_stash(model);
     if (status) {
         fprintf(stderr, "Failed to assert end-of-stash: %d\n", status);
         caliptra_model_destroy(model);
