@@ -73,6 +73,18 @@ const ROM_LATEST_TEST_PARAMS: RomTestParams = RomTestParams {
     ..ROM_1_1_TEST_PARAMS
 };
 
+// ROM 1.0 cold boot is slower than later ROMs. With FMC also deriving the RT
+// Alias key into the PCR signing slot, ROM 1.0 + FMC on FPGA exceeds the
+// hw-model's default 40M-cycle WDT budget before RT is reached.
+const ROM_1_0_WDT_TIMEOUT_CYCLES: u64 = 50_000_000;
+
+fn get_wdt_timeout_cycles() -> u64 {
+    match get_ci_rom_version() {
+        CiRomVersion::Rom1_0 => ROM_1_0_WDT_TIMEOUT_CYCLES,
+        _ => BootParams::default().wdt_timeout_cycles,
+    }
+}
+
 fn get_rom_test_params() -> RomTestParams<'static> {
     match get_ci_rom_version() {
         CiRomVersion::Rom1_0 => ROM_1_0_TEST_PARAMS,
@@ -295,6 +307,7 @@ fn smoke_test() {
         BootParams {
             fuses: fuses.clone(),
             fw_image: Some(&image.to_bytes().unwrap()),
+            wdt_timeout_cycles: get_wdt_timeout_cycles(),
             ..Default::default()
         },
     )
