@@ -23,6 +23,24 @@ generation workflow.
 - [libcaliptra Guide](/libcaliptra/README.md)
 - [Caliptra GitHub GCP Runner Infrastructure](/ci-tools/github-runner/README.md)
 
+## Security audits
+
+The [Mjolnir full-scan workflow](.github/workflows/mjolnir_full_scan_1.x.yml)
+supports manual scans of `caliptra-1.x` and `caliptra-2.2-dev`. After these changes
+are merged into `caliptra-2.2-dev`, start a full scan of that branch with:
+
+```shell
+gh workflow run mjolnir_full_scan_1.x.yml \
+  --repo chipsalliance/caliptra-sw \
+  --ref caliptra-2.2-dev \
+  -f branch=caliptra-2.2-dev
+```
+
+The 2.2 full-scan job scans from the repository root, using the configured source
+extensions (`rs`, `c`, `h`, and `sv`), rather than a PR diff. Reports are uploaded
+to the `caliptra-github-ci-caliptra-reports-embargoed` GCS bucket. The existing
+weekly scheduled scan remains limited to `caliptra-1.x`.
+
 ## Release history
 
 The tables below list all official ROM and FMC+Runtime firmware releases. For
