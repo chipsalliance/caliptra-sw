@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 2800
 
     env:
+      NEXTEST_VERSION: 0.9.100
       VERILATOR_VERSION: v5.006
       PKG_CONFIG_PATH: /opt/verilator/share/pkgconfig
 
@@ -43,7 +44,7 @@ jobs:
 
       - name: Install nextest
         run: |
-          cargo install cargo-nextest --locked
+          cargo install cargo-nextest --version ${NEXTEST_VERSION} --locked --no-default-features --features=default-no-update
 
       - name: Setup verilator path
         run: |
