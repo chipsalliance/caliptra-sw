@@ -9,7 +9,7 @@ on:
       branch:
         description: "Branch to scan"
         required: true
-        default: "caliptra-2.2-dev"
+        default: "main"
         type: choice
         options:
           - caliptra-2.2-dev
