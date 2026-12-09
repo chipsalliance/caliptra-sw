@@ -7,10 +7,13 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: "Branch or ref to scan"
+        description: "Branch to scan"
         required: true
         default: "caliptra-2.2-dev"
-        type: string
+        type: choice
+        options:
+          - caliptra-2.2-dev
+          - main
 
 permissions:
   contents: read
