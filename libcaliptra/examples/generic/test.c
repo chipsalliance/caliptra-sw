@@ -1545,6 +1545,8 @@ int sign_with_exported_mldsa_cdi(const test_info* info)
         return 1;
     }
 
+    caliptra_assert_end_of_stash();
+
     status = caliptra_upload_fw(&info->image_bundle, false);
 
     if (status) {
