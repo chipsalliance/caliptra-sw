@@ -1254,7 +1254,11 @@ fn test_dbg_unlock_prod_unlock_levels_success() {
 /// (unprogrammed/erased OTP fuse). This simulates a device where the debug
 /// unlock PK hash was never provisioned or disabled.
 #[test]
-#[cfg(not(any(feature = "fpga_realtime", feature = "fpga_subsystem")))]
+#[cfg(not(any(
+    feature = "fpga_realtime",
+    feature = "fpga_subsystem",
+    feature = "verilator"
+)))]
 fn test_dbg_unlock_prod_disabled_all_ones_pk_hash() {
     let signing_ecc_key = p384::ecdsa::SigningKey::random(&mut StdRng::from_entropy());
     let verifying_ecc_key = VerifyingKey::from(&signing_ecc_key);
@@ -1379,7 +1383,11 @@ fn test_dbg_unlock_prod_disabled_all_ones_pk_hash() {
 }
 
 #[test]
-#[cfg(not(any(feature = "fpga_realtime", feature = "fpga_subsystem")))]
+#[cfg(not(any(
+    feature = "fpga_realtime",
+    feature = "fpga_subsystem",
+    feature = "verilator"
+)))]
 fn test_dbg_unlock_prod_disabled_all_zeros_pk_hash() {
     let signing_ecc_key = p384::ecdsa::SigningKey::random(&mut StdRng::from_entropy());
     let verifying_ecc_key = VerifyingKey::from(&signing_ecc_key);

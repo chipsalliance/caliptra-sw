@@ -28,7 +28,7 @@ jobs:
     runs-on: ubuntu-22.04
 
     env:
-      NEXTEST_VERSION: 0.9.72
+      NEXTEST_VERSION: 0.9.100
       CACHE_BUSTER: f7c64774f17c
       CALIPTRA_HW_REV: ${{ inputs.hw-revision }}
 
