@@ -107,14 +107,15 @@ The ROM configures the entropy source (CSRNG) during initialization using the fo
 | SS_STRAP_GENERIC[2]              | [16]    | Entropy source single-bit mode. When set to 1, ROM enables `rng_bit_enable` and clears `threshold_scope`. |
 | SS_STRAP_GENERIC[2]              | [18:17] | Entropy source single-bit mode `rng_bit_sel`. Selects which RNG bit stream to process when single-bit mode is enabled. |
 | SS_STRAP_GENERIC[2]              | [31]    | Entropy bypass mode. When set to 1, enables bypass mode (`es_type`) to allow entropy characterization directly without passing through conditioning. |
-| CPTRA_I_TRNG_ENTROPY_CONFIG_0    | [15:0]  | Adaptive Proportion test high threshold (default: 75% of the FIPS window, i.e. 768 for the default window). The test fails if any window has more than this threshold of 1's. |
-| CPTRA_I_TRNG_ENTROPY_CONFIG_0    | [31:16] | Adaptive Proportion test low threshold (default: 25% of the FIPS window, i.e. 256 for the default window). The test fails if any window has less than this threshold of 1's. |
-| CPTRA_I_TRNG_ENTROPY_CONFIG_1    | [15:0]  | Repetition Count test threshold (default: 41). The test fails if an RNG wire repeats the same bit this many times in a row. |
+| CPTRA_I_TRNG_ENTROPY_CONFIG_0    | [15:0]  | Adaptive Proportion test low threshold (default: 145 for the default window). The test fails if any window has less than this threshold of 1's. |
+| CPTRA_I_TRNG_ENTROPY_CONFIG_0    | [31:16] | Adaptive Proportion test high threshold (default: 879 for the default window). The test fails if any window has more than this threshold of 1's. |
+| CPTRA_I_TRNG_ENTROPY_CONFIG_1    | [15:0]  | Repetition Count test threshold (default: 108). The test fails if an RNG wire repeats the same bit this many times in a row. |
 | CPTRA_I_TRNG_ENTROPY_CONFIG_1    | [31:16] | Alert threshold (default: 2). Number of health check failures before an alert is triggered. |
 
 **Notes:**
 - If any threshold value is set to 0, the ROM uses the default value specified above.
-- The Adaptive Proportion default thresholds are derived from the FIPS window (75% high, 25% low). In single-bit mode entropy_src scales the health-test window by four, so when the default window is used the ROM scales these defaults to match (high: 3072, low: 1024). An explicit threshold or window supplied by the SoC is used as-is.
+- For the default window, the default thresholds assume a min-entropy floor of H = 0.375 per bit (NIST SP 800-90B, alpha = 2^-40); integrators should program cutoffs derived from their characterized noise source. The Adaptive Proportion defaults are the SP 800-90B cutoff C programmed as high = C - 1 and low = window - C + 1, because the test fails when the count is above high or below low.
+- In single-bit mode entropy_src scales the health-test window by four, so when the default window is used the ROM uses the exact 4096-bit cutoffs (high: 3343, low: 753). For other window sizes the defaults scale the 1024-bit cutoff linearly (C = 55/64 of the window). This is a heuristic: below 1024 bits it alarms more often than alpha, and above it only catches sources well below H = 0.375, so a SoC that sets the window should also set the thresholds. An explicit threshold or window supplied by the SoC is used as-is.
 - The thresholds, health-test window, and single-bit-mode values are stored in persistent storage after first read to prevent malicious modification (reloaded on cold reset). Conditioning bypass is read directly from the locked `SS_STRAP_GENERIC[2][31]` field.
 - In debug mode (`debug_locked == false`), entropy source configuration registers remain unlocked for characterization.
 - In production mode, ROM locks the entropy source configuration after programming to prevent modification.

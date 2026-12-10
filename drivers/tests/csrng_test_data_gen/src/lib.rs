@@ -9,9 +9,9 @@
 //! This crate generates those windows from a fixed seed so the binary
 //! files in `drivers_integration_tests/test_data/csrng` are reproducible.
 //!
-//! Each generated window is also validated against the default RepCnt and
-//! RepCntS thresholds (41) so incidental long runs cannot mask the ADAPTP
-//! behavior we want to exercise.
+//! Each generated window is also validated against the default RepCnt
+//! threshold (108), for lane and nibble runs, so incidental long runs cannot
+//! mask the ADAPTP behavior we want to exercise.
 
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -21,10 +21,10 @@ use rand::SeedableRng;
 /// each lane is scored over `WINDOW_NIBBLES` bits per window.
 pub const WINDOW_NIBBLES: usize = 1024;
 
-/// Default RepCnt/RepCntS threshold (the ROM-applied default).
+/// Default RepCnt threshold (the ROM-applied default).
 /// A run of identical bits/nibbles of length >= REPCNT_LIMIT would
 /// cause the repetition-count tests to fail and mask the ADAPTP intent.
-pub const REPCNT_LIMIT: u32 = 41;
+pub const REPCNT_LIMIT: u32 = 108;
 
 /// Number of RNG bus lanes.
 pub const NUM_LANES: usize = 4;
@@ -41,28 +41,28 @@ pub struct Spec {
 /// reflected in the file name (per_lane[0] + per_lane[1] + ... = name).
 ///
 /// The thresholds these files exercise (in a 1024-bit per-lane window):
-///   * ROM defaults: HI = 768, LO = 256.
+///   * ROM defaults: HI = 879, LO = 145.
 ///   * SoC-supplied override (test_csrng_adaptive_proportion): HI = 612, LO = 412.
 pub const SPECS: &[Spec] = &[
-    // Boundary-pass at the default LO threshold (256 per lane).
+    // Boundary-pass at the default LO threshold (145 per lane).
     Spec {
-        name: "1024_ones_3072_zeros",
-        per_lane: [256, 256, 256, 256],
-    },
-    // Boundary-pass at the default HI threshold (768 per lane).
-    Spec {
-        name: "3072_ones_1024_zeros",
-        per_lane: [768, 768, 768, 768],
+        name: "580_ones_3516_zeros",
+        per_lane: [145, 145, 145, 145],
     },
     // One lane below the default LO threshold.
     Spec {
-        name: "1023_ones_3073_zeros",
-        per_lane: [255, 256, 256, 256],
+        name: "579_ones_3517_zeros",
+        per_lane: [144, 145, 145, 145],
+    },
+    // Boundary-pass at the default HI threshold (879 per lane).
+    Spec {
+        name: "3516_ones_580_zeros",
+        per_lane: [879, 879, 879, 879],
     },
     // One lane above the default HI threshold.
     Spec {
-        name: "3073_ones_1023_zeros",
-        per_lane: [769, 768, 768, 768],
+        name: "3517_ones_579_zeros",
+        per_lane: [880, 879, 879, 879],
     },
     // Boundary-pass at the SoC-supplied LO threshold (412 per lane).
     Spec {

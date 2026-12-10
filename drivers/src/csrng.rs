@@ -678,8 +678,9 @@ fn read_entropy_configuration(
     //  * An RNG wire repeats the same bit THRESHOLD times in a row.
     // See section 4.4.1 of NIST.SP.800-90B for more information of about this test.
 
-    // If the SOC doesn't specify a repcnt threshold, use this default, which assumes a min-entropy of 1.
-    const DEFAULT_REPCNT_THRESHOLD: u32 = 41;
+    // If the SOC doesn't specify a repcnt threshold, use this default, which assumes a min-entropy
+    // floor of H = 0.375 per bit (alpha = 2^-40): 1 + ceil(40 / 0.375) = 108.
+    const DEFAULT_REPCNT_THRESHOLD: u32 = 108;
 
     let repcnt_threshold = soc_ifc
         .cptra_i_trng_entropy_config_1()
@@ -699,10 +700,8 @@ fn read_entropy_configuration(
     // entropy_src with CONF.THRESHOLD_SCOPE = FALSE.)
     // See section 4.4.2 of NIST.SP.800-90B for more information about this test.
 
-    // If the SoC doesn't override the ADAPTP thresholds, use 75% and 25% of the
-    // per-lane FIPS window size for the default HI and LO thresholds respectively.
-    // Per NIST SP 800-90B Section 4.4.2, these correspond to roughly
-    // 0.6 min-entropy (Table 2).
+    // If the SoC doesn't override the ADAPTP thresholds, use the defaults from
+    // `default_adaptp_thresholds` for the per-lane window computed below.
     //
     // In normal mode each clock samples one bit on each of the 4 RNG lanes, so
     // the per-lane window in bits is exactly `health_test_window` (the FIPS_WINDOW
@@ -719,8 +718,7 @@ fn read_entropy_configuration(
     } else {
         health_test_window
     };
-    let adaptp_default_hi = 3 * (adaptp_window_bits / 4);
-    let adaptp_default_lo = adaptp_window_bits / 4;
+    let (adaptp_default_hi, adaptp_default_lo) = default_adaptp_thresholds(adaptp_window_bits);
 
     let config0 = soc_ifc.cptra_i_trng_entropy_config_0().read();
     let adaptp_hi_threshold = config0.high_threshold();
@@ -766,6 +764,20 @@ fn read_entropy_configuration(
     }
 }
 
+/// Default Adaptive Proportion (HI, LO) thresholds for a `window_bits`-bit window. The RTL
+/// fails when the count of 1's is > HI or < LO, so a cutoff C is programmed as HI = C - 1
+/// and LO = window_bits - C + 1.
+fn default_adaptp_thresholds(window_bits: u32) -> (u32, u32) {
+    let cutoff = match window_bits {
+        // Exact NIST SP 800-90B 4.4.2 cutoffs for H = 0.375 per bit, alpha = 2^-40.
+        1024 => 880,
+        4096 => 3344,
+        // Other windows scale the 1024-bit cutoff (55/64); a heuristic, not an exact bound.
+        n => n * 55 / 64,
+    };
+    (cutoff.saturating_sub(1), window_bits - cutoff + 1)
+}
+
 /// Configure thresholds for the NIST health checks.
 fn set_health_check_thresholds(
     e: entropy_src::RegisterBlock<caliptra_ureg::RealMmioMut>,
@@ -788,4 +800,19 @@ fn set_health_check_thresholds(
 
     e.adaptp_lo_thresholds()
         .write(|w| w.fips_thresh(entropy_cfg.adaptp_lo_threshold));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_default_adaptp_thresholds() {
+        // Multi-lane default window and the single-bit default (4x) window.
+        assert_eq!(default_adaptp_thresholds(1024), (879, 145));
+        assert_eq!(default_adaptp_thresholds(4096), (3343, 753));
+        // Other windows use the heuristic; N = 1 is degenerate but must not underflow.
+        assert_eq!(default_adaptp_thresholds(512), (439, 73));
+        assert_eq!(default_adaptp_thresholds(1), (0, 2));
+    }
 }
