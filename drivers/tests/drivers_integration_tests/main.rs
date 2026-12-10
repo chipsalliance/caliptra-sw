@@ -962,7 +962,7 @@ fn test_csrng_repetition_count() {
     }
 
     // The following tests assumes the CSRNG driver will use this default threshold value.
-    const THRESHOLD: usize = 41;
+    const THRESHOLD: usize = 108;
     const PASS: &FwId = &firmware::driver_tests::CSRNG_PASS_HEALTH_TESTS;
     const FAIL: &FwId = &firmware::driver_tests::CSRNG_FAIL_REPCNT_TESTS;
 
@@ -1020,29 +1020,29 @@ fn test_csrng_adaptive_proportion() {
     // The CSRNG ROM configures the entropy_src with CONF.THRESHOLD_SCOPE = FALSE,
     // so the adaptive-proportion test scores each of the 4 RNG bus lanes
     // independently over a per-lane 1024-bit window. The default LO and HI
-    // thresholds are 25% and 75% of that per-lane window, i.e. 256 and 768.
+    // thresholds are 145 and 879 (from the SP 800-90B cutoff C = 880 for H = 0.375).
     // The test_data/csrng/N_ones_M_zeros files are constructed so that each
     // lane individually carries N/4 ones in each 1024-nibble window.
 
     // The adaptive proportion test will pass if every lane has a 1's count
-    // in the inclusive range [256, 768].
+    // in the inclusive range [145, 879].
     const PASS: &FwId = &firmware::driver_tests::CSRNG_PASS_HEALTH_TESTS;
 
-    // 256 ones per lane (1024 ones aggregate) - should pass inclusive LO threshold.
+    // 145 ones per lane (580 ones aggregate) - should pass inclusive LO threshold.
     test_csrng_with_nibbles(
         PASS,
         Box::new({
-            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/1024_ones_3072_zeros");
+            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/580_ones_3516_zeros");
             // Startup health checks require testing two 4096-bit windows.
             WINDOW.into_iter().chain(WINDOW)
         }),
     );
 
-    // 768 ones per lane (3072 ones aggregate) - should pass inclusive HI threshold.
+    // 879 ones per lane (3516 ones aggregate) - should pass inclusive HI threshold.
     test_csrng_with_nibbles(
         PASS,
         Box::new({
-            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/3072_ones_1024_zeros");
+            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/3516_ones_580_zeros");
             WINDOW.into_iter().chain(WINDOW)
         }),
     );
@@ -1051,20 +1051,20 @@ fn test_csrng_adaptive_proportion() {
     // threshold or above the HI threshold.
     const FAIL: &FwId = &firmware::driver_tests::CSRNG_FAIL_ADAPTP_TESTS;
 
-    // One lane with 255 ones (1023 ones aggregate) - should fail LO threshold.
+    // One lane with 144 ones (579 ones aggregate) - should fail LO threshold.
     test_csrng_with_nibbles(
         FAIL,
         Box::new({
-            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/1023_ones_3073_zeros");
+            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/579_ones_3517_zeros");
             WINDOW.into_iter().chain(WINDOW)
         }),
     );
 
-    // One lane with 769 ones (3073 ones aggregate) - should fail HI threshold.
+    // One lane with 880 ones (3517 ones aggregate) - should fail HI threshold.
     test_csrng_with_nibbles(
         FAIL,
         Box::new({
-            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/3073_ones_1023_zeros");
+            const WINDOW: [u8; 1024] = *include_bytes!("test_data/csrng/3517_ones_579_zeros");
             WINDOW.into_iter().chain(WINDOW)
         }),
     );

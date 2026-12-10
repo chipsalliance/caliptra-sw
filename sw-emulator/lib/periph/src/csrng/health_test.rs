@@ -416,7 +416,7 @@ mod tests {
     /// lane in violation triggers the corresponding failure.
     #[test]
     fn per_lane_scope_uses_min_and_max() {
-        // hi=384, lo=128 are the ROM defaults for a 512-bit per-lane window.
+        // hi=384, lo=128: example thresholds for a 512-bit per-lane window.
         let mut t = make_adaptp(384, 128, false);
 
         // [128, 256, 256, 256] - lane 0 at LO boundary, exactly equal -> pass.
@@ -511,8 +511,8 @@ mod tests {
     /// the hi and lo thresholds.
     #[test]
     fn single_bit_mode_scores_selected_lane_over_scaled_window() {
-        // ROM writes FIPS_WINDOW=1024 -> window_size_bits=4096 aggregate, and in
-        // single-bit mode the (correctly) scaled thresholds are hi=3072, lo=1024.
+        // ROM writes FIPS_WINDOW=1024 -> window_size_bits=4096 aggregate; hi=3072,
+        // lo=1024 are example thresholds scaled for single-bit mode.
         let mut t = make_adaptp(3072, 1024, false);
         t.set_window_size_bits(4096);
         t.set_rng_bit_mode(true, 2);
