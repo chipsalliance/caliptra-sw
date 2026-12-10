@@ -3,15 +3,16 @@
 #![no_std]
 
 use caliptra_drivers::{
-    Abr, Aes, Array4x16, DeobfuscationEngine, Dma, DmaEncryptionEngine, Ecc384, Ecc384PubKey,
-    EntropyRegs, Hmac, HmacData, HmacKey, HmacMode, KeyId, KeyReadArgs, KeyUsage, KeyVault,
-    KeyWriteArgs, PersistentDataAccessor, Sha3, SocIfc, Trng,
+    Abr, Aes, Array4x16, Csrng, CsrngSeed, DeobfuscationEngine, Dma, DmaEncryptionEngine, Ecc384,
+    Ecc384PubKey, EntropyRegs, Hmac, HmacData, HmacKey, HmacMode, KeyId, KeyReadArgs, KeyUsage,
+    KeyVault, KeyWriteArgs, PersistentDataAccessor, Sha3, SocIfc, Trng,
 };
+use caliptra_error::CaliptraError;
 use caliptra_kat::CaliptraResult;
 use caliptra_registers::{
     abr::AbrReg, aes::AesReg, aes_clp::AesClpReg, csrng::CsrngReg, doe::DoeReg, ecc::EccReg,
-    hmac::HmacReg, kmac::Kmac as KmacReg, kv::KvReg, soc_ifc::SocIfcReg,
-    soc_ifc_trng::SocIfcTrngReg,
+    entropy_src::EntropySrcReg, hmac::HmacReg, kmac::Kmac as KmacReg, kv::KvReg,
+    soc_ifc::SocIfcReg, soc_ifc_trng::SocIfcTrngReg,
 };
 
 /// Code shared between the caliptra-drivers integration_test.rs (running on the
@@ -211,4 +212,45 @@ pub fn kv_release(test_regs: &mut TestRegisters) {
     let dma_encryption_engine = DmaEncryptionEngine::new(kv_release_addr.into(), &test_regs.dma);
     let _ = dma_encryption_engine
         .release_mek_from_key_vault(kv_release_size, || test_regs.kv.erase_key(KeyId::KeyId23));
+}
+
+/// Initializes CSRNG, verifies `ALERT_THRESHOLD` and its 16-bit complement
+/// were programmed without raising `ES_THRESH_CFG_ALERT`, and exercises a
+/// continuous-mode reseed.
+pub fn verify_csrng_alert_threshold_and_reseed(expect_repcnt_fail: bool) {
+    const DEFAULT_ALERT_THRESHOLD: u32 = 2;
+
+    let csrng_reg = unsafe { CsrngReg::new() };
+    let entropy_regs = unsafe { EntropyRegs::new() };
+    let soc_ifc_reg = unsafe { SocIfcReg::new() };
+    let persistent_data = unsafe { PersistentDataAccessor::new() };
+
+    let mut csrng = Csrng::new(csrng_reg, entropy_regs, &soc_ifc_reg, persistent_data)
+        .expect("CSRNG should pass startup health testing");
+
+    let cfg_alert = soc_ifc_reg
+        .regs()
+        .cptra_i_trng_entropy_config_1()
+        .read()
+        .alert_threshold();
+    let expected = if cfg_alert == 0 {
+        DEFAULT_ALERT_THRESHOLD
+    } else {
+        cfg_alert
+    };
+    let es0 = unsafe { EntropySrcReg::new() };
+    let programmed = es0.regs().alert_threshold().read();
+    assert_eq!(programmed.alert_threshold(), expected);
+    assert_eq!(programmed.alert_threshold_inv(), !expected & 0xffff);
+    assert!(!es0.regs().recov_alert_sts().read().es_thresh_cfg_alert());
+
+    let result = csrng.reseed(CsrngSeed::EntropySrc);
+    if expect_repcnt_fail {
+        assert_eq!(
+            result,
+            Err(CaliptraError::DRIVER_CSRNG_REPCNT_HEALTH_CHECK_FAILED)
+        );
+    } else {
+        result.expect("reseed should succeed below alert threshold");
+    }
 }

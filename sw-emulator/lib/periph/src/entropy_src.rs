@@ -151,14 +151,17 @@ struct EntropySrcState {
     #[register(offset = 0x60, write_fn = ht_watermark_num_write)]
     ht_watermark_num: u32,
 
-    #[register(offset = 0x90)]
-    alert_threshold: u32, // TODO: implement this
+    #[register(offset = 0x90, write_fn = alert_threshold_write)]
+    alert_threshold: u32,
 
     #[register(offset = 0x94, read_fn = alert_summary_fail_counts_read)]
     alert_summary_fail_counts: ReadOnlyRegister<u32>,
 
     #[register(offset = 0x98, read_fn = alert_fail_counts_read)]
     alert_fail_counts: ReadOnlyRegister<u32>,
+
+    #[register(offset = 0xc4, write_fn = recov_alert_sts_write)]
+    recov_alert_sts: u32,
 
     health_tester: HealthTester,
     boot_instantiate_complete: bool,
@@ -185,6 +188,7 @@ impl Default for EntropySrcState {
             alert_threshold: 0xfffd0002,
             alert_summary_fail_counts: ReadOnlyRegister::new(0),
             alert_fail_counts: ReadOnlyRegister::new(0),
+            recov_alert_sts: 0,
             health_tester: HealthTester::new(),
             boot_instantiate_complete: false,
             startup_complete: false,
@@ -316,6 +320,22 @@ impl EntropySrcState {
         Ok(())
     }
 
+    fn alert_threshold_write(&mut self, _: RvSize, data: RvData) -> Result<(), BusError> {
+        if self.sw_regupd != 0 && self.module_enable != MultiBitBool::True as u32 {
+            self.alert_threshold = data;
+            self.recov_alert_sts |= alert_threshold_mismatch_bit(data);
+        }
+        Ok(())
+    }
+
+    fn recov_alert_sts_write(&mut self, _: RvSize, data: RvData) -> Result<(), BusError> {
+        // W0C: writing 0 clears status bits, writing 1 leaves them unchanged.
+        // RTL continuously asserts ES_THRESH_CFG_ALERT while ALERT_THRESHOLD is mismatched.
+        self.recov_alert_sts =
+            (self.recov_alert_sts & data) | alert_threshold_mismatch_bit(self.alert_threshold);
+        Ok(())
+    }
+
     fn alert_summary_fail_counts_read(&mut self, _: RvSize) -> Result<RvData, BusError> {
         let failures = self.health_tester.failures();
         self.alert_summary_fail_counts = ReadOnlyRegister::new(failures);
@@ -340,6 +360,21 @@ impl EntropySrcState {
         self.alert_fail_counts = ReadOnlyRegister::new(fail_counts);
         Ok(fail_counts)
     }
+}
+
+fn alert_threshold_mismatch_bit(alert_threshold: u32) -> u32 {
+    const ES_THRESH_CFG_ALERT: u32 = 1 << 14;
+    if (alert_threshold >> 16) != (!alert_threshold & 0xffff) {
+        ES_THRESH_CFG_ALERT
+    } else {
+        0
+    }
+}
+
+fn alert_threshold_reached(alert_threshold: u32, count: u32) -> bool {
+    let lo = alert_threshold & 0xffff;
+    let inv = (!alert_threshold >> 16) & 0xffff;
+    (lo != 0 && count >= lo) || (inv != 0 && count >= inv)
 }
 
 impl Bus for EntropySrc {
@@ -505,8 +540,10 @@ impl EntropySrc {
         match &self.sampling {
             SamplingMode::Synchronous => {
                 self.simulate_continuous_health_testing();
-                let alert_threshold = self.state.alert_threshold & 0xffff;
-                if alert_threshold != 0 && self.state.health_tester.failures() >= alert_threshold {
+                if alert_threshold_reached(
+                    self.state.alert_threshold,
+                    self.state.health_tester.failures(),
+                ) {
                     ALERT_HANG
                 } else if !self.state.startup_complete {
                     STARTUP_HT_START
@@ -581,7 +618,7 @@ impl EntropySrc {
         }
         let window = self.state.health_tester.nibbles_per_window();
         let needed = window * if self.state.startup_complete { 1 } else { 2 };
-        let alert_threshold = self.state.alert_threshold & 0xffff;
+        let alert_threshold = self.state.alert_threshold;
         for _ in 0..elapsed {
             if progress.alert_hang {
                 break;
@@ -597,7 +634,7 @@ impl EntropySrc {
                 if self.state.startup_complete {
                     progress.continuous_alert_count =
                         progress.continuous_alert_count.saturating_add(new_failures);
-                    if alert_threshold != 0 && progress.continuous_alert_count >= alert_threshold {
+                    if alert_threshold_reached(alert_threshold, progress.continuous_alert_count) {
                         progress.alert_hang = true;
                         break;
                     }
@@ -1018,5 +1055,86 @@ mod tests {
         source.write(RvSize::Word, ENTROPY_SRC_CTRL, 1).unwrap();
         assert_eq!(source.zeroize_count(), 1);
         assert_eq!(source.read(RvSize::Word, MAIN_SM_STATE).unwrap(), 0x2c); // StartupHTStart
+    }
+
+    #[test]
+    fn test_alert_threshold_complement_and_lock() {
+        const ALERT_THRESHOLD: RvAddr = 0x90;
+        const RECOV_ALERT_STS: RvAddr = 0xc4;
+        const ES_THRESH_CFG_ALERT: u32 = 1 << 14;
+
+        let mut source = EntropySrc::new(make_itrng_nibbles());
+        assert_eq!(source.read(RvSize::Word, RECOV_ALERT_STS).unwrap(), 0);
+
+        // Valid complement leaves ES_THRESH_CFG_ALERT clear.
+        source
+            .write(RvSize::Word, ALERT_THRESHOLD, 0xfffc_0003)
+            .unwrap();
+        assert_eq!(
+            source.read(RvSize::Word, ALERT_THRESHOLD).unwrap(),
+            0xfffc_0003
+        );
+        assert_eq!(source.read(RvSize::Word, RECOV_ALERT_STS).unwrap(), 0);
+
+        // Mismatched complement raises ES_THRESH_CFG_ALERT. W0C cannot clear it
+        // while the mismatch remains; correcting ALERT_THRESHOLD leaves the
+        // sticky bit set until W0C clears it.
+        source
+            .write(RvSize::Word, ALERT_THRESHOLD, 0x0000_0003)
+            .unwrap();
+        assert_eq!(
+            source.read(RvSize::Word, RECOV_ALERT_STS).unwrap() & ES_THRESH_CFG_ALERT,
+            ES_THRESH_CFG_ALERT
+        );
+        source
+            .write(RvSize::Word, RECOV_ALERT_STS, !ES_THRESH_CFG_ALERT)
+            .unwrap();
+        assert_eq!(
+            source.read(RvSize::Word, RECOV_ALERT_STS).unwrap() & ES_THRESH_CFG_ALERT,
+            ES_THRESH_CFG_ALERT
+        );
+        source
+            .write(RvSize::Word, ALERT_THRESHOLD, 0xfffc_0003)
+            .unwrap();
+        assert_eq!(
+            source.read(RvSize::Word, RECOV_ALERT_STS).unwrap() & ES_THRESH_CFG_ALERT,
+            ES_THRESH_CFG_ALERT
+        );
+        source
+            .write(RvSize::Word, RECOV_ALERT_STS, !ES_THRESH_CFG_ALERT)
+            .unwrap();
+        assert_eq!(source.read(RvSize::Word, RECOV_ALERT_STS).unwrap(), 0);
+
+        // While enabled, writes are ignored and do not raise ES_THRESH_CFG_ALERT.
+        source.write(RvSize::Word, OFFSET_CONF, 0x999996).unwrap();
+        source
+            .write(RvSize::Word, MODULE_ENABLE, MultiBitBool::True as u32)
+            .unwrap();
+        source
+            .write(RvSize::Word, ALERT_THRESHOLD, 0x0000_0004)
+            .unwrap();
+        assert_eq!(
+            source.read(RvSize::Word, ALERT_THRESHOLD).unwrap(),
+            0xfffc_0003
+        );
+        assert_eq!(source.read(RvSize::Word, RECOV_ALERT_STS).unwrap(), 0);
+        source
+            .write(RvSize::Word, MODULE_ENABLE, MultiBitBool::False as u32)
+            .unwrap();
+
+        // Locking SW_REGUPD blocks further writes even when disabled.
+        source.write(RvSize::Word, 0x14, 0).unwrap();
+        source
+            .write(RvSize::Word, ALERT_THRESHOLD, 0xfffb_0004)
+            .unwrap();
+        assert_eq!(
+            source.read(RvSize::Word, ALERT_THRESHOLD).unwrap(),
+            0xfffc_0003
+        );
+
+        // Inverse half triggers independently when lower than the direct half
+        // (~0xfffd = 2 < 5).
+        assert!(!alert_threshold_reached(0xfffd_0005, 1));
+        assert!(alert_threshold_reached(0xfffd_0005, 2));
     }
 }

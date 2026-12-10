@@ -303,3 +303,13 @@ required-features = ["riscv"]
 name = "csrng_reseed_health_fail_tests"
 path = "src/bin/csrng_reseed_health_fail_tests.rs"
 required-features = ["riscv"]
+
+[[bin]]
+name = "csrng_alert_threshold_pass_tests"
+path = "src/bin/csrng_alert_threshold_pass_tests.rs"
+required-features = ["riscv"]
+
+[[bin]]
+name = "csrng_alert_threshold_fail_tests"
+path = "src/bin/csrng_alert_threshold_fail_tests.rs"
+required-features = ["riscv"]

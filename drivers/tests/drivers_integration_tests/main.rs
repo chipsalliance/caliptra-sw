@@ -1296,6 +1296,75 @@ fn test_csrng_runtime_health_failure() {
     model.step_until_exit_success().unwrap();
 }
 
+/// Verify that `ALERT_THRESHOLD` and its 16-bit complement are programmed
+/// without raising `ES_THRESH_CFG_ALERT`, and that continuous-mode health-test
+/// failure reporting follows the configured threshold (default 2 vs. override 3)
+/// in both multi-channel and single-bit modes.
+#[test]
+#[cfg_attr(
+    all(
+        any(
+            feature = "verilator",
+            feature = "fpga_realtime",
+            feature = "fpga_subsystem"
+        ),
+        not(feature = "itrng")
+    ),
+    ignore
+)]
+fn test_csrng_alert_threshold() {
+    const PASS: &FwId = &firmware::driver_tests::CSRNG_ALERT_THRESHOLD_PASS_TESTS;
+    const FAIL: &FwId = &firmware::driver_tests::CSRNG_ALERT_THRESHOLD_FAIL_TESTS;
+
+    // Portable readback + clean reseed check (runs on fpga_subsystem too,
+    // against whatever CONFIG_1 MCU ROM copies from OTP).
+    test_csrng_with_nibbles(PASS, Box::new(trng_nibbles()));
+
+    if !HOST_SETS_ENTROPY_THRESHOLDS {
+        return;
+    }
+
+    const STARTUP_NIBBLES: usize = 1024 * 2;
+    const REPCNT_THRESHOLD: u32 = 20;
+
+    // Two clean startup windows, then a single REPCNT/REPCNTS burst in
+    // continuous window 3 bounded by 0x0 breakers so adjacent nibbles cannot
+    // extend the run in single-bit mode. The repeat counter starts at 1, so
+    // `T - 1 + pulses` identical nibbles produce exactly `pulses` failure events.
+    let stream = |pulses: usize| {
+        Box::new(
+            trng_nibbles()
+                .take(STARTUP_NIBBLES)
+                .chain(iter::once(0x0))
+                .chain(iter::repeat_n(0xF, REPCNT_THRESHOLD as usize - 1 + pulses))
+                .chain(iter::once(0x0))
+                .chain(trng_nibbles()),
+        )
+    };
+
+    let cases = [
+        // (CONFIG_1.alert_threshold, failure_pulses, expected_fw)
+        (0u32, 2usize, FAIL), // 0 selects ROM default of 2 -> 2 pulses hang
+        (3, 2, PASS),         // override 3 -> 2 pulses stay below threshold, clean window recovers
+        (3, 3, FAIL),         // override 3 -> 3 pulses reach threshold and hang
+    ];
+
+    for entropy_config_2 in [None, Some(single_bit_config(0))] {
+        for (alert_threshold, pulses, fwid) in cases {
+            let params = BootParams {
+                initial_repcnt_thresh_reg: Some(
+                    ItrngEntropyConfig1WriteVal::from(CptraItrngEntropyConfig1::RESET_VAL)
+                        .repetition_count(REPCNT_THRESHOLD)
+                        .alert_threshold(alert_threshold),
+                ),
+                initial_entropy_config_2: entropy_config_2,
+                ..Default::default()
+            };
+            test_csrng_with_boot_params(fwid, stream(pulses), params);
+        }
+    }
+}
+
 /// Test that entropy_src configuration registers remain unlocked in debug mode (debug_locked=false).
 /// This allows characterization and debugging of the entropy source.
 #[test]
