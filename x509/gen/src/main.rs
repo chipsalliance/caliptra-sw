@@ -18,11 +18,13 @@ Abstract:
 mod cert;
 mod code_gen;
 mod csr;
+mod lz4;
 mod tbs;
 mod x509;
 mod x509_cert;
 
-use code_gen::CodeGen;
+use code_gen::{CodeGen, Lz4Dict};
+use tbs::TbsTemplate;
 use x509::{EcdsaSha384Algo, Fwid, FwidParam, KeyUsage, MlDsa87Algo};
 
 // Version strings
@@ -44,12 +46,60 @@ fn main() {
     let build_dir = build_dir.to_str().unwrap();
     let src_dir = src_dir.to_str().unwrap();
 
-    gen_init_devid_csr(build_dir);
-    gen_fmc_alias_csr(build_dir);
-    gen_local_devid_cert(build_dir);
+    let mut rom_templates = Vec::new();
+    rom_templates.extend(build_init_devid_csr());
+    rom_templates.extend(build_local_devid_cert());
+    rom_templates.extend(build_fmc_alias_cert());
+
+    let mut fmc_templates = Vec::new();
+    fmc_templates.extend(build_fmc_alias_csr());
+    fmc_templates.extend(build_rt_alias_cert());
+
+    let rom_refs: Vec<&[u8]> = rom_templates.iter().map(|(_, t)| t.tbs()).collect();
+    let rom_dict_bytes = lz4::build_dict(&rom_refs);
+    let fmc_refs: Vec<&[u8]> = fmc_templates.iter().map(|(_, t)| t.tbs()).collect();
+    let fmc_dict_bytes = lz4::build_dict(&fmc_refs);
+
+    CodeGen::gen_dicts(
+        &[
+            Lz4Dict {
+                name: "ROM_DICT",
+                bytes: &rom_dict_bytes,
+            },
+            Lz4Dict {
+                name: "FMC_DICT",
+                bytes: &fmc_dict_bytes,
+            },
+        ],
+        build_dir,
+    );
+
+    for (name, template) in rom_templates {
+        CodeGen::gen_code_with_lz4(
+            name,
+            template,
+            Some(Lz4Dict {
+                name: "ROM_DICT",
+                bytes: &rom_dict_bytes,
+            }),
+            build_dir,
+        );
+    }
+    for (name, template) in fmc_templates {
+        CodeGen::gen_code_with_lz4(
+            name,
+            template,
+            Some(Lz4Dict {
+                name: "FMC_DICT",
+                bytes: &fmc_dict_bytes,
+            }),
+            build_dir,
+        );
+    }
+
+    // Runtime templates are left uncompressed because runtime only links small
+    // CSRs where the LZ4 decoder overhead would exceed the rodata savings.
     gen_local_devid_csr(build_dir);
-    gen_fmc_alias_cert(build_dir);
-    gen_rt_alias_cert(build_dir);
     gen_rt_alias_csr(build_dir);
     gen_ocp_lock_endorsement_cert(build_dir);
     gen_ocp_lock_hybrid_endorsement_cert(build_dir, src_dir);
@@ -58,7 +108,7 @@ fn main() {
 }
 
 /// Generate Initial DeviceId Cert Signing request Template
-fn gen_init_devid_csr(out_dir: &str) {
+fn build_init_devid_csr() -> [(&'static str, TbsTemplate); 2] {
     let mut usage = KeyUsage::default();
     usage.set_key_cert_sign(true);
 
@@ -67,19 +117,21 @@ fn gen_init_devid_csr(out_dir: &str) {
         .add_key_usage_ext(usage)
         .add_ueid_ext(&[0xFF; 17])
         .add_extended_key_usage_ext(&[x509::TCG_DICE_KP_IDENTITY_INIT, x509::TCG_DICE_KP_ECA]);
-    let template = bldr.tbs_template(IDEVID_ECC384);
-    CodeGen::gen_code("InitDevIdCsrTbsEcc384", template, out_dir);
+    let ecc = bldr.tbs_template(IDEVID_ECC384);
 
     let bldr = csr::CsrTemplateBuilder::<MlDsa87Algo>::new()
         .add_basic_constraints_ext(true, 7)
         .add_key_usage_ext(usage)
         .add_ueid_ext(&[0xFF; 17])
         .add_extended_key_usage_ext(&[x509::TCG_DICE_KP_IDENTITY_INIT, x509::TCG_DICE_KP_ECA]);
-    let template = bldr.tbs_template(IDEVID_MLDSA87);
-    CodeGen::gen_code("InitDevIdCsrTbsMlDsa87", template, out_dir);
+    let mldsa = bldr.tbs_template(IDEVID_MLDSA87);
+    [
+        ("InitDevIdCsrTbsEcc384", ecc),
+        ("InitDevIdCsrTbsMlDsa87", mldsa),
+    ]
 }
 
-fn gen_fmc_alias_csr(out_dir: &str) {
+fn build_fmc_alias_csr() -> [(&'static str, TbsTemplate); 2] {
     let mut usage = KeyUsage::default();
     usage.set_key_cert_sign(true);
     let bldr = csr::CsrTemplateBuilder::<EcdsaSha384Algo>::new()
@@ -113,8 +165,7 @@ fn gen_fmc_alias_csr(out_dir: &str) {
                 },
             }],
         );
-    let template = bldr.tbs_template(FMC_ALIAS_ECC384);
-    CodeGen::gen_code("FmcAliasCsrTbsEcc384", template, out_dir);
+    let ecc = bldr.tbs_template(FMC_ALIAS_ECC384);
 
     let bldr = csr::CsrTemplateBuilder::<MlDsa87Algo>::new()
         .add_basic_constraints_ext(true, 5)
@@ -147,12 +198,12 @@ fn gen_fmc_alias_csr(out_dir: &str) {
                 },
             }],
         );
-    let template = bldr.tbs_template(FMC_ALIAS_MLDSA87);
-    CodeGen::gen_code("FmcAliasTbsMlDsa87", template, out_dir);
+    let mldsa = bldr.tbs_template(FMC_ALIAS_MLDSA87);
+    [("FmcAliasCsrTbsEcc384", ecc), ("FmcAliasTbsMlDsa87", mldsa)]
 }
 
 /// Generate Local DeviceId Certificate Template
-fn gen_local_devid_cert(out_dir: &str) {
+fn build_local_devid_cert() -> [(&'static str, TbsTemplate); 2] {
     let mut usage = KeyUsage::default();
     usage.set_key_cert_sign(true);
     let bldr = cert::CertTemplateBuilder::<EcdsaSha384Algo, EcdsaSha384Algo>::new()
@@ -160,16 +211,18 @@ fn gen_local_devid_cert(out_dir: &str) {
         .add_key_usage_ext(usage)
         .add_ueid_ext(&[0xFF; 17])
         .add_extended_key_usage_ext(&[x509::TCG_DICE_KP_IDENTITY_LOC, x509::TCG_DICE_KP_ECA]);
-    let template = bldr.tbs_template(LDEVID_ECC384, IDEVID_ECC384);
-    CodeGen::gen_code("LocalDevIdCertTbsEcc384", template, out_dir);
+    let ecc = bldr.tbs_template(LDEVID_ECC384, IDEVID_ECC384);
 
     let bldr = cert::CertTemplateBuilder::<MlDsa87Algo, MlDsa87Algo>::new()
         .add_basic_constraints_ext(true, 6)
         .add_key_usage_ext(usage)
         .add_ueid_ext(&[0xFF; 17])
         .add_extended_key_usage_ext(&[x509::TCG_DICE_KP_IDENTITY_LOC, x509::TCG_DICE_KP_ECA]);
-    let template = bldr.tbs_template(LDEVID_MLDSA87, IDEVID_MLDSA87);
-    CodeGen::gen_code("LocalDevIdCertTbsMlDsa87", template, out_dir);
+    let mldsa = bldr.tbs_template(LDEVID_MLDSA87, IDEVID_MLDSA87);
+    [
+        ("LocalDevIdCertTbsEcc384", ecc),
+        ("LocalDevIdCertTbsMlDsa87", mldsa),
+    ]
 }
 
 /// Generate Local DeviceId Certificate Template
@@ -194,7 +247,7 @@ fn gen_local_devid_csr(out_dir: &str) {
 }
 
 /// Generate FMC Alias Certificate Template
-fn gen_fmc_alias_cert(out_dir: &str) {
+fn build_fmc_alias_cert() -> [(&'static str, TbsTemplate); 2] {
     let mut usage = KeyUsage::default();
     usage.set_key_cert_sign(true);
     let bldr = cert::CertTemplateBuilder::<EcdsaSha384Algo, EcdsaSha384Algo>::new()
@@ -230,8 +283,7 @@ fn gen_fmc_alias_cert(out_dir: &str) {
                 },
             }],
         );
-    let template = bldr.tbs_template(FMC_ALIAS_ECC384, LDEVID_ECC384);
-    CodeGen::gen_code("FmcAliasCertTbsEcc384", template, out_dir);
+    let ecc = bldr.tbs_template(FMC_ALIAS_ECC384, LDEVID_ECC384);
 
     let bldr = cert::CertTemplateBuilder::<MlDsa87Algo, MlDsa87Algo>::new()
         .add_basic_constraints_ext(true, 5)
@@ -266,12 +318,15 @@ fn gen_fmc_alias_cert(out_dir: &str) {
                 },
             }],
         );
-    let template = bldr.tbs_template(FMC_ALIAS_MLDSA87, LDEVID_MLDSA87);
-    CodeGen::gen_code("FmcAliasCertTbsMlDsa87", template, out_dir);
+    let mldsa = bldr.tbs_template(FMC_ALIAS_MLDSA87, LDEVID_MLDSA87);
+    [
+        ("FmcAliasCertTbsEcc384", ecc),
+        ("FmcAliasCertTbsMlDsa87", mldsa),
+    ]
 }
 
 /// Generate Runtime Alias Certificate Template
-fn gen_rt_alias_cert(out_dir: &str) {
+fn build_rt_alias_cert() -> [(&'static str, TbsTemplate); 2] {
     let mut usage = KeyUsage::default();
     // Add KeyCertSign to allow signing of other certs
     usage.set_key_cert_sign(true);
@@ -290,8 +345,7 @@ fn gen_rt_alias_cert(out_dir: &str) {
                 digest: &[0xCD; 48],
             },
         }]);
-    let template = bldr.tbs_template(RT_ALIAS_ECC384, FMC_ALIAS_ECC384);
-    CodeGen::gen_code("RtAliasCertTbsEcc384", template, out_dir);
+    let ecc = bldr.tbs_template(RT_ALIAS_ECC384, FMC_ALIAS_ECC384);
 
     let bldr = cert::CertTemplateBuilder::<MlDsa87Algo, MlDsa87Algo>::new()
         // Basic Constraints : CA = true, PathLen = 4
@@ -306,8 +360,11 @@ fn gen_rt_alias_cert(out_dir: &str) {
                 digest: &[0xCD; 48],
             },
         }]);
-    let template = bldr.tbs_template(RT_ALIAS_MLDSA87, FMC_ALIAS_MLDSA87);
-    CodeGen::gen_code("RtAliasCertTbsMlDsa87", template, out_dir);
+    let mldsa = bldr.tbs_template(RT_ALIAS_MLDSA87, FMC_ALIAS_MLDSA87);
+    [
+        ("RtAliasCertTbsEcc384", ecc),
+        ("RtAliasCertTbsMlDsa87", mldsa),
+    ]
 }
 
 /// Generate Runtime alias Certificate Signing Request Template
