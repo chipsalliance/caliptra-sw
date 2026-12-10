@@ -95,7 +95,13 @@ pub struct CmStorage {
     context_next_iv: u128,
     // key for encrypting contexts
     context_key: (LEArray4x8, LEArray4x8),
+    // Set when the current command produced or used key material that is an ECDH
+    // shared secret that has not been through a KDF.
+    underived_shared_secret: bool,
 }
+
+/// Marks an AES context whose key is an underived ECDH shared secret.
+const AES_CONTEXT_FLAG_UNDERIVED_SHARED_SECRET: u8 = 1;
 
 impl CmStorage {
     pub fn new() -> Self {
@@ -185,6 +191,18 @@ impl CmStorage {
         self.counters.clear();
     }
 
+    /// Marks the current command as producing or consuming an underived ECDH shared secret.
+    /// Every CMK and AES context encrypted afterwards carries this information, and decrypting
+    /// one of them sets it again, so it follows the key material across commands.
+    pub fn set_underived_shared_secret(&mut self, value: bool) {
+        self.underived_shared_secret = value;
+    }
+
+    /// Whether the current command produced or used an underived ECDH shared secret.
+    pub fn underived_shared_secret(&self) -> bool {
+        self.underived_shared_secret
+    }
+
     fn encrypt_cmk(
         &mut self,
         aes: &mut Aes,
@@ -195,7 +213,11 @@ impl CmStorage {
         let kek_iv: [u32; 3] = kek_iv[..3].try_into().unwrap();
         self.kek_next_iv += 1;
 
-        Crypto::encrypt_cmk(aes, trng, unencrypted_cmk, kek_iv.into(), self.kek)
+        let mut unencrypted_cmk = unencrypted_cmk.clone();
+        if self.underived_shared_secret {
+            unencrypted_cmk.version |= UnencryptedCmk::VERSION_FLAG_UNDERIVED_SHARED_SECRET;
+        }
+        Crypto::encrypt_cmk(aes, trng, &unencrypted_cmk, kek_iv.into(), self.kek)
     }
 
     fn decrypt_cmk(
@@ -204,7 +226,11 @@ impl CmStorage {
         trng: &mut Trng,
         encrypted_cmk: &EncryptedCmk,
     ) -> CaliptraResult<UnencryptedCmk> {
-        Crypto::decrypt_cmk(aes, trng, self.kek, encrypted_cmk)
+        let cmk = Crypto::decrypt_cmk(aes, trng, self.kek, encrypted_cmk)?;
+        if cmk.version & UnencryptedCmk::VERSION_FLAG_UNDERIVED_SHARED_SECRET != 0 {
+            self.underived_shared_secret = true;
+        }
+        Ok(cmk)
     }
 
     fn encrypt_aes_context(
@@ -217,6 +243,11 @@ impl CmStorage {
         let context_iv: [u32; 3] = context_iv[..3].try_into().unwrap();
         let context_iv: LEArray4x3 = context_iv.into();
         self.context_next_iv += 1;
+
+        let mut unencrypted_context = *unencrypted_context;
+        if self.underived_shared_secret {
+            unencrypted_context.flags |= AES_CONTEXT_FLAG_UNDERIVED_SHARED_SECRET;
+        }
 
         let mut ciphertext = [0u8; AES_CONTEXT_SIZE_BYTES];
         // Encrypt the context using the context key
@@ -253,7 +284,11 @@ impl CmStorage {
             &mut plaintext[..],
             &encrypted_context.tag,
         )?;
-        Ok(transmute!(*plaintext))
+        let context: AesContext = transmute!(*plaintext);
+        if context.flags & AES_CONTEXT_FLAG_UNDERIVED_SHARED_SECRET != 0 {
+            self.underived_shared_secret = true;
+        }
+        Ok(context)
     }
 
     fn encrypt_aes_gcm_context(
@@ -266,6 +301,11 @@ impl CmStorage {
         let context_iv: [u32; 3] = context_iv[..3].try_into().unwrap();
         let context_iv: LEArray4x3 = context_iv.into();
         self.context_next_iv += 1;
+
+        let mut unencrypted_context = *unencrypted_context;
+        if self.underived_shared_secret {
+            unencrypted_context.reserved[0] |= AES_CONTEXT_FLAG_UNDERIVED_SHARED_SECRET as u32;
+        }
 
         let mut ciphertext = [0u8; AES_GCM_CONTEXT_SIZE_BYTES];
         // Encrypt the context using the context key
@@ -302,7 +342,11 @@ impl CmStorage {
             &mut plaintext[..],
             &encrypted_context.tag,
         )?;
-        Ok(transmute!(*plaintext))
+        let context: AesGcmContext = transmute!(*plaintext);
+        if context.reserved[0] & AES_CONTEXT_FLAG_UNDERIVED_SHARED_SECRET as u32 != 0 {
+            self.underived_shared_secret = true;
+        }
+        Ok(context)
     }
 
     fn encrypt_ecdh_context(
@@ -639,6 +683,11 @@ impl Commands {
                 .cryptographic_mailbox
                 .delete_counter(decrypted_cmk.key_id())?;
         }
+
+        // Deleting a key does not use it, so the command stays FIPS approved.
+        drivers
+            .cryptographic_mailbox
+            .set_underived_shared_secret(false);
 
         let resp = mutrefbytes::<MailboxRespHeader>(resp)?;
         *resp = MailboxRespHeader::default();
@@ -1954,6 +2003,14 @@ impl Commands {
             key_material: [0u8; CMK_MAX_KEY_SIZE_BITS / 8],
         };
         unencrypted_cmk.key_material[..key_len].copy_from_slice(raw_key);
+
+        // The output is the raw shared secret. Only an HMAC CMK can be passed to a KDF
+        // (SP 800-56A section 5.8); any other usage makes it an operational key directly.
+        if key_usage != CmKeyUsage::Hmac {
+            drivers
+                .cryptographic_mailbox
+                .set_underived_shared_secret(true);
+        }
 
         let encrypted_cmk = drivers.cryptographic_mailbox.encrypt_cmk(
             &mut drivers.aes,

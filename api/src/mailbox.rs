@@ -1188,6 +1188,7 @@ impl Response for MailboxRespHeader {}
 impl MailboxRespHeader {
     pub const FIPS_STATUS_APPROVED: u32 = 0;
     pub const FIPS_STATUS_NOT_APPROVED_USER_SUPPLIED_DIGEST: u32 = 0x5553_5244; // "USRD"
+    pub const FIPS_STATUS_NOT_APPROVED_UNDERIVED_SHARED_SECRET: u32 = 0x5544_5353; // "UDSS"
 }
 
 impl Default for MailboxRespHeader {
