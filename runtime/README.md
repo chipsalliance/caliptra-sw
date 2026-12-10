@@ -1208,7 +1208,7 @@ Privilege Level: PL0
 | **Name** | **Type**  | **Description**
 | -------- | --------- | ---------------
 | chksum   | u32       | Checksum over other input arguments, computed by the caller. Little endian.
-| seed     | u8[48]    | `PQ.DevID.Seed`. Per-device unique symmetric seed, provided by the SoC.
+| seed     | u8[32]    | `PQ.DevID.Seed`. Per-device unique symmetric seed, provided by the SoC.
 
 *Table: `SET_PQ_SEED` output arguments*
 
