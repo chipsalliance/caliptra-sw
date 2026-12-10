@@ -2710,17 +2710,24 @@ impl Commands {
         let (mut seed_d, mut seed_z) = Self::decrypt_mlkem_seeds(drivers, &cmd.cmk)?;
         let ciphertext: LEArray4x392 = (&cmd.ciphertext).into();
 
-        let mut shared_key = MlKem1024SharedKey::default();
         let seeds = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
         let mut ml_kem = MlKem1024::new(drivers.abr.abr_reg());
-        let result = ml_kem.keygen_decapsulate(
-            seeds,
+
+        // Generate the key pair separately so that the PCT runs before the
+        // decapsulation key is used. The combined keygen and decapsulate skips it.
+        let key_pair = ml_kem.key_pair(seeds, &mut drivers.trng, None);
+        seed_d.zeroize();
+        seed_z.zeroize();
+        let (_, mut decaps_key) = key_pair?;
+
+        let mut shared_key = MlKem1024SharedKey::default();
+        let result = ml_kem.decapsulate(
+            &decaps_key,
             &ciphertext,
             &mut drivers.trng,
             MlKem1024SharedKeyOut::Array(&mut shared_key),
         );
-        seed_d.zeroize();
-        seed_z.zeroize();
+        decaps_key.zeroize();
         if let Err(err) = result {
             shared_key.zeroize();
             return Err(err);
