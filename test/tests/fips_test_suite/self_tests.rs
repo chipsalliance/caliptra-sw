@@ -19,7 +19,7 @@ use caliptra_hw_model::{BootParams, HwModel, InitParams, ModelError, TrngMode};
 use caliptra_image_crypto::OsslCrypto as Crypto;
 use caliptra_image_types::FwVerificationPqcKeyType;
 use common::*;
-use zerocopy::IntoBytes;
+use zerocopy::{FromBytes, IntoBytes};
 
 fn rom_with_fips_test() -> &'static FwId<'static> {
     if cfg!(feature = "fpga_subsystem") {
@@ -816,4 +816,158 @@ pub fn mlkem_pairwise_consistency_error_rt() {
         FipsTestHook::MLKEM_PAIRWISE_CONSISTENCY_ERROR,
         u32::from(CaliptraError::KAT_MLKEM1024_KEY_PAIR_GENERATE_FAILURE),
     );
+}
+
+const MLKEM_PCT_TEST_SEEDS: [u8; 64] = [0x5a; 64];
+
+/// FIPS 140-3 https://github.com/chipsalliance/caliptra-sw/issues/4218
+///
+/// Boots to runtime with the FIPS test hooks firmware and imports an ML-KEM
+/// seed. Returns the model, the seed CMK and a ciphertext encapsulated to the
+/// key pair derived from that seed.
+fn mlkem_pct_test_init() -> (caliptra_hw_model::DefaultHwModel, Cmk, [u8; 1568]) {
+    let fw_image = caliptra_builder::build_and_sign_image(
+        &FMC_WITH_UART,
+        &if cfg!(feature = "fpga_subsystem") {
+            APP_WITH_UART_FIPS_TEST_HOOKS_FPGA
+        } else {
+            APP_WITH_UART_FIPS_TEST_HOOKS
+        },
+        ImageOptions::default(),
+    )
+    .unwrap()
+    .to_bytes()
+    .unwrap();
+
+    let soc_manifest = default_test_soc_manifest(
+        &DEFAULT_MCU_FW,
+        FwVerificationPqcKeyType::MLDSA,
+        1,
+        Crypto::default(),
+    );
+
+    let mut hw = fips_test_init_to_rt(
+        None,
+        Some(BootParams {
+            fw_image: Some(&fw_image),
+            soc_manifest: Some(soc_manifest.as_bytes()),
+            mcu_fw_image: Some(&DEFAULT_MCU_FW),
+            ..Default::default()
+        }),
+    );
+
+    let mut req = MailboxReq::CmImport(CmImportReq {
+        key_usage: CmKeyUsage::Mlkem.into(),
+        input_size: MLKEM_PCT_TEST_SEEDS.len() as u32,
+        input: MLKEM_PCT_TEST_SEEDS,
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let resp = hw
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .unwrap()
+        .unwrap();
+    let cmk = CmImportResp::ref_from_bytes(resp.as_slice())
+        .unwrap()
+        .cmk
+        .clone();
+
+    let encaps_key = mlkem_key_gen(&mut hw, &cmk).unwrap().encaps_key;
+
+    let mut req = MailboxReq::CmMlkemEncapsulate(CmMlkemEncapsulateReq {
+        key_usage: CmKeyUsage::Aes.into(),
+        encaps_key,
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let resp = hw
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .unwrap()
+        .unwrap();
+    let ciphertext = CmMlkemEncapsulateResp::ref_from_bytes(resp.as_slice())
+        .unwrap()
+        .ciphertext;
+
+    (hw, cmk, ciphertext)
+}
+
+fn mlkem_key_gen<T: HwModel>(hw: &mut T, cmk: &Cmk) -> Result<CmMlkemKeyGenResp, ModelError> {
+    let mut req = MailboxReq::CmMlkemKeyGen(CmMlkemKeyGenReq {
+        cmk: cmk.clone(),
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let resp = hw
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())?
+        .unwrap();
+    Ok(CmMlkemKeyGenResp::read_from_bytes(resp.as_slice()).unwrap())
+}
+
+fn mlkem_decapsulate<T: HwModel>(
+    hw: &mut T,
+    cmk: &Cmk,
+    ciphertext: &[u8; 1568],
+) -> Result<CmMlkemDecapsulateResp, ModelError> {
+    let mut req = MailboxReq::CmMlkemDecapsulate(CmMlkemDecapsulateReq {
+        key_usage: CmKeyUsage::Aes.into(),
+        cmk: cmk.clone(),
+        ciphertext: *ciphertext,
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let resp = hw
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())?
+        .unwrap();
+    Ok(CmMlkemDecapsulateResp::read_from_bytes(resp.as_slice()).unwrap())
+}
+
+fn assert_mlkem_pct_failure<T: HwModel, R>(hw: &mut T, result: Result<R, ModelError>) {
+    let exp_error_code = u32::from(CaliptraError::DRIVER_MLKEM_KEYGEN_PAIRWISE_CONSISTENCY_FAILURE);
+    match result {
+        Ok(_) => panic!("Command should fail the pairwise consistency test"),
+        Err(ModelError::MailboxCmdFailed(code)) => assert_eq!(code, exp_error_code),
+        Err(e) => panic!("Command received unexpected error {}", e),
+    }
+    // A PCT failure in an operational command is recoverable
+    assert_eq!(
+        hw.soc_ifc().cptra_fw_error_non_fatal().read(),
+        exp_error_code
+    );
+    assert_eq!(hw.soc_ifc().cptra_fw_error_fatal().read(), 0);
+}
+
+/// CM_MLKEM_DECAPSULATE must run the PCT on a key pair derived from an
+/// imported seed that has not been used by CM_MLKEM_KEY_GEN while the fault
+/// is present.
+#[test]
+#[cfg(not(feature = "test_env_immutable_rom"))]
+pub fn mlkem_decapsulate_pairwise_consistency_error_rt() {
+    let (mut hw, cmk, ciphertext) = mlkem_pct_test_init();
+
+    hook_code_write(&mut hw, FipsTestHook::MLKEM_PAIRWISE_CONSISTENCY_ERROR);
+    let result = mlkem_decapsulate(&mut hw, &cmk, &ciphertext);
+    assert_mlkem_pct_failure(&mut hw, result);
+
+    // The key pair is usable again once its PCT passes
+    hook_code_write(&mut hw, FipsTestHook::RSVD);
+    mlkem_decapsulate(&mut hw, &cmk, &ciphertext).unwrap();
+}
+
+/// A seed CMK whose key pair failed the PCT in CM_MLKEM_KEY_GEN must not be
+/// usable by CM_MLKEM_DECAPSULATE until the PCT has been repeated and passed.
+#[test]
+#[cfg(not(feature = "test_env_immutable_rom"))]
+pub fn mlkem_key_gen_pairwise_consistency_error_blocks_decapsulate_rt() {
+    let (mut hw, cmk, ciphertext) = mlkem_pct_test_init();
+
+    hook_code_write(&mut hw, FipsTestHook::MLKEM_PAIRWISE_CONSISTENCY_ERROR);
+    let result = mlkem_key_gen(&mut hw, &cmk);
+    assert_mlkem_pct_failure(&mut hw, result);
+    let result = mlkem_decapsulate(&mut hw, &cmk, &ciphertext);
+    assert_mlkem_pct_failure(&mut hw, result);
+
+    // The key pair is usable again once its PCT passes
+    hook_code_write(&mut hw, FipsTestHook::RSVD);
+    mlkem_key_gen(&mut hw, &cmk).unwrap();
+    mlkem_decapsulate(&mut hw, &cmk, &ciphertext).unwrap();
 }
