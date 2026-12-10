@@ -45,8 +45,9 @@ const ES_ALERT_HANG: u32 = 0x1fb;
 // the "Entropy Source Configuration Registers" section of the ROM README.
 const DEFAULT_ALERT_THRESHOLD: u32 = 2;
 const DEFAULT_HEALTH_TEST_WINDOW: u32 = 1024;
-// Assumes a min-entropy of 1 per sample (NIST SP 800-90B 4.4.1, alpha = 2^-40).
-const DEFAULT_REPCNT_THRESHOLD: u32 = 41;
+// Assumes a min-entropy floor of H = 0.375 per sample (NIST SP 800-90B 4.4.1,
+// alpha = 2^-40): 1 + ceil(40 / 0.375) = 108.
+const DEFAULT_REPCNT_THRESHOLD: u32 = 108;
 // Reset values of the entropy_src thresholds; these never fail.
 const UNUSED_HI_THRESHOLD: u32 = 0xffff;
 const UNUSED_LO_THRESHOLD: u32 = 0;
@@ -920,11 +921,16 @@ fn source_config(
     let window = or_default(cfg2.fips_window_size(), DEFAULT_HEALTH_TEST_WINDOW);
     let single_bit = cfg2.single_bit_mode();
 
-    // Adaptive Proportion cutoffs, 75% and 25% of the window by default.
-    // RTL fails when the count reaches the high threshold (>=) or falls to the
-    // low threshold (<=), so the SoC programs the NIST cutoff C directly.
-    let default_hi = 3 * (window / 4);
-    let default_lo = window / 4;
+    // Adaptive Proportion cutoffs for a min-entropy floor of H = 0.375 per
+    // sample (alpha = 2^-40). At the default 1024-sample window, the binary
+    // NIST SP 800-90B 4.4.2 cutoff is C = 1 + CRITBINOM(1024, 2^-0.375, 1 - 2^-40)
+    // = 880 (55/64 of the window) and N - C = 144 (9/64); 880 is also used as
+    // the Caliptra default for ADAPTPS at W = 1024. Scaling by 55/64 for
+    // non-default windows is a linear heuristic rather than a constant-alpha
+    // binomial bound, so integrators overriding fips_window_size should program
+    // explicit cutoffs. RTL fails inclusively (>= HI, <= LO).
+    let default_hi = (window * 55) / 64;
+    let default_lo = window - default_hi;
     let hi = or_default(cfg0.high_threshold(), default_hi);
     let (hi, lo) = if single_bit {
         let lo = or_default(cfg0.low_threshold(), default_lo);
@@ -1150,5 +1156,36 @@ mod tests {
 
         assert_eq!(mmio.writes.borrow().as_slice(), &[(es0_ctrl_addr(), 1)]);
         assert!(mmio.reads.borrow().as_slice().is_empty());
+    }
+
+    #[test]
+    fn source_config_defaults_and_custom_window_scaling() {
+        let zero0 = soc_ifc::regs::EntropyConfig0ReadVal::from(0);
+        let zero1 = soc_ifc::regs::EntropyConfig1ReadVal::from(0);
+        let zero2 = soc_ifc::regs::EntropyConfig2ReadVal::from(0);
+
+        // Multi-channel default (W = 1024).
+        let (cfg, ext) = source_config(zero0, zero1, zero2);
+        assert_eq!(cfg.health_test_window, 1024);
+        assert_eq!(cfg.repcnt_threshold, 108);
+        assert_eq!(cfg.adaptp_hi_threshold, 880);
+        assert_eq!(cfg.adaptp_lo_threshold, 0);
+        assert!(!ext.rng_bit_enable());
+
+        // Single-bit default (W = 1024).
+        let sb2 = soc_ifc::regs::EntropyConfig2ReadVal::from(1 << 16);
+        let (cfg, ext) = source_config(zero0, zero1, sb2);
+        assert_eq!(cfg.health_test_window, 1024);
+        assert_eq!(cfg.repcnt_threshold, 108);
+        assert_eq!(cfg.adaptp_hi_threshold, 880);
+        assert_eq!(cfg.adaptp_lo_threshold, 144);
+        assert!(ext.rng_bit_enable());
+
+        // Custom window (W = 512) uses 55/64 and 9/64 heuristic scaling.
+        let custom2 = soc_ifc::regs::EntropyConfig2ReadVal::from((1 << 16) | 512);
+        let (cfg, _) = source_config(zero0, zero1, custom2);
+        assert_eq!(cfg.health_test_window, 512);
+        assert_eq!(cfg.adaptp_hi_threshold, 440);
+        assert_eq!(cfg.adaptp_lo_threshold, 72);
     }
 }

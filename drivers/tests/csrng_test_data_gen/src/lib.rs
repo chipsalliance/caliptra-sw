@@ -10,7 +10,7 @@
 //! files in `drivers_integration_tests/test_data/csrng` are reproducible.
 //!
 //! Each generated window is also validated against the default RepCnt and
-//! RepCntS thresholds (41) so incidental long runs cannot mask the ADAPTP
+//! RepCntS thresholds (108) so incidental long runs cannot mask the ADAPTP
 //! behavior we want to exercise.
 
 use rand::rngs::StdRng;
@@ -24,7 +24,7 @@ pub const WINDOW_NIBBLES: usize = 1024;
 /// Default RepCnt/RepCntS threshold (the ROM-applied default).
 /// A run of identical bits/nibbles of length >= REPCNT_LIMIT would
 /// cause the repetition-count tests to fail and mask the ADAPTP intent.
-pub const REPCNT_LIMIT: u32 = 41;
+pub const REPCNT_LIMIT: u32 = 108;
 
 /// Number of RNG bus lanes.
 pub const NUM_LANES: usize = 4;
@@ -44,28 +44,28 @@ pub struct Spec {
 /// cutoffs are inclusive: a window fails when the count of ones reaches the
 /// HI threshold or falls to the LO threshold. Thresholds exercised (in a
 /// 1024-bit window):
-///   * ROM defaults: HI = 768, LO = 256.
+///   * ROM defaults: HI = 880, LO = 144.
 ///   * SoC-supplied override (test_csrng_adaptive_proportion): HI = 612, LO = 412.
 pub const SPECS: &[Spec] = &[
     // One above the default LO threshold: pass.
     Spec {
-        name: "1028_ones_3068_zeros",
-        per_lane: [257, 257, 257, 257],
+        name: "580_ones_3516_zeros",
+        per_lane: [145, 145, 145, 145],
     },
     // At the default LO threshold: fail.
     Spec {
-        name: "1024_ones_3072_zeros",
-        per_lane: [256, 256, 256, 256],
+        name: "576_ones_3520_zeros",
+        per_lane: [144, 144, 144, 144],
     },
     // One below the default HI threshold: pass.
     Spec {
-        name: "3068_ones_1028_zeros",
-        per_lane: [767, 767, 767, 767],
+        name: "3516_ones_580_zeros",
+        per_lane: [879, 879, 879, 879],
     },
     // At the default HI threshold: fail.
     Spec {
-        name: "3072_ones_1024_zeros",
-        per_lane: [768, 768, 768, 768],
+        name: "3520_ones_576_zeros",
+        per_lane: [880, 880, 880, 880],
     },
     // One above the SoC-supplied LO threshold: pass.
     Spec {
