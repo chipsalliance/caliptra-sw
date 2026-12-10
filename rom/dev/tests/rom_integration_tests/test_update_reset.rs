@@ -568,6 +568,52 @@ fn test_update_reset_boot_status() {
     }
 }
 
+#[cfg(not(any(
+    feature = "verilator",
+    feature = "fpga_realtime",
+    feature = "fpga_subsystem"
+)))]
+#[test]
+fn test_update_reset_pcr_failure_is_fatal() {
+    let rom =
+        caliptra_builder::build_firmware_rom(&caliptra_builder::firmware::ROM_WITH_UART).unwrap();
+    let image = caliptra_builder::build_and_sign_image(
+        &TEST_FMC_INTERACTIVE,
+        &APP_WITH_UART_FPGA,
+        ImageOptions::default(),
+    )
+    .unwrap()
+    .to_bytes()
+    .unwrap();
+    let mut hw = caliptra_hw_model::new(
+        InitParams {
+            rom: &rom,
+            ..Default::default()
+        },
+        BootParams {
+            fw_image: Some(&image),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    hw.step_until_boot_status(ColdResetComplete.into(), true);
+    hw.start_mailbox_execute(CommandId::FIRMWARE_LOAD.into(), &image)
+        .unwrap();
+    // Lock the PCR after the vault update to test a failure before ROM copies the runtime.
+    hw.step_until_boot_status(UpdateResetPopulateDataVaultComplete.into(), true);
+    hw.set_pcr_lock(caliptra_common::pcr::PCR_ID_FMC_CURRENT as usize);
+
+    let error = CaliptraError::DRIVER_PCR_BANK_ERASE_WRITE_LOCK_SET_FAILURE;
+    hw.step_until_fatal_error(error.into(), 1_000_000);
+    assert_eq!(
+        hw.soc_ifc().cptra_boot_status().read(),
+        u32::from(UpdateResetExtendKeyLadderComplete)
+    );
+    assert!(
+        matches!(hw.finish_mailbox_execute(), Err(caliptra_hw_model::ModelError::MailboxCmdFailed(code)) if code == u32::from(error))
+    );
+}
+
 #[cfg_attr(any(feature = "fpga_realtime", feature = "fpga_subsystem"), ignore)]
 #[test]
 fn test_update_reset_post_load_digest_mismatch_is_fatal() {
