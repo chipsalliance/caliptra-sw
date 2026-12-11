@@ -546,13 +546,22 @@ fn test_cm_sha_dma_stream_empty() {
     let ((a_addr, a), _) = staged_regions(&mut model);
 
     for algorithm in ALGORITHMS {
+        // Empty ranges are accepted until FINAL would end an empty stream,
+        // which is rejected and leaves the stream open.
         stream_init(&mut model, algorithm, a_addr, 0).unwrap();
-        let resp = stream_final(&mut model, 0, 0).unwrap();
-        assert_final_digest(&resp, algorithm, &[]);
+        assert_header_only(&stream_update(&mut model, 0, 0).unwrap());
+        let err = stream_final(&mut model, 0, 0).unwrap_err();
+        assert_error(
+            &mut model,
+            CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
+            err,
+        );
+        let resp = stream_final(&mut model, a_addr, a.len() as u32).unwrap();
+        assert_final_digest(&resp, algorithm, &a);
     }
 
-    // The empty stream ended and released the accelerator.
-    let err = stream_final(&mut model, 0, 0).unwrap_err();
+    // The stream ended and released the accelerator.
+    let err = stream_final(&mut model, a_addr, a.len() as u32).unwrap_err();
     assert_error(&mut model, CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM, err);
     assert_digest(&mut model, CmHashAlgorithm::Sha384, a_addr, &a);
 }

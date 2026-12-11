@@ -1836,9 +1836,10 @@ differences:
   protected region) leaves the stream as it was.
 - A DMA error reported while a range is fed ends the stream and unlocks the
   SHA accelerator.
-- The total length of the stream must fit in 32 bits. It may be 0:
-  `CM_SHA_DMA_FINAL` of an empty stream returns the digest of the empty
-  message.
+- The total length of the stream must fit in 32 bits and, as for
+  `CM_SHA_DMA`, must not be 0: `CM_SHA_DMA_FINAL` that would end an empty
+  stream fails with `RUNTIME_MAILBOX_INVALID_PARAMS` and leaves the stream as
+  it was.
 - `CM_SHA_DMA_FINAL` always ends the stream and unlocks the SHA accelerator,
   except when its own range is rejected.
 

@@ -39,12 +39,6 @@ const SHA384_EMPTY: Array4x12 = Array4x12::new([
     0x38b060a7, 0x51ac9638, 0x4cd9327e, 0xb1b1e36a, 0x21fdb711, 0x14be0743, 0x4c0cc7bf, 0x63f6e1da,
     0x274edebf, 0xe76f65fb, 0xd51ad2f1, 0x4898b95b,
 ]);
-// SHA512 of empty stream
-#[cfg(feature = "runtime")]
-const SHA512_EMPTY: Array4x16 = Array4x16::new([
-    0xcf83e135, 0x7eefb8bd, 0xf1542850, 0xd66d8007, 0xd620e405, 0x0b5715dc, 0x83f4a921, 0xd36ce9ce,
-    0x47d0d13c, 0x5d85f2b0, 0xff8318d2, 0x877eec2f, 0x63b931bd, 0x47417a81, 0xa538327a, 0xf927da3e,
-]);
 
 pub enum DmaReadTarget {
     Mbox(u32),
@@ -1773,6 +1767,7 @@ impl<'a> DmaRecovery<'a> {
 
     /// Feed `length` bytes from `source` into `stream`. DLEN is set to the
     /// new total first, so the accelerator never sees more data than DLEN.
+    /// The caller must check that the total does not overflow.
     /// If feeding fails, the lock is released before the error is returned.
     #[cfg(feature = "runtime")]
     pub fn sha_stream_update(
@@ -1781,22 +1776,17 @@ impl<'a> DmaRecovery<'a> {
         source: AxiAddr,
         length: u32,
     ) -> CaliptraResult<DmaShaStream> {
-        let result = stream
-            .total
-            .checked_add(length)
-            .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)
-            .and_then(|total| {
-                stream.total = total;
-                self.with_sha_acc_regs(|dma_sha| {
-                    dma_sha.dlen().write(|_| total);
-                    if length == 0 {
-                        return Ok(());
-                    }
-                    // Safety: the dma_sha is relative to 0, so we can use it to get the offset of the data in register.
-                    let write_addr = self.caliptra_base + (dma_sha.datain().ptr as u32 as u64);
-                    self.chunked_sha_datain(source, length, write_addr, AesDmaMode::None)
-                })
-            });
+        let total = stream.total.wrapping_add(length);
+        stream.total = total;
+        let result = self.with_sha_acc_regs(|dma_sha| {
+            dma_sha.dlen().write(|_| total);
+            if length == 0 {
+                return Ok(());
+            }
+            // Safety: the dma_sha is relative to 0, so we can use it to get the offset of the data in register.
+            let write_addr = self.caliptra_base + (dma_sha.datain().ptr as u32 as u64);
+            self.chunked_sha_datain(source, length, write_addr, AesDmaMode::None)
+        });
         match result {
             Ok(()) => Ok(stream),
             Err(e) => {
@@ -1810,9 +1800,8 @@ impl<'a> DmaRecovery<'a> {
     /// release the accelerator, also on error. Writes all 16 digest words; a
     /// SHA-384 digest is the first 12.
     ///
-    /// An empty stream gives the digest of the empty message without using
-    /// the accelerator: in streaming mode it starts on the first DATAIN write,
-    /// so EXECUTE without data never sets VALID.
+    /// The stream must not be empty: in streaming mode the accelerator starts
+    /// on the first DATAIN write, so EXECUTE without data never sets VALID.
     #[cfg(feature = "runtime")]
     pub fn sha_stream_finish(
         &self,
@@ -1820,15 +1809,9 @@ impl<'a> DmaRecovery<'a> {
         sha_acc: &mut Sha2_512_384Acc,
         digest: &mut Array4x16,
     ) -> CaliptraResult<()> {
-        let result = if stream.total == 0 {
-            match stream.mode {
-                DmaShaStreamMode::Sha384 => digest.0[..12].copy_from_slice(&SHA384_EMPTY.0),
-                DmaShaStreamMode::Sha512 => *digest = SHA512_EMPTY,
-            }
-            Ok(())
-        } else {
-            // DLEN already holds the total, written by the last update.
-            self.with_sha_acc_regs(|dma_sha| {
+        // DLEN already holds the total, written by the last update.
+        let result = self
+            .with_sha_acc_regs(|dma_sha| {
                 dma_sha.execute().write(|w| w.execute(true));
                 Ok(())
             })
@@ -1838,8 +1821,7 @@ impl<'a> DmaRecovery<'a> {
                     .try_start_operation(ShaAccLockState::AssumedLocked)?
                     .ok_or(CaliptraError::RUNTIME_INTERNAL)?;
                 acc_op.stream_wait_for_done_512(digest)
-            })
-        };
+            });
         let release = self.sha_stream_abort(stream);
         result.and(release)
     }

@@ -910,7 +910,8 @@ impl Commands {
                 )?;
                 if init {
                     drivers.sha_dma_stream = Some(stream);
-                    return header_only_resp(resp);
+                    // execute_command zeroes `resp`, which is a default header.
+                    return Ok(core::mem::size_of::<MailboxRespHeader>());
                 }
                 let mode = stream.mode();
                 sha_dma_engine(&drivers.soc_ifc, &drivers.dma).sha_stream_finish(
@@ -933,7 +934,8 @@ impl Commands {
                     (!update).then_some(&mut digest),
                 )?;
                 if update {
-                    return header_only_resp(resp);
+                    // execute_command zeroes `resp`, which is a default header.
+                    return Ok(core::mem::size_of::<MailboxRespHeader>());
                 }
                 mode
             }
@@ -942,8 +944,8 @@ impl Commands {
             DmaShaStreamMode::Sha384 => SHA384_DIGEST_BYTE_SIZE,
             DmaShaStreamMode::Sha512 => SHA512_DIGEST_BYTE_SIZE,
         };
+        // execute_command zeroes `resp`, so the header is already default.
         let resp = mutrefbytes::<CmShaDmaResp>(resp)?;
-        resp.hdr = MailboxRespHeaderVarSize::default();
         resp.hash[..len].copy_from_slice(&<[u8; SHA512_DIGEST_BYTE_SIZE]>::from(digest)[..len]);
         resp.hdr.data_len = len as u32;
         resp.partial_len()
@@ -3183,12 +3185,6 @@ fn sha_dma_start(
     sha_dma_engine(&drivers.soc_ifc, &drivers.dma).sha_stream_start(mode, source, length)
 }
 
-fn header_only_resp(resp: &mut [u8]) -> CaliptraResult<usize> {
-    let resp = mutrefbytes::<MailboxRespHeader>(resp)?;
-    *resp = MailboxRespHeader::default();
-    Ok(core::mem::size_of::<MailboxRespHeader>())
-}
-
 /// CM_SHA_DMA_UPDATE / CM_SHA_DMA_FINAL: feed a range into the open stream
 /// and, if `digest` is given, end the stream and write its digest there (all
 /// 16 words; a SHA-384 digest is the first 12). Returns the stream's mode.
@@ -3203,24 +3199,20 @@ fn sha_dma_feed(
     length: u32,
     digest: Option<&mut Array4x16>,
 ) -> CaliptraResult<DmaShaStreamMode> {
-    let stream = drivers
-        .sha_dma_stream
-        .take()
-        .ok_or(CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM)?;
-    let mode = stream.mode();
-    // A rejected range leaves the stream as it was.
-    let source = match stream
-        .total()
-        .checked_add(length)
-        .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)
-        .and_then(|_| sha_dma_source(&drivers.soc_ifc, lo, hi, length, true))
-    {
-        Ok(source) => source,
-        Err(e) => {
-            drivers.sha_dma_stream = Some(stream);
-            return Err(e);
-        }
+    // Check the range first, so a rejected one leaves the stream as it was.
+    let Some(total) = drivers.sha_dma_stream.as_ref().map(DmaShaStream::total) else {
+        return Err(CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM);
     };
+    if total.checked_add(length).is_none() {
+        return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
+    }
+    // Like CM_SHA_DMA, FINAL does not hash an empty message.
+    let allow_empty = total != 0 || digest.is_none();
+    let source = sha_dma_source(&drivers.soc_ifc, lo, hi, length, allow_empty)?;
+    let Some(stream) = drivers.sha_dma_stream.take() else {
+        return Err(CaliptraError::RUNTIME_CM_SHA_DMA_NO_STREAM);
+    };
+    let mode = stream.mode();
     let dma = sha_dma_engine(&drivers.soc_ifc, &drivers.dma);
     let stream = dma.sha_stream_update(stream, source, length)?;
     match digest {
