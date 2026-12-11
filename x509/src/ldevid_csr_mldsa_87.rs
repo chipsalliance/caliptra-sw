@@ -59,7 +59,7 @@ mod tests {
             })
             .unwrap();
 
-        assert_ne!(csr.tbs(), LocalDevIdCsrTbsMlDsa87::TBS_TEMPLATE);
+        assert_ne!(csr.tbs(), LocalDevIdCsrTbsMlDsa87::template());
         assert_eq!(
             &csr.tbs()[LocalDevIdCsrTbsMlDsa87::PUBLIC_KEY_OFFSET
                 ..LocalDevIdCsrTbsMlDsa87::PUBLIC_KEY_OFFSET

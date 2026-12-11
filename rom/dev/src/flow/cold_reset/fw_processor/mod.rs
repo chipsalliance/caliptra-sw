@@ -71,7 +71,7 @@ use cm_hmac::CmHmacCmd;
 use cm_random_generate::CmRandomGenerateCmd;
 use cm_sha::CmShaCmd;
 use ecdsa_verify::EcdsaVerifyCmd;
-use get_idev_csr::{GetIdevEcc384CsrCmd, GetIdevMldsa87CsrCmd};
+use get_idev_csr::GetIdevCsrCmd;
 use get_ldev_cert::GetLdevCertCmd;
 use mldsa_verify::MldsaVerifyCmd;
 use report_hek_metadata::OcpLockReportHekMetadataCmd;
@@ -402,11 +402,13 @@ impl FirmwareProcessor {
                     CommandId::MLDSA87_SIGNATURE_VERIFY => {
                         MldsaVerifyCmd::execute(cmd_bytes, env.mldsa87, resp)?
                     }
-                    CommandId::GET_IDEV_ECC384_CSR => {
-                        GetIdevEcc384CsrCmd::execute(cmd_bytes, persistent_data, resp)?
-                    }
-                    CommandId::GET_IDEV_MLDSA87_CSR => {
-                        GetIdevMldsa87CsrCmd::execute(cmd_bytes, persistent_data, resp)?
+                    CommandId::GET_IDEV_ECC384_CSR | CommandId::GET_IDEV_MLDSA87_CSR => {
+                        let algo = if CommandId::from(cmd) == CommandId::GET_IDEV_ECC384_CSR {
+                            AlgorithmType::Ecc384
+                        } else {
+                            AlgorithmType::Mldsa87
+                        };
+                        GetIdevCsrCmd::execute(cmd_bytes, persistent_data, algo, resp)?
                     }
                     CommandId::CM_DERIVE_STABLE_KEY => {
                         // Reject OwnerKey if the Stable Owner Key feature is not available.
