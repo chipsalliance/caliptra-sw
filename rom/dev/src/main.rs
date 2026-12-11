@@ -18,7 +18,9 @@ Abstract:
 
 use crate::rom_env::RomEnvFips;
 use crate::{lock::lock_registers, print::HexBytes};
-use caliptra_cfi_lib::{cfi_assert_eq, cfi_launder, CfiCounter};
+#[cfg(feature = "cfi")]
+use caliptra_cfi_derive::cfi_mod_fn;
+use caliptra_cfi_lib::{cfi_assert_eq, cfi_assert_eq_8_words, cfi_launder, CfiCounter};
 use caliptra_common::RomBootStatus::{KatComplete, KatStarted};
 use caliptra_common::{handle_fatal_error, RomBootStatus};
 use caliptra_kat::*;
@@ -282,6 +284,7 @@ fn run_fips_tests(env: &mut KatsEnv<'_, '_>) -> CaliptraResult<InitializedDriver
     Ok(initialized_drivers)
 }
 
+#[cfg_attr(feature = "cfi", cfi_mod_fn)]
 fn rom_integrity_test(env: &mut KatsEnv<'_, '_>, expected_digest: &[u32; 8]) -> CaliptraResult<()> {
     // WARNING: It is undefined behavior to dereference a zero (null) pointer in
     // rust code. This is only safe because the dereference is being done by an
@@ -293,10 +296,11 @@ fn rom_integrity_test(env: &mut KatsEnv<'_, '_>, expected_digest: &[u32; 8]) -> 
     let n_blocks = unsafe { &CALIPTRA_ROM_INFO as *const RomInfo as usize / 64 };
     let mut digest = unsafe { env.sha256.digest_blocks_raw(rom_start, n_blocks)? };
     cprintln!("ROM Digest: {}", HexBytes(&<[u8; 32]>::from(digest)));
-    if digest.0 != *expected_digest {
+    if cfi_launder(&digest.0) != expected_digest {
         digest.zeroize();
         return Err(CaliptraError::ROM_INTEGRITY_FAILURE);
     }
+    cfi_assert_eq_8_words(&digest.0, expected_digest);
     digest.zeroize();
     Ok(())
 }

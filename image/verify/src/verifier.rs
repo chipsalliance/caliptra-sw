@@ -27,6 +27,66 @@ use memoffset::{offset_of, span_of};
 use zerocopy::{FromBytes, IntoBytes};
 
 const ZERO_DIGEST: &ImageDigest384 = &[0u32; SHA384_DIGEST_WORD_SIZE];
+const CFI_12W_EQ_OK: u32 = 0x6a95_c33c;
+const CFI_12W_NZ_OK: u32 = 0x956a_3cc3;
+
+#[inline(never)]
+fn cfi_check_non_zero_12_words_inner(val: &ImageDigest384) -> u32 {
+    if cfi_launder(val) == ZERO_DIGEST {
+        return 0;
+    }
+    cfi_assert_ne(val, ZERO_DIGEST);
+    let mut any_nz = 0u32;
+    let mut i = 0;
+    while i < SHA384_DIGEST_WORD_SIZE {
+        any_nz |= cfi_launder(val[i]);
+        i += 1;
+    }
+    if any_nz != 0 {
+        cfi_launder(CFI_12W_NZ_OK)
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
+fn cfi_require_non_zero_12_words(val: &ImageDigest384, err: CaliptraError) -> CaliptraResult<()> {
+    let token = cfi_check_non_zero_12_words_inner(val);
+    if token == 0 {
+        return Err(err);
+    }
+    cfi_assert_eq(token, CFI_12W_NZ_OK);
+    Ok(())
+}
+
+#[inline(never)]
+fn cfi_check_eq_12_words_inner(lhs: &ImageDigest384, rhs: &ImageDigest384) -> u32 {
+    if cfi_launder(lhs) != rhs {
+        return 0;
+    }
+    caliptra_cfi_lib::cfi_assert_eq_12_words(lhs, rhs);
+    let mut diff = 0u32;
+    let mut i = 0;
+    while i < SHA384_DIGEST_WORD_SIZE {
+        diff |= cfi_launder(lhs[i] ^ rhs[i]);
+        i += 1;
+    }
+    CFI_12W_EQ_OK ^ diff
+}
+
+#[inline(always)]
+fn cfi_require_eq_12_words(
+    lhs: &ImageDigest384,
+    rhs: &ImageDigest384,
+    err: CaliptraError,
+) -> CaliptraResult<()> {
+    let token = cfi_check_eq_12_words_inner(lhs, rhs);
+    if token == 0 {
+        return Err(err);
+    }
+    cfi_assert_eq(token, CFI_12W_EQ_OK);
+    Ok(())
+}
 
 /// PQC public key and signature
 enum PqcKeyInfo<'a> {
@@ -358,16 +418,20 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             .vendor_pub_key_info
             .ecc_key_descriptor
             .key_hash_count;
-        if key_hash_count > VENDOR_ECC_MAX_KEY_COUNT as u8 {
+        if cfi_launder(key_hash_count as u32) > VENDOR_ECC_MAX_KEY_COUNT {
             Err(CaliptraError::IMAGE_VERIFIER_ERR_ECC_KEY_DESCRIPTOR_HASH_COUNT_GT_MAX)?;
+        } else {
+            cfi_assert_le(key_hash_count as u32, VENDOR_ECC_MAX_KEY_COUNT);
         }
         let last_key_idx: u32 = (key_hash_count as u32)
             .checked_sub(1)
             .ok_or(CaliptraError::IMAGE_VERIFIER_ERR_ECC_KEY_DESCRIPTOR_INVALID_HASH_COUNT)?;
 
         // Check if the key index is within bounds.
-        if key_idx > last_key_idx {
+        if cfi_launder(key_idx) > last_key_idx {
             Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_PUB_KEY_INDEX_OUT_OF_BOUNDS)?;
+        } else {
+            cfi_assert_le(key_idx, last_key_idx);
         }
 
         // Check if key idx is the last key index. Last key index is never revoked.
@@ -412,19 +476,23 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             .pqc_key_descriptor
             .key_hash_count;
         let max_key_count = match pqc_key_type {
-            FwVerificationPqcKeyType::LMS => VENDOR_LMS_MAX_KEY_COUNT as u8,
-            FwVerificationPqcKeyType::MLDSA => VENDOR_MLDSA_MAX_KEY_COUNT as u8,
+            FwVerificationPqcKeyType::LMS => VENDOR_LMS_MAX_KEY_COUNT,
+            FwVerificationPqcKeyType::MLDSA => VENDOR_MLDSA_MAX_KEY_COUNT,
         };
-        if key_hash_count > max_key_count {
+        if cfi_launder(key_hash_count as u32) > max_key_count {
             Err(CaliptraError::IMAGE_VERIFIER_ERR_PQC_KEY_DESCRIPTOR_HASH_COUNT_GT_MAX)?;
+        } else {
+            cfi_assert_le(key_hash_count as u32, max_key_count);
         }
         let last_key_idx: u32 = (key_hash_count as u32)
             .checked_sub(1)
             .ok_or(CaliptraError::IMAGE_VERIFIER_ERR_PQC_KEY_DESCRIPTOR_INVALID_HASH_COUNT)?;
 
         // Check if the key index is within bounds.
-        if key_idx > last_key_idx {
+        if cfi_launder(key_idx) > last_key_idx {
             Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_INDEX_OUT_OF_BOUNDS)?;
+        } else {
+            cfi_assert_le(key_idx, last_key_idx);
         }
 
         // Check if key idx is the last key index. Last key index is never revoked.
@@ -496,11 +564,10 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
         let expected = &self.env.vendor_pub_key_info_digest_fuses();
 
         // Vendor public key digest from the fuses must never be zero
-        if cfi_launder(expected) == ZERO_DIGEST {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_INVALID)?;
-        } else {
-            cfi_assert_ne(expected, ZERO_DIGEST);
-        }
+        cfi_require_non_zero_12_words(
+            expected,
+            CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_INVALID,
+        )?;
 
         let pub_key_info = preamble.vendor_pub_key_info;
 
@@ -547,11 +614,11 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_FAILURE,
         )?;
 
-        if cfi_launder(expected) != actual {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_MISMATCH)?;
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(expected, actual);
-        }
+        cfi_require_eq_12_words(
+            expected,
+            actual,
+            CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_MISMATCH,
+        )?;
 
         self.verify_active_ecc_pub_key_digest(preamble)?;
         self.verify_active_pqc_pub_key_digest(preamble, pqc_key_type)?;
@@ -562,6 +629,12 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
     fn verify_active_ecc_pub_key_digest(&mut self, preamble: &ImagePreamble) -> CaliptraResult<()> {
         let pub_key_info = preamble.vendor_pub_key_info;
         let ecc_key_idx = preamble.vendor_ecc_pub_key_idx;
+
+        if cfi_launder(ecc_key_idx) >= VENDOR_ECC_MAX_KEY_COUNT {
+            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_PUB_KEY_INDEX_OUT_OF_BOUNDS)?;
+        } else {
+            cfi_assert_lt(ecc_key_idx, VENDOR_ECC_MAX_KEY_COUNT);
+        }
 
         let expected = pub_key_info
             .ecc_key_descriptor
@@ -574,11 +647,11 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_FAILURE,
         )?;
 
-        if cfi_launder(expected) != actual {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_PUB_KEY_DIGEST_MISMATCH)?;
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(expected, actual);
-        }
+        cfi_require_eq_12_words(
+            expected,
+            actual,
+            CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_PUB_KEY_DIGEST_MISMATCH,
+        )?;
 
         Ok(())
     }
@@ -591,21 +664,21 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
         let pub_key_info = preamble.vendor_pub_key_info;
         let pqc_key_idx = preamble.vendor_pqc_pub_key_idx;
 
+        let max_key_count = match pqc_key_type {
+            FwVerificationPqcKeyType::LMS => VENDOR_LMS_MAX_KEY_COUNT,
+            FwVerificationPqcKeyType::MLDSA => VENDOR_MLDSA_MAX_KEY_COUNT,
+        };
+        if cfi_launder(pqc_key_idx) >= max_key_count {
+            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_INDEX_OUT_OF_BOUNDS)?;
+        } else {
+            cfi_assert_lt(pqc_key_idx, max_key_count);
+        }
+
         let expected = pub_key_info
             .pqc_key_descriptor
             .key_hash
-            .get(pqc_key_idx as usize);
-
-        if expected.is_none()
-            || (pqc_key_type == FwVerificationPqcKeyType::LMS
-                && pqc_key_idx >= VENDOR_LMS_MAX_KEY_COUNT)
-            || (pqc_key_type == FwVerificationPqcKeyType::MLDSA
-                && pqc_key_idx >= VENDOR_MLDSA_MAX_KEY_COUNT)
-        {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_INDEX_OUT_OF_BOUNDS)?
-        }
-
-        let expected = expected.unwrap();
+            .get(pqc_key_idx as usize)
+            .ok_or(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_INDEX_OUT_OF_BOUNDS)?;
 
         let size = if pqc_key_type == FwVerificationPqcKeyType::MLDSA {
             MLDSA87_PUB_KEY_BYTE_SIZE
@@ -618,11 +691,11 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_FAILURE,
         )?;
 
-        if cfi_launder(expected) != actual {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_DIGEST_MISMATCH)?;
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(expected, actual);
-        }
+        cfi_require_eq_12_words(
+            expected,
+            actual,
+            CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PQC_PUB_KEY_DIGEST_MISMATCH,
+        )?;
 
         Ok(())
     }
@@ -648,35 +721,50 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
         )?;
 
         let fuses_digest = &self.env.owner_pub_key_digest_fuses();
+        let owner_pk_in_fuses;
 
-        if fuses_digest == ZERO_DIGEST {
-            if let Some(dot_owner_pk_hash) = self.env.dot_owner_pk_hash() {
-                // If the dot owner public key hash is set, compare it with the actual digest.
-                if dot_owner_pk_hash != actual {
-                    return Err(
-                        CaliptraError::IMAGE_VERIFIER_ERR_DOT_OWNER_PUB_KEY_DIGEST_MISMATCH,
-                    );
-                }
-            }
+        if cfi_launder(fuses_digest) == ZERO_DIGEST {
             caliptra_cfi_lib::cfi_assert_eq_12_words(fuses_digest, ZERO_DIGEST);
-        } else if fuses_digest != actual {
-            return Err(CaliptraError::IMAGE_VERIFIER_ERR_OWNER_PUB_KEY_DIGEST_MISMATCH);
+            owner_pk_in_fuses = false;
+            let dot_owner_pk_hash = self.env.dot_owner_pk_hash();
+            if cfi_launder(dot_owner_pk_hash.is_some()) {
+                cfi_assert_bool(dot_owner_pk_hash.is_some());
+                if let Some(dot_owner_pk_hash) = dot_owner_pk_hash {
+                    // If the dot owner public key hash is set, compare it with the actual digest.
+                    cfi_require_eq_12_words(
+                        dot_owner_pk_hash,
+                        actual,
+                        CaliptraError::IMAGE_VERIFIER_ERR_DOT_OWNER_PUB_KEY_DIGEST_MISMATCH,
+                    )?;
+                }
+            } else {
+                cfi_assert_bool(dot_owner_pk_hash.is_none());
+            }
         } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(fuses_digest, actual);
+            cfi_require_non_zero_12_words(
+                fuses_digest,
+                CaliptraError::IMAGE_VERIFIER_ERR_OWNER_PUB_KEY_DIGEST_MISMATCH,
+            )?;
+            cfi_require_eq_12_words(
+                fuses_digest,
+                actual,
+                CaliptraError::IMAGE_VERIFIER_ERR_OWNER_PUB_KEY_DIGEST_MISMATCH,
+            )?;
+            owner_pk_in_fuses = true;
         }
 
         if cfi_launder(reason) == ResetReason::UpdateReset {
             let cold_boot_digest = &self.env.owner_pub_key_digest_dv();
-            if cfi_launder(cold_boot_digest) != actual {
-                return Err(CaliptraError::IMAGE_VERIFIER_ERR_UPDATE_RESET_OWNER_DIGEST_FAILURE);
-            } else {
-                caliptra_cfi_lib::cfi_assert_eq_12_words(cold_boot_digest, actual);
-            }
+            cfi_require_eq_12_words(
+                cold_boot_digest,
+                actual,
+                CaliptraError::IMAGE_VERIFIER_ERR_UPDATE_RESET_OWNER_DIGEST_FAILURE,
+            )?;
         } else {
             cfi_assert_ne(reason, ResetReason::UpdateReset);
         }
 
-        Ok((*actual, fuses_digest != ZERO_DIGEST))
+        Ok((*actual, cfi_launder(owner_pk_in_fuses)))
     }
 
     /// Verify Header
@@ -778,9 +866,8 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
         Ok(verif_info)
     }
 
-    /// Verify Owner Signature
-    // Inlined to reduce ROM size
-    #[inline(always)]
+    /// Verify ECC Signature
+    #[cfg_attr(all(not(test), feature = "cfi"), cfi_impl_fn)]
     fn verify_ecc_sig(
         &mut self,
         digest: &ImageDigest384,
@@ -802,12 +889,10 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             )
         };
 
-        if &pub_key.x == ZERO_DIGEST || &pub_key.y == ZERO_DIGEST {
-            return Err(pub_key_invalid_arg);
-        }
-        if &sig.r == ZERO_DIGEST || &sig.s == ZERO_DIGEST {
-            return Err(sig_invalid_arg);
-        }
+        cfi_require_non_zero_12_words(&pub_key.x, pub_key_invalid_arg)?;
+        cfi_require_non_zero_12_words(&pub_key.y, pub_key_invalid_arg)?;
+        cfi_require_non_zero_12_words(&sig.r, sig_invalid_arg)?;
+        cfi_require_non_zero_12_words(&sig.s, sig_invalid_arg)?;
 
         #[cfg(feature = "fips-test-hooks")]
         unsafe {
@@ -834,11 +919,7 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
                 }
             })?;
 
-        if cfi_launder(verify_r) != caliptra_drivers::Array4xN(sig.r) {
-            return Err(signature_invalid);
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(&verify_r.0, &sig.r);
-        }
+        cfi_require_eq_12_words(&verify_r.0, &sig.r, signature_invalid)?;
 
         Ok(())
     }
@@ -851,34 +932,7 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
         pqc_info: &PqcKeyInfo,
     ) -> CaliptraResult<()> {
         let (ecc_pub_key, ecc_sig) = ecc_info;
-        if &ecc_pub_key.x == ZERO_DIGEST || &ecc_pub_key.y == ZERO_DIGEST {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_PUB_KEY_INVALID_ARG)?;
-        }
-        if &ecc_sig.r == ZERO_DIGEST || &ecc_sig.s == ZERO_DIGEST {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_SIGNATURE_INVALID_ARG)?;
-        }
-
-        #[cfg(feature = "fips-test-hooks")]
-        unsafe {
-            caliptra_drivers::FipsTestHook::update_hook_cmd_if_hook_set(
-                caliptra_drivers::FipsTestHook::FW_LOAD_VENDOR_ECC_VERIFY_FAILURE,
-                caliptra_drivers::FipsTestHook::ECC384_VERIFY_FAILURE,
-            )
-        };
-
-        let verify_r = self
-            .env
-            .ecc384_verify(digest_holder.digest_384, ecc_pub_key, ecc_sig)
-            .map_err(|err| {
-                self.env.set_fw_extended_error(err.into());
-                CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_VERIFY_FAILURE
-            })?;
-
-        if cfi_launder(verify_r) != caliptra_drivers::Array4xN(ecc_sig.r) {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_ECC_SIGNATURE_INVALID)?;
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(&verify_r.0, &ecc_sig.r);
-        }
+        self.verify_ecc_sig(digest_holder.digest_384, ecc_pub_key, ecc_sig, false)?;
 
         // Verify PQC signature.
         match pqc_info {
@@ -966,7 +1020,7 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             })?;
 
         let pub_key_digest = HashValue::from(lms_pub_key.digest);
-        if candidate_key != pub_key_digest {
+        if cfi_launder(&candidate_key.0) != &pub_key_digest.0 {
             return Err(signature_invalid);
         } else {
             caliptra_cfi_lib::cfi_assert_eq_6_words(&candidate_key.0, &pub_key_digest.0);
@@ -1052,11 +1106,11 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             CaliptraError::IMAGE_VERIFIER_ERR_TOC_DIGEST_FAILURE,
         )?;
 
-        if cfi_launder(*verify_info.digest) != actual {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_TOC_DIGEST_MISMATCH)?;
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(verify_info.digest, &actual);
-        }
+        cfi_require_eq_12_words(
+            verify_info.digest,
+            &actual,
+            CaliptraError::IMAGE_VERIFIER_ERR_TOC_DIGEST_MISMATCH,
+        )?;
 
         // Verify the FMC size is not zero.
         if manifest.fmc.image_size() == 0 {
@@ -1181,11 +1235,11 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             CaliptraError::IMAGE_VERIFIER_ERR_FMC_DIGEST_FAILURE,
         )?;
 
-        if cfi_launder(verify_info.digest) != actual {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_FMC_DIGEST_MISMATCH)?;
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(&verify_info.digest, &actual);
-        }
+        cfi_require_eq_12_words(
+            &verify_info.digest,
+            &actual,
+            CaliptraError::IMAGE_VERIFIER_ERR_FMC_DIGEST_MISMATCH,
+        )?;
 
         // Size and load-address overflow are checked in verify_toc; use checked
         // arithmetic so load_addr + size == 1 << 32 cannot overflow before - 1.
@@ -1275,11 +1329,11 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
             CaliptraError::IMAGE_VERIFIER_ERR_RUNTIME_DIGEST_FAILURE,
         )?;
 
-        if cfi_launder(verify_info.digest) != actual {
-            Err(CaliptraError::IMAGE_VERIFIER_ERR_RUNTIME_DIGEST_MISMATCH)?;
-        } else {
-            caliptra_cfi_lib::cfi_assert_eq_12_words(&verify_info.digest, &actual);
-        }
+        cfi_require_eq_12_words(
+            &verify_info.digest,
+            &actual,
+            CaliptraError::IMAGE_VERIFIER_ERR_RUNTIME_DIGEST_MISMATCH,
+        )?;
 
         // Size and load-address overflow are checked in verify_toc; use checked
         // arithmetic so load_addr + size == 1 << 32 cannot overflow before - 1.
