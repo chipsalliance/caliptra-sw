@@ -20,16 +20,16 @@ use caliptra_cfi_derive::cfi_impl_fn;
 use caliptra_cfi_lib::{cfi_assert, cfi_assert_bool, cfi_launder};
 use caliptra_common::mailbox_api::{
     AuthAndStashFlags, AuthManifestSource, AuthorizeAndStashReq, AuthorizeAndStashResp,
-    ImageHashSource, MailboxRespHeader,
+    AuthorizeAndStashResult, ImageHashSource, MailboxRespHeader,
 };
 use caliptra_dpe::error::DpeErrorCode;
 use caliptra_drivers::{cprintln, AesDmaMode, DmaRecovery};
 use caliptra_drivers::{Array4x12, AxiAddr, CaliptraError, CaliptraResult};
 use zerocopy::FromBytes;
 
-pub const IMAGE_AUTHORIZED: u32 = 0xDEADC0DE; // Either FW ID and image digest matched or 'ignore_auth_check' is set for the FW ID.
-pub const IMAGE_NOT_AUTHORIZED: u32 = 0x21523F21; // FW ID not found in the image metadata entry collection.
-pub const IMAGE_HASH_MISMATCH: u32 = 0x8BFB95CB; // FW ID matched, but image digest mismatched.
+pub const IMAGE_AUTHORIZED: u32 = AuthorizeAndStashResult::AuthorizedVendorOwner as u32; // Either FW ID and image digest matched or 'ignore_auth_check' is set for the FW ID.
+pub const IMAGE_NOT_AUTHORIZED: u32 = AuthorizeAndStashResult::NotAuthorized as u32; // FW ID not found in the image metadata entry collection.
+pub const IMAGE_HASH_MISMATCH: u32 = AuthorizeAndStashResult::HashMismatch as u32; // FW ID matched, but image digest mismatched.
 
 // Provenance-tagged authorization result codes.
 //
@@ -45,7 +45,7 @@ pub const IMAGE_HASH_MISMATCH: u32 = 0x8BFB95CB; // FW ID matched, but image dig
 // context. The `auth_req_result` field of `AuthorizeAndStashResp` is
 // unchanged in width; only the value space is extended.
 pub const IMAGE_AUTHORIZED_VENDOR_OWNER: u32 = IMAGE_AUTHORIZED;
-pub const IMAGE_AUTHORIZED_OWNER_ONLY: u32 = 0xC0DE_DEAD;
+pub const IMAGE_AUTHORIZED_OWNER_ONLY: u32 = AuthorizeAndStashResult::AuthorizedOwnerOnly as u32;
 
 pub struct AuthorizeAndStashCmd;
 impl AuthorizeAndStashCmd {
