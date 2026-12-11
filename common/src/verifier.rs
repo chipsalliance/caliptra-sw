@@ -440,8 +440,24 @@ impl ImageVerificationEnv for &mut FirmwareImageVerificationEnv<'_, '_, '_> {
     }
 
     // Get firmware fuse SVN
+    #[inline(never)]
     fn fw_fuse_svn(&self) -> u32 {
         self.soc_ifc.fuse_bank().fw_fuse_svn()
+    }
+
+    // Get firmware soft anti-rollback SVN
+    fn fw_soft_arb_svn(&self) -> u32 {
+        if cfg!(feature = "rom")
+            || self
+                .persistent_data
+                .rom
+                .fht
+                .has_rom_capability(caliptra_drivers::hand_off::ROM_CAP_SOFT_ARB_SVN)
+        {
+            self.data_vault.fw_soft_arb_svn()
+        } else {
+            0
+        }
     }
 
     fn iccm_range(&self) -> Range<u32> {

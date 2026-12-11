@@ -374,7 +374,9 @@ mod fmc_key_lifecycle {
     use caliptra_builder::{firmware::APP_WITH_UART, ImageOptions};
     use caliptra_common::RomBootStatus;
     use caliptra_drivers::{
-        hand_off::{FHT_MAJOR_VERSION, FHT_MINOR_VERSION, ROM_CAP_DEDICATED_PCR_KEYS},
+        hand_off::{
+            FHT_MAJOR_VERSION, FHT_MINOR_VERSION, ROM_CAP_DEDICATED_PCR_KEYS, ROM_CAP_SOFT_ARB_SVN,
+        },
         memory_layout::{BOOT_STATUS_ORG, DCCM_ORG, PERSISTENT_DATA_ORG},
         DataVault, FirmwareHandoffTable, PersistentData, RomPersistentData,
     };
@@ -437,7 +439,10 @@ mod fmc_key_lifecycle {
         let fht = FirmwareHandoffTable::try_ref_from_bytes(data.as_slice()).unwrap();
         assert_eq!(fht.fht_major_ver, FHT_MAJOR_VERSION);
         assert_eq!(fht.fht_minor_ver, FHT_MINOR_VERSION);
-        assert_eq!(fht.rom_capabilities, ROM_CAP_DEDICATED_PCR_KEYS);
+        assert_eq!(
+            fht.rom_capabilities,
+            ROM_CAP_DEDICATED_PCR_KEYS | ROM_CAP_SOFT_ARB_SVN
+        );
         assert!(fht.reserved.iter().all(|byte| *byte == reserved_byte));
     }
 

@@ -286,6 +286,7 @@ impl CommandId {
 
     pub const REALLOCATE_DPE_CONTEXT_LIMITS: Self = Self(0x5243_5458); // "RCTX"
     pub const CERTIFY_KEY_CHUNKS: Self = Self(0x434B4348); // "CKCH"
+    pub const INCREASE_FW_SOFT_ARB_SVN: Self = Self(0x5341_5242); // "SARB"
 }
 
 impl From<u32> for CommandId {
@@ -799,6 +800,7 @@ pub enum MailboxReq {
     OcpLockLoadMek(OcpLockLoadMekReq),
     OcpLockLoadKatMek(OcpLockLoadKatMekReq),
     CertifyKeyChunks(CertifyKeyChunksReq),
+    IncreaseFwSoftArbSvn(IncreaseFwSoftArbSvnReq),
 }
 
 pub const MAX_REQ_SIZE: usize = size_of::<MailboxReq>();
@@ -913,6 +915,7 @@ impl MailboxReq {
             MailboxReq::OcpLockLoadMek(req) => Ok(req.as_bytes()),
             MailboxReq::OcpLockLoadKatMek(req) => Ok(req.as_bytes()),
             MailboxReq::CertifyKeyChunks(req) => Ok(req.as_bytes()),
+            MailboxReq::IncreaseFwSoftArbSvn(req) => Ok(req.as_bytes()),
         }
     }
 
@@ -1025,6 +1028,7 @@ impl MailboxReq {
             MailboxReq::OcpLockLoadMek(req) => Ok(req.as_mut_bytes()),
             MailboxReq::OcpLockLoadKatMek(req) => Ok(req.as_mut_bytes()),
             MailboxReq::CertifyKeyChunks(req) => Ok(req.as_mut_bytes()),
+            MailboxReq::IncreaseFwSoftArbSvn(req) => Ok(req.as_mut_bytes()),
         }
     }
 
@@ -1143,6 +1147,7 @@ impl MailboxReq {
             MailboxReq::OcpLockLoadMek(_) => CommandId::OCP_LOCK_LOAD_MEK,
             MailboxReq::OcpLockLoadKatMek(_) => CommandId::OCP_LOCK_LOAD_KAT_MEK,
             MailboxReq::CertifyKeyChunks(_) => CommandId::CERTIFY_KEY_CHUNKS,
+            MailboxReq::IncreaseFwSoftArbSvn(_) => CommandId::INCREASE_FW_SOFT_ARB_SVN,
         }
     }
 
@@ -1757,6 +1762,15 @@ impl CertifyKeyExtendedResp {
         let unused_byte_count = Self::CERTIFY_KEY_RESP_SIZE - self.size as usize;
         Ok(&self.as_bytes()[..size_of::<Self>() - unused_byte_count])
     }
+}
+
+// INCREASE_FW_SOFT_ARB_SVN
+// No command-specific output args (empty CmdComplete response)
+#[repr(C)]
+#[derive(Debug, Default, IntoBytes, FromBytes, Immutable, KnownLayout, PartialEq, Eq)]
+pub struct IncreaseFwSoftArbSvnReq {
+    pub hdr: MailboxReqHeader,
+    pub svn: u32,
 }
 
 // CERTIFY_KEY_CHUNKS

@@ -168,7 +168,7 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
     }
 
     /// Verifies that the SVN is supported and, when anti-rollback is enabled,
-    /// is greater than or equal to the fuse SVN.
+    /// is greater than or equal to the fuse SVN and soft anti-rollback SVN.
     fn verify_svn(&mut self, fw_svn: u32) -> CaliptraResult<()> {
         // Enforce the key ladder's maximum supported SVN regardless of rollback policy.
         if cfi_launder(fw_svn) > MAX_FIRMWARE_SVN {
@@ -182,6 +182,12 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
                 Err(CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_LESS_THAN_FUSE)?;
             } else {
                 cfi_assert_ge(fw_svn, self.env.fw_fuse_svn());
+            }
+
+            if cfi_launder(fw_svn) < self.env.fw_soft_arb_svn() {
+                Err(CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_LESS_THAN_SOFT_ARB)?;
+            } else {
+                cfi_assert_ge(fw_svn, self.env.fw_soft_arb_svn());
             }
         }
         Ok(())
@@ -1786,6 +1792,48 @@ mod tests {
     }
 
     #[test]
+    fn test_svn_vs_soft_arb() {
+        let mut verifier = ImageVerifier::new(TestEnv {
+            lifecycle: Lifecycle::Production,
+            fw_fuse_svn: 5,
+            fw_soft_arb_svn: 10,
+            ..Default::default()
+        });
+
+        // Fuse floor check runs before soft ARB floor check.
+        assert_eq!(
+            verifier.verify_svn(4),
+            Err(CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_LESS_THAN_FUSE)
+        );
+        assert_eq!(
+            verifier.verify_svn(9),
+            Err(CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_LESS_THAN_SOFT_ARB)
+        );
+        assert_eq!(verifier.verify_svn(10), Ok(()));
+        assert_eq!(verifier.verify_svn(11), Ok(()));
+    }
+
+    #[test]
+    fn test_soft_arb_svn_ignored_when_anti_rollback_disabled_or_unprovisioned() {
+        let mut verifier_arb_disabled = ImageVerifier::new(TestEnv {
+            lifecycle: Lifecycle::Production,
+            anti_rollback_disable: true,
+            fw_fuse_svn: 5,
+            fw_soft_arb_svn: 10,
+            ..Default::default()
+        });
+        assert_eq!(verifier_arb_disabled.verify_svn(5), Ok(()));
+
+        let mut verifier_unprov = ImageVerifier::new(TestEnv {
+            lifecycle: Lifecycle::Unprovisioned,
+            fw_fuse_svn: 5,
+            fw_soft_arb_svn: 10,
+            ..Default::default()
+        });
+        assert_eq!(verifier_unprov.verify_svn(5), Ok(()));
+    }
+
+    #[test]
     fn test_preamble_vendor_pubkey_info_digest() {
         let preamble = ImagePreamble::default();
         let test_env = TestEnv {
@@ -3020,6 +3068,7 @@ mod tests {
         cold_reset_fmc_size: u32,
         anti_rollback_disable: bool,
         fw_fuse_svn: u32,
+        fw_soft_arb_svn: u32,
     }
 
     impl Default for TestEnv {
@@ -3043,6 +3092,7 @@ mod tests {
                 cold_reset_fmc_size: ICCM_SIZE,
                 anti_rollback_disable: false,
                 fw_fuse_svn: 0,
+                fw_soft_arb_svn: 0,
             }
         }
     }
@@ -3179,6 +3229,10 @@ mod tests {
 
         fn fw_fuse_svn(&self) -> u32 {
             self.fw_fuse_svn
+        }
+
+        fn fw_soft_arb_svn(&self) -> u32 {
+            self.fw_soft_arb_svn
         }
 
         fn iccm_range(&self) -> Range<u32> {

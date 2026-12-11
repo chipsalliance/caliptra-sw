@@ -71,6 +71,8 @@ impl ColdResetFlow {
             // This is used by the next Warm-Reset flow to confirm that the Cold-Reset was successful.
             // Success status is set at the end of the flow.
             data_vault.set_rom_cold_boot_status(ColdResetStarted.into());
+            // Reset soft ARB SVN before firmware verification (matters for skip-clear-sram builds).
+            data_vault.set_fw_soft_arb_svn(0);
         }
 
         // Initialize FHT
