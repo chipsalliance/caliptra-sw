@@ -54,24 +54,26 @@ impl TbsTemplate {
         &self.params
     }
 
-    /// Find the PUBLIC_KEY param and return (offset, len)
-    pub fn public_key_info(&self) -> Option<(usize, usize)> {
-        self.params
-            .iter()
-            .find(|p| p.name == "PUBLIC_KEY")
-            .map(|p| (p.offset, p.len))
-    }
+    /// Skip public keys, digests and serial strings filled in by apply().
+    /// Keep smaller placeholders to avoid a separate copy for each short DER fragment.
+    pub fn literal_ranges(&self) -> Vec<std::ops::Range<usize>> {
+        const MIN_SKIP: usize = 48;
+        let mut fields: Vec<_> = self.params.iter().filter(|p| p.len >= MIN_SKIP).collect();
+        fields.sort_unstable_by_key(|p| p.offset);
 
-    /// Get the TBS bytes before the public key
-    pub fn tbs_before_key(&self) -> Option<&[u8]> {
-        self.public_key_info()
-            .map(|(offset, _)| &self.buf[..offset])
-    }
-
-    /// Get the TBS bytes after the public key
-    pub fn tbs_after_key(&self) -> Option<&[u8]> {
-        self.public_key_info()
-            .map(|(offset, len)| &self.buf[offset + len..])
+        let mut ranges = Vec::new();
+        let mut start = 0;
+        for field in fields {
+            assert!(start <= field.offset);
+            if start != field.offset {
+                ranges.push(start..field.offset);
+            }
+            start = field.offset + field.len;
+        }
+        if start < self.buf.len() {
+            ranges.push(start..self.buf.len());
+        }
+        ranges
     }
 }
 

@@ -55,7 +55,7 @@ mod tests {
             })
             .unwrap();
 
-        assert_ne!(csr.tbs(), LocalDevIdCsrTbsEcc384::TBS_TEMPLATE);
+        assert_ne!(csr.tbs(), LocalDevIdCsrTbsEcc384::template());
         assert_eq!(
             &csr.tbs()[LocalDevIdCsrTbsEcc384::PUBLIC_KEY_OFFSET
                 ..LocalDevIdCsrTbsEcc384::PUBLIC_KEY_OFFSET
