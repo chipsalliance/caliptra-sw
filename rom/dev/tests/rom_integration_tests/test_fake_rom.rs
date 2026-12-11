@@ -10,7 +10,9 @@ use caliptra_builder::{
     ImageOptions,
 };
 use caliptra_common::{mailbox_api::CommandId, RomBootStatus::*};
-use caliptra_drivers::{Array4x12, CaliptraError, FirmwareHandoffTable};
+use caliptra_drivers::{
+    hand_off::ROM_CAP_SOFT_ARB_SVN, Array4x12, CaliptraError, FirmwareHandoffTable,
+};
 use caliptra_hw_model::{BootParams, DeviceLifecycle, Fuses, HwModel, InitParams, SecurityState};
 use zerocopy::TryFromBytes;
 
@@ -168,7 +170,7 @@ fn test_fake_rom_fw_load() {
             .unwrap();
         let data = hw.mailbox_execute(0x1000_0003, &[]).unwrap().unwrap();
         let fht = FirmwareHandoffTable::try_ref_from_bytes(data.as_slice()).unwrap();
-        assert_eq!(fht.rom_capabilities, 0);
+        assert_eq!(fht.rom_capabilities, ROM_CAP_SOFT_ARB_SVN);
 
         hw.mailbox_execute(0x1000_000C, &[]).unwrap();
         hw.step_until_exit_success().unwrap();

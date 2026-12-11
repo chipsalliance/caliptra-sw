@@ -559,7 +559,8 @@ impl Zeroize for RomPersistentData {
 impl RomPersistentData {
     pub const MAGIC: u32 = u32::from_be_bytes(*b"ROMP");
     pub const MAJOR_VERSION: u16 = 1;
-    // Version 2 adds the PCR ECC public-key cache without shifting existing fields.
+    // Version 2 adds the PCR ECC public-key cache and DataVault::warm_reset_entries
+    // (`fw_soft_arb_svn`, `pl0_pauser`) without shifting existing fields.
     pub const MINOR_VERSION: u16 = 2;
 
     pub fn supports_current_minor_version(&self) -> bool {

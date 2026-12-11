@@ -985,6 +985,11 @@ impl CaliptraError {
             "Image Verifier Error: Runtime entry point must equal load address"
         ),
         (
+            IMAGE_VERIFIER_ERR_FIRMWARE_SVN_LESS_THAN_SOFT_ARB,
+            0x000b0069,
+            "Image Verifier Error: Firmware SVN less than soft anti-rollback SVN"
+        ),
+        (
             DRIVER_LMS_INVALID_LMS_ALGO_TYPE,
             0x000c0001,
             "Driver Error: LMS invalid LMS algorithm type"
@@ -2424,6 +2429,21 @@ impl CaliptraError {
             ROM_UPDATE_RESET_FLOW_IMAGE_NOT_IN_MCU_SRAM,
             0x01040006,
             "Update Reset Error: Image not in MCU SRAM"
+        ),
+        (
+            ROM_UPDATE_RESET_FLOW_INCORRECT_PAUSER_PRIVILEGE_LEVEL,
+            0x01040007,
+            "Update Reset Error: Incorrect pauser privilege level"
+        ),
+        (
+            ROM_UPDATE_RESET_FLOW_INVALID_SOFT_ARB_SVN,
+            0x01040008,
+            "Update Reset Error: Invalid soft anti-rollback SVN"
+        ),
+        (
+            ROM_UPDATE_RESET_FLOW_SOFT_ARB_SVN_DISABLED,
+            0x01040009,
+            "Update Reset Error: Soft anti-rollback SVN disabled by policy"
         ),
         (
             ROM_WARM_RESET_UNSUCCESSFUL_PREVIOUS_COLD_RESET,

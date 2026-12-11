@@ -37,6 +37,7 @@ mod exception;
 mod print;
 
 const FW_LOAD_CMD_OPCODE: u32 = mailbox_api::CommandId::FIRMWARE_LOAD.0;
+const INCREASE_FW_SOFT_ARB_SVN_CMD_OPCODE: u32 = mailbox_api::CommandId::INCREASE_FW_SOFT_ARB_SVN.0;
 const EXTERNAL_CMD_OPCODE: u32 = mailbox_api::CommandId::EXTERNAL_MAILBOX_CMD.0;
 
 #[cfg(feature = "std")]
@@ -247,7 +248,7 @@ fn process_mailbox_command(mbox: &caliptra_registers::mbox::RegisterBlock<RealMm
             // Reset the CPU with an unknown command in the mailbox
             trigger_update_reset();
         }
-        FW_LOAD_CMD_OPCODE => {
+        FW_LOAD_CMD_OPCODE | INCREASE_FW_SOFT_ARB_SVN_CMD_OPCODE => {
             // Reset the CPU with the firmware-update command in the mailbox
             trigger_update_reset();
         }
@@ -270,6 +271,10 @@ fn process_mailbox_command(mbox: &caliptra_registers::mbox::RegisterBlock<RealMm
         }
         0x1000_0013 => {
             test_csr_hmac_key_lock(mbox);
+        }
+        0x1000_0014 => {
+            unsafe { SocIfc::new(SocIfcReg::new()) }.assert_ready_for_runtime();
+            mbox.status().write(|w| w.status(|w| w.cmd_complete()));
         }
         _ => {}
     }

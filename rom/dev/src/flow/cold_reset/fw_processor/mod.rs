@@ -35,7 +35,9 @@ use caliptra_common::{
 };
 use caliptra_drivers::*;
 
-use caliptra_image_types::{FwVerificationPqcKeyType, ImageManifest, IMAGE_BYTE_SIZE};
+use caliptra_image_types::{
+    FwVerificationPqcKeyType, ImageManifest, IMAGE_BYTE_SIZE, IMAGE_FLAGS_PL0_PAUSER,
+};
 use caliptra_image_verify::{
     ImageVerificationInfo, ImageVerificationLogInfo, ImageVerifier, MAX_FIRMWARE_SVN,
 };
@@ -81,7 +83,7 @@ use shutdown::ShutdownCmd;
 use version::VersionCmd;
 use zeroize_uds_fe::ZeroizeUdsFeCmd;
 
-const RESERVED_PAUSER: u32 = 0xFFFFFFFF;
+pub(crate) const RESERVED_PAUSER: u32 = 0xFFFFFFFF;
 
 #[derive(Debug, Default, Zeroize)]
 pub struct FwProcInfo {
@@ -207,7 +209,7 @@ impl FirmwareProcessor {
         )?;
 
         // Populate data vault
-        Self::populate_data_vault(info, &mut env.persistent_data);
+        Self::populate_data_vault(info, &env.soc_ifc, &mut env.persistent_data);
 
         // Extend PCR0 and PCR1
         pcr::extend_pcrs(
@@ -917,19 +919,38 @@ impl FirmwareProcessor {
         Ok(())
     }
 
+    /// Return the configured PL0 PAUSER from a verified manifest, or
+    /// `RESERVED_PAUSER` when the manifest does not enable a PL0 PAUSER.
+    pub(crate) fn effective_pl0_pauser(manifest: &ImageManifest) -> u32 {
+        if manifest.header.flags & IMAGE_FLAGS_PL0_PAUSER != 0 {
+            manifest.header.pl0_pauser
+        } else {
+            RESERVED_PAUSER
+        }
+    }
+
     /// Populate data vault
     ///
     /// # Arguments
     ///
     /// * `info` - Image Verification Info
+    /// * `soc_ifc` - SoC interface
     /// * `persistent_data` - Persistent data accessor
     ///
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     fn populate_data_vault(
         info: &ImageVerificationInfo,
+        soc_ifc: &SocIfc,
         persistent_data: &mut PersistentDataAccessor,
     ) {
-        let manifest_address = &persistent_data.get().rom.manifest1 as *const _ as u32;
+        let rom_pdata = &persistent_data.get().rom;
+        let manifest_address = &rom_pdata.manifest1 as *const _ as u32;
+        let pl0_pauser = Self::effective_pl0_pauser(&rom_pdata.manifest1);
+        let soft_arb_svn = if soc_ifc.lifecycle() == Lifecycle::Unprovisioned {
+            0
+        } else {
+            info.effective_fuse_svn
+        };
         let data_vault = &mut persistent_data.get_mut().rom.data_vault;
         data_vault.set_fmc_tci(&info.fmc.digest.into());
         data_vault.set_cold_boot_fw_svn(info.fw_svn);
@@ -940,6 +961,8 @@ impl FirmwareProcessor {
         data_vault.set_rt_tci(&info.runtime.digest.into());
         data_vault.set_fw_svn(info.fw_svn);
         data_vault.set_fw_min_svn(info.fw_svn);
+        data_vault.set_fw_soft_arb_svn(soft_arb_svn);
+        data_vault.set_pl0_pauser(pl0_pauser);
         data_vault.set_rt_entry_point(info.runtime.entry_point);
         data_vault.set_manifest_addr(manifest_address);
 

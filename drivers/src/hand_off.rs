@@ -20,6 +20,9 @@ pub const FHT_MINOR_VERSION: u16 = FHT_MINOR_VERSION_ROM_CAPABILITIES;
 /// FMC Alias private material in KV13/KV14 is erased before ROM handoff and must be
 /// regenerated from retained FMC CDI. This bit advertises the complete contract.
 pub const ROM_CAP_DEDICATED_PCR_KEYS: u32 = 1 << 0;
+/// ROM initializes and enforces firmware soft anti-rollback SVN in DataVault::warm_reset_entries
+/// and accepts INCREASE_FW_SOFT_ARB_SVN on Update Reset (Caliptra 2.2+).
+pub const ROM_CAP_SOFT_ARB_SVN: u32 = 1 << 1;
 
 #[repr(C)]
 #[derive(IntoBytes, Immutable, KnownLayout, Copy, Clone, Debug, FromBytes, PartialEq, Zeroize)]
@@ -459,7 +462,7 @@ mod tests {
             (1, 1, 0, false),
             (1, 1, ROM_CAP_DEDICATED_PCR_KEYS, true),
             (1, 1, ROM_CAP_DEDICATED_PCR_KEYS | (1 << 31), true),
-            (1, 1, 1 << 1, false),
+            (1, 1, ROM_CAP_SOFT_ARB_SVN, false),
             (1, 1, u32::MAX, false),
             (1, 2, ROM_CAP_DEDICATED_PCR_KEYS, true),
             (1, u16::MAX, ROM_CAP_DEDICATED_PCR_KEYS, false),
@@ -477,6 +480,15 @@ mod tests {
                 "FHT {major}.{minor} capabilities {capabilities:#010x}"
             );
         }
+
+        let fht_soft_arb = FirmwareHandoffTable {
+            fht_major_ver: FHT_MAJOR_VERSION,
+            fht_minor_ver: FHT_MINOR_VERSION,
+            rom_capabilities: ROM_CAP_DEDICATED_PCR_KEYS | ROM_CAP_SOFT_ARB_SVN,
+            ..Default::default()
+        };
+        assert!(fht_soft_arb.has_rom_capability(ROM_CAP_DEDICATED_PCR_KEYS));
+        assert!(fht_soft_arb.has_rom_capability(ROM_CAP_SOFT_ARB_SVN));
     }
 
     #[test]
