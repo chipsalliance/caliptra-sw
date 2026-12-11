@@ -72,7 +72,7 @@ mod tests {
             })
             .unwrap();
 
-        assert_ne!(cert.tbs(), LocalDevIdCertTbsEcc384::TBS_TEMPLATE);
+        assert_ne!(cert.tbs(), LocalDevIdCertTbsEcc384::template());
         assert_eq!(
             &cert.tbs()[LocalDevIdCertTbsEcc384::PUBLIC_KEY_OFFSET
                 ..LocalDevIdCertTbsEcc384::PUBLIC_KEY_OFFSET
