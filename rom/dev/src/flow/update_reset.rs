@@ -11,6 +11,7 @@ Abstract:
     File contains the implementation of update reset flow.
 
 --*/
+use crate::flow::cold_reset::fw_processor::{FirmwareProcessor, RESERVED_PAUSER};
 use crate::flow::cold_reset::ocp_lock;
 #[cfg(feature = "fake-rom")]
 use crate::flow::fake::FakeRomImageVerificationEnv;
@@ -19,14 +20,18 @@ use crate::{cprintln, pcr, rom_env::RomEnv};
 
 #[cfg(feature = "cfi")]
 use caliptra_cfi_derive::cfi_impl_fn;
+use caliptra_cfi_lib::{cfi_assert, cfi_assert_bool, cfi_launder};
 use caliptra_common::keyids::{
     KEY_ID_PCR_ECDSA_PRIV_KEY, KEY_ID_PCR_MLDSA_KEYPAIR_SEED, KEY_ID_ROM_FMC_CDI,
     KEY_ID_STABLE_IDEV, KEY_ID_STABLE_LDEV, KEY_ID_STABLE_OWNER,
 };
-use caliptra_common::mailbox_api::CommandId;
+use caliptra_common::mailbox_api::{CommandId, IncreaseFwSoftArbSvnReq};
 use caliptra_common::verifier::FirmwareImageVerificationEnv;
 use caliptra_common::{handle_fatal_error, RomBootStatus::*};
-use caliptra_drivers::{okref, report_boot_status, MailboxRecvTxn, ResetReason, RomPersistentData};
+use caliptra_drivers::{
+    okref, report_boot_status, Lifecycle, MailboxRecvTxn, PersistentDataAccessor, ResetReason,
+    RomPersistentData, SocIfc,
+};
 use caliptra_drivers::{report_fw_error_non_fatal, Hmac, Trng};
 use caliptra_drivers::{AxiAddr, DataVault, Dma};
 use caliptra_error::{CaliptraError, CaliptraResult};
@@ -47,6 +52,10 @@ impl UpdateResetFlow {
     pub fn run(env: &mut RomEnv) -> CaliptraResult<()> {
         cprintln!("[update-reset] ++");
         report_boot_status(UpdateResetStarted.into());
+
+        // Clear ready_for_runtime so the SoC waits until Runtime finishes
+        // re-initializing after ROM hands off to FMC.
+        env.soc_ifc.deassert_ready_for_runtime();
 
         // The Key Vault write/use locks clear on every warm/update reset while
         // the key contents persist, so every write lock ROM established for its
@@ -75,17 +84,18 @@ impl UpdateResetFlow {
             handle_fatal_error(CaliptraError::ROM_INVALID_ROM_PERSISTENT_DATA_VERSION.into())
         }
 
-        let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
-
-        // Indicate that Update-Reset flow has started.
-        // This is used by the next Warm-Reset flow to confirm that the Update-Reset was successful.
-        // Success status is set at the end of the flow.
-        data_vault.set_rom_update_reset_status(UpdateResetStarted.into());
-
         let Some(mut recv_txn) = env.mbox.try_start_recv_txn() else {
             cprintln!("Failed To Get Mailbox Txn");
             return Err(CaliptraError::ROM_UPDATE_RESET_FLOW_MAILBOX_ACCESS_FAILURE);
         };
+
+        if recv_txn.cmd() == CommandId::INCREASE_FW_SOFT_ARB_SVN.into() {
+            return Self::handle_increase_fw_soft_arb_svn(
+                &env.soc_ifc,
+                &mut env.persistent_data,
+                recv_txn,
+            );
+        }
 
         let mut manifest = ImageManifest::new_zeroed();
         let mut process_txn = || -> CaliptraResult<()> {
@@ -179,40 +189,44 @@ impl UpdateResetFlow {
             }
             report_boot_status(UpdateResetImageVerificationComplete.into());
 
-            // Populate data vault
-            let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
-            Self::populate_data_vault(data_vault, info, &mut env.hmac, &mut env.trng)?;
+            // Point of no return: persistent boot state and ICCM are mutated below.
+            // Record UpdateResetStarted in DataVault so an interrupted warm reset is
+            // rejected, and treat any failure here as fatal rather than falling back
+            // to the previous runtime with partially updated state.
+            let mut commit = || -> CaliptraResult<()> {
+                let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
+                data_vault.set_rom_update_reset_status(UpdateResetStarted.into());
+                Self::populate_data_vault(data_vault, info, &mut env.hmac, &mut env.trng)?;
 
-            // Extend PCR0 and PCR1
-            pcr::extend_pcrs(
-                env.persistent_data.get_mut(),
-                &env.soc_ifc,
-                &mut env.pcr_bank,
-                &mut env.sha2_512_384,
-            )?;
-            report_boot_status(UpdateResetExtendPcrComplete.into());
+                // Extend PCR0 and PCR1
+                pcr::extend_pcrs(
+                    env.persistent_data.get_mut(),
+                    &env.soc_ifc,
+                    &mut env.pcr_bank,
+                    &mut env.sha2_512_384,
+                )?;
+                report_boot_status(UpdateResetExtendPcrComplete.into());
 
-            cprintln!(
-                "[update-reset] Img verified w/ Vendor ECC Key Index {}",
-                info.vendor_ecc_pub_key_idx
-            );
+                cprintln!(
+                    "[update-reset] Img verified w/ Vendor ECC Key Index {}",
+                    info.vendor_ecc_pub_key_idx
+                );
 
-            Self::load_image(
-                &manifest,
-                &mut recv_txn,
-                &mut env.soc_ifc,
-                &mut env.dma,
-                staging_addr,
-            )?;
-            if let Err(err) =
-                crate::flow::loaded_image::verify_runtime(&manifest, &mut env.sha2_512_384)
-            {
-                // ICCM no longer contains the previously authenticated runtime, so this
-                // failure cannot use the non-fatal update fallback in `rom_entry`.
+                Self::load_image(
+                    &manifest,
+                    &mut recv_txn,
+                    &mut env.soc_ifc,
+                    &mut env.dma,
+                    staging_addr,
+                )?;
+                crate::flow::loaded_image::verify_runtime(&manifest, &mut env.sha2_512_384)?;
+                // Complete only after the loaded ICCM contents have been verified.
+                recv_txn.complete(true)?;
+                Ok(())
+            };
+            if let Err(err) = commit() {
                 handle_fatal_error(err.into());
             }
-            // Complete only after the loaded ICCM contents have been verified.
-            recv_txn.complete(true)?;
             Ok(())
         };
         if let Err(e) = process_txn() {
@@ -236,12 +250,85 @@ impl UpdateResetFlow {
         env.soc_ifc
             .set_rt_fw_rev_id(persistent_data.rom.manifest1.runtime.version);
 
-        let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
+        let pl0_pauser = FirmwareProcessor::effective_pl0_pauser(&persistent_data.rom.manifest1);
+        let data_vault = &mut persistent_data.rom.data_vault;
+        data_vault.set_pl0_pauser(pl0_pauser);
         data_vault.set_rom_update_reset_status(UpdateResetComplete.into());
 
         cprintln!("[update-reset Success] --");
         report_boot_status(UpdateResetComplete.into());
 
+        Ok(())
+    }
+
+    fn handle_increase_fw_soft_arb_svn(
+        soc_ifc: &SocIfc,
+        persistent_data: &mut PersistentDataAccessor,
+        mut recv_txn: MailboxRecvTxn,
+    ) -> CaliptraResult<()> {
+        let validate = || -> CaliptraResult<u32> {
+            // Verify request length and checksum.
+            let cmd_bytes = FirmwareProcessor::get_and_verify_cmd_bytes(&recv_txn)?;
+            let req_svn = IncreaseFwSoftArbSvnReq::read_from_bytes(cmd_bytes)
+                .map_err(|_| CaliptraError::FW_PROC_MAILBOX_INVALID_REQUEST_LENGTH)?
+                .svn;
+
+            // Enforce PL0 PAUSER authorization using the PMP-locked DataVault entry.
+            let caller_id = recv_txn.id();
+            let data_vault = &persistent_data.get().rom.data_vault;
+            let pl0_pauser = data_vault.pl0_pauser();
+            if cfi_launder(caller_id) == RESERVED_PAUSER || cfi_launder(caller_id) != pl0_pauser {
+                return Err(CaliptraError::ROM_UPDATE_RESET_FLOW_INCORRECT_PAUSER_PRIVILEGE_LEVEL);
+            }
+
+            // Reject when anti-rollback is disabled or device is unprovisioned.
+            if cfi_launder(soc_ifc.lifecycle() as u32) == Lifecycle::Unprovisioned as u32
+                || cfi_launder(soc_ifc.fuse_bank().anti_rollback_disable())
+            {
+                return Err(CaliptraError::ROM_UPDATE_RESET_FLOW_SOFT_ARB_SVN_DISABLED);
+            }
+
+            // Enforce monotonicity and upper bound: fw_soft_arb_svn <= req_svn <= fw_svn.
+            let current_soft_arb_svn = data_vault.fw_soft_arb_svn();
+            let current_fw_svn = data_vault.fw_svn();
+            if cfi_launder(req_svn) < current_soft_arb_svn || cfi_launder(req_svn) > current_fw_svn
+            {
+                return Err(CaliptraError::ROM_UPDATE_RESET_FLOW_INVALID_SOFT_ARB_SVN);
+            }
+
+            // Re-verify all authorization and bounds invariants under CFI before commit.
+            cfi_assert!(
+                caller_id != RESERVED_PAUSER
+                    && caller_id == pl0_pauser
+                    && soc_ifc.lifecycle() != Lifecycle::Unprovisioned
+                    && !soc_ifc.fuse_bank().anti_rollback_disable()
+                    && req_svn >= current_soft_arb_svn
+                    && req_svn <= current_fw_svn
+            );
+
+            Ok(req_svn)
+        };
+
+        let req_svn = match validate() {
+            Ok(svn) => svn,
+            Err(e) => {
+                // Populate the non-fatal error register before Drop marks the mailbox CmdFailure.
+                report_fw_error_non_fatal(e.into());
+                return Err(e);
+            }
+        };
+
+        // Commit new soft ARB SVN (idempotent if req_svn == current_soft_arb_svn).
+        persistent_data
+            .get_mut()
+            .rom
+            .data_vault
+            .set_fw_soft_arb_svn(req_svn);
+        if let Err(err) = recv_txn.complete(true) {
+            handle_fatal_error(err.into());
+        }
+        drop(recv_txn);
+        report_boot_status(UpdateResetComplete.into());
         Ok(())
     }
 

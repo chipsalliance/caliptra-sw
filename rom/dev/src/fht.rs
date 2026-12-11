@@ -23,7 +23,9 @@ use caliptra_common::{
     FirmwareHandoffTable, HandOffDataHandle, Vault, FHT_INVALID_HANDLE, FHT_MARKER,
 };
 use caliptra_drivers::{
-    hand_off::{FHT_MAJOR_VERSION, FHT_MINOR_VERSION, ROM_CAP_DEDICATED_PCR_KEYS},
+    hand_off::{
+        FHT_MAJOR_VERSION, FHT_MINOR_VERSION, ROM_CAP_DEDICATED_PCR_KEYS, ROM_CAP_SOFT_ARB_SVN,
+    },
     RomAddr,
 };
 use caliptra_image_verify::MAX_FIRMWARE_SVN;
@@ -76,11 +78,12 @@ pub fn initialize_fht(env: &mut RomEnv) {
         fuse_log_addr: &pdata.rom.fuse_log as *const _ as u32,
         fw_key_ladder_max_svn: MAX_FIRMWARE_SVN as u16,
         fw_key_ladder_kv_hdl: FhtDataStore::fw_key_ladder_store(),
-        // Fake ROM supplies canned certificates, not the dedicated PCR-key contract.
+        // Fake ROM supplies canned certificates, not the dedicated PCR-key contract,
+        // but still runs FirmwareProcessor and UpdateResetFlow (supporting soft ARB SVN).
         rom_capabilities: if cfg!(feature = "fake-rom") {
-            0
+            ROM_CAP_SOFT_ARB_SVN
         } else {
-            ROM_CAP_DEDICATED_PCR_KEYS
+            ROM_CAP_DEDICATED_PCR_KEYS | ROM_CAP_SOFT_ARB_SVN
         },
         ..Default::default()
     };

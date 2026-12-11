@@ -172,6 +172,7 @@ resets. In particular, FMC fills only the remaining `reserved` bytes with `0xFF`
 | Bit | Name | Contract |
 |-----|------|----------|
 | 0 | `ROM_CAP_DEDICATED_PCR_KEYS` | Dedicated PCR keys in KV7/KV8, certificate-bound PCR public keys and an ECC public-key cache; FMC Alias private material in KV13/KV14 is erased before ROM handoff and must be regenerated from retained FMC CDI. |
+| 1 | `ROM_CAP_SOFT_ARB_SVN` | ROM initializes and enforces `WarmResetEntries::fw_soft_arb_svn` and handles `INCREASE_FW_SOFT_ARB_SVN` during Update Reset. |
 
 Zero advertises no capabilities. An all-ones word (`0xFFFF_FFFF`) is uninitialized,
 not "all features supported." FHT 1.0 has no capability field, so its reserved
@@ -183,8 +184,9 @@ Consumers may ignore unknown individual capability bits.
 The current normal FMC requires `ROM_CAP_DEDICATED_PCR_KEYS` in an initialized
 FHT 1.1-or-later field. Missing, absent, or uninitialized capabilities fail with
 `FMC_HANDOFF_INVALID_FHT`; they do not select a legacy key lifecycle. Fake ROM
-advertises no capabilities because its canned certificates do not implement
-this contract. The fake FMC bypasses the real DICE flow.
+omits `ROM_CAP_DEDICATED_PCR_KEYS` because its canned certificates do not
+implement this contract, and advertises only `ROM_CAP_SOFT_ARB_SVN`. The fake
+FMC bypasses the real DICE flow.
 
 A future 2.1 port can explicitly recognize the legacy layout and initialize its
 absent capability field to zero without changing this layout or inventing ROM

@@ -16,7 +16,7 @@ Abstract:
 compile_error!("This file should NEVER be included except for the fake-rom feature");
 
 use crate::fht;
-use crate::flow::cold_reset::fw_processor::FirmwareProcessor;
+use crate::flow::cold_reset::fw_processor::{FirmwareProcessor, RESERVED_PAUSER};
 use crate::flow::update_reset;
 use crate::flow::warm_reset;
 use crate::print::HexBytes;
@@ -57,6 +57,11 @@ impl FakeRomFlow {
                 env.persistent_data.get_mut().rom.marker = RomPersistentData::MAGIC;
                 env.persistent_data.get_mut().rom.major_version = RomPersistentData::MAJOR_VERSION;
                 env.persistent_data.get_mut().rom.minor_version = RomPersistentData::MINOR_VERSION;
+                {
+                    let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
+                    data_vault.set_fw_soft_arb_svn(0);
+                    data_vault.set_pl0_pauser(RESERVED_PAUSER);
+                }
 
                 // Zeroize the key vault in the fake ROM flow
                 unsafe { KeyVault::zeroize() };
@@ -489,6 +494,11 @@ impl ImageVerificationEnv for &mut FakeRomImageVerificationEnv<'_, '_, '_> {
     // Get Fuse FW Manifest SVN
     fn fw_fuse_svn(&self) -> u32 {
         self.soc_ifc.fuse_bank().fw_fuse_svn()
+    }
+
+    // Get firmware soft anti-rollback SVN
+    fn fw_soft_arb_svn(&self) -> u32 {
+        self.data_vault.fw_soft_arb_svn()
     }
 
     fn iccm_range(&self) -> Range<u32> {

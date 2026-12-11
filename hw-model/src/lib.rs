@@ -1105,13 +1105,7 @@ pub trait HwModel: SocManager {
                 .read()
                 .lock()
             {
-                valid_pausers.push(
-                    self.soc_ifc()
-                        .cptra_mbox_axi_user_lock()
-                        .at(i)
-                        .read()
-                        .into(),
-                );
+                valid_pausers.push(self.soc_ifc().cptra_mbox_valid_axi_user().at(i).read());
             }
         }
 
@@ -2420,6 +2414,34 @@ mod tests {
             model.setup_mailbox_users(&[VALID_AXI_USER]),
             Err(caliptra_api::CaliptraApiError::UnableToSetPauser)
         );
+    }
+
+    #[test]
+    #[cfg(not(feature = "fpga_subsystem"))]
+    fn test_warm_reset_flow_preserves_valid_axi_users() {
+        let mut model = caliptra_hw_model::new(
+            InitParams {
+                rom: &gen_image_hi(),
+                ..Default::default()
+            },
+            BootParams::default(),
+        )
+        .unwrap();
+
+        model.warm_reset_flow().unwrap();
+
+        for (i, expected) in BootParams::default().valid_axi_user.iter().enumerate() {
+            assert_eq!(
+                model.soc_ifc().cptra_mbox_valid_axi_user().at(i).read(),
+                *expected
+            );
+            assert!(model
+                .soc_ifc()
+                .cptra_mbox_axi_user_lock()
+                .at(i)
+                .read()
+                .lock());
+        }
     }
 
     #[test]

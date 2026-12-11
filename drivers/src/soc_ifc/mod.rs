@@ -483,6 +483,13 @@ impl SocIfc {
             .modify(|w| w.ready_for_runtime(true));
     }
 
+    pub fn deassert_ready_for_runtime(&mut self) {
+        self.soc_ifc
+            .regs_mut()
+            .cptra_flow_status()
+            .modify(|w| w.ready_for_runtime(false));
+    }
+
     pub fn set_rom_fw_rev_id(&mut self, rom_version: u16) {
         // ROM version is [15:0] of CPTRA_FW_REV_ID[0]
         const ROM_VERSION_MASK: u32 = 0xFFFF;

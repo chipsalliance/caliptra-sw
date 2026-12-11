@@ -45,6 +45,8 @@ pub struct WarmResetEntries {
     manifest_addr: u32,
     fw_min_svn: u32,
     rom_update_reset_status: u32,
+    fw_soft_arb_svn: u32,
+    pl0_pauser: u32,
 }
 
 #[repr(C)]
@@ -400,6 +402,42 @@ impl DataVault {
     ///
     pub fn fw_min_svn(&self) -> u32 {
         self.warm_reset_entries.fw_min_svn
+    }
+
+    /// Set the fw soft anti-rollback security version number.
+    ///
+    /// # Arguments
+    /// * `svn` - fw soft anti-rollback security version number
+    ///
+    pub fn set_fw_soft_arb_svn(&mut self, svn: u32) {
+        self.warm_reset_entries.fw_soft_arb_svn = svn;
+    }
+
+    /// Get the fw soft anti-rollback security version number.
+    ///
+    /// # Returns
+    /// * fw soft anti-rollback security version number
+    ///
+    pub fn fw_soft_arb_svn(&self) -> u32 {
+        self.warm_reset_entries.fw_soft_arb_svn
+    }
+
+    /// Set the manifest PL0 PAUSER (`0xFFFF_FFFF` when PL0 PAUSER is not enabled).
+    ///
+    /// # Arguments
+    /// * `pl0_pauser` - manifest PL0 PAUSER or reserved sentinel
+    ///
+    pub fn set_pl0_pauser(&mut self, pl0_pauser: u32) {
+        self.warm_reset_entries.pl0_pauser = pl0_pauser;
+    }
+
+    /// Get the manifest PL0 PAUSER (`0xFFFF_FFFF` when PL0 PAUSER is not enabled).
+    ///
+    /// # Returns
+    /// * manifest PL0 PAUSER or reserved sentinel
+    ///
+    pub fn pl0_pauser(&self) -> u32 {
+        self.warm_reset_entries.pl0_pauser
     }
 
     /// Set the rt entry.
