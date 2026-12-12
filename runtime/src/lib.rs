@@ -63,7 +63,9 @@ use caliptra_cfi_lib::{
     cfi_assert, cfi_assert_bool, cfi_assert_eq, cfi_assert_ne, cfi_launder, CfiCounter,
 };
 use caliptra_common::cfi_check;
-use caliptra_common::mailbox_api::{ExternalMailboxCmdReq, MailboxReqHeader, MailboxRespHeader};
+use caliptra_common::mailbox_api::{
+    ExternalMailboxCmdReq, IncreaseFwSoftArbSvnReq, MailboxReqHeader, MailboxRespHeader,
+};
 use caliptra_dpe::State;
 use caliptra_dpe_crypto::ecdsa::curve_384::EcdsaPub384;
 use caliptra_dpe_crypto::ecdsa::EcdsaPubKey;
@@ -126,7 +128,10 @@ pub use caliptra_dpe::{
     context::ContextState, tci::TciMeasurement, DpeInstance, U8Bool, MAX_HANDLES,
 };
 use caliptra_dpe::{dpe_instance::DpeEnv, support::Support};
-use caliptra_drivers::{okref, AxiAddr, CaliptraError, CaliptraResult, ResetReason};
+use caliptra_drivers::{
+    hand_off::ROM_CAP_SOFT_ARB_SVN, okref, AxiAddr, CaliptraError, CaliptraResult, Lifecycle,
+    ResetReason,
+};
 use caliptra_registers::mbox::enums::MboxStatusE;
 use core::mem::size_of;
 
@@ -287,6 +292,10 @@ fn handle_command(drivers: &mut Drivers) -> CaliptraResult<MboxStatusE> {
         req_packet.payload().len()
     );
 
+    if CommandId::from(cmd_id) == CommandId::INCREASE_FW_SOFT_ARB_SVN {
+        return handle_increase_fw_soft_arb_svn(drivers, cmd_bytes);
+    }
+
     // Check for EXTERNAL_MAILBOX_CMD and handle FIRMWARE_VERIFY specially
     if drivers.soc_ifc.subsystem_mode()
         && CommandId::from(cmd_id) == CommandId::EXTERNAL_MAILBOX_CMD
@@ -313,6 +322,47 @@ fn handle_command(drivers: &mut Drivers) -> CaliptraResult<MboxStatusE> {
     }
 
     execute_command(drivers, cmd_id, cmd_bytes)
+}
+
+fn handle_increase_fw_soft_arb_svn(
+    drivers: &mut Drivers,
+    cmd_bytes: &[u8],
+) -> CaliptraResult<MboxStatusE> {
+    if !drivers
+        .persistent_data
+        .get()
+        .rom
+        .fht
+        .has_rom_capability(ROM_CAP_SOFT_ARB_SVN)
+    {
+        return Err(CaliptraError::RUNTIME_UNIMPLEMENTED_COMMAND);
+    }
+
+    drivers.ensure_pl0()?;
+
+    let req = IncreaseFwSoftArbSvnReq::ref_from_bytes(cmd_bytes)
+        .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+
+    if drivers.soc_ifc.lifecycle() == Lifecycle::Unprovisioned
+        || drivers.soc_ifc.fuse_bank().anti_rollback_disable()
+    {
+        return Err(CaliptraError::RUNTIME_SOFT_ARB_SVN_DISABLED);
+    }
+
+    let data_vault = &drivers.persistent_data.get().rom.data_vault;
+    let current_soft_arb_svn = data_vault.fw_soft_arb_svn();
+    let current_fw_svn = data_vault.fw_svn();
+    if req.svn < current_soft_arb_svn || req.svn > current_fw_svn {
+        return Err(CaliptraError::RUNTIME_INVALID_SOFT_ARB_SVN);
+    }
+
+    if req.svn == current_soft_arb_svn {
+        return Ok(MboxStatusE::CmdComplete);
+    }
+
+    // Leave mailbox SRAM intact so ROM validates and commits the new floor across Update Reset.
+    update::handle_impactless_update(drivers)?;
+    Err(CaliptraError::RUNTIME_UNEXPECTED_UPDATE_RETURN)
 }
 
 fn debug_unlock_mailbox_access_complete(cmd_id: CommandId, command_failed: bool) -> bool {
@@ -789,10 +839,6 @@ fn command_wdt_timeout(configured_cycles: u64) -> caliptra_common::WdtTimeout {
 
 /// Handles mailbox commands when the command is ready
 pub fn handle_mailbox_commands(drivers: &mut Drivers) -> CaliptraResult<()> {
-    // Indicator to SOC that RT firmware is ready
-    drivers.soc_ifc.assert_ready_for_runtime();
-    caliptra_drivers::report_boot_status(RtBootStatus::RtReadyForCommands.into());
-
     // Disable attestation if in the middle of executing an mbox cmd during warm reset
     let command_was_running = drivers
         .persistent_data
@@ -818,9 +864,14 @@ pub fn handle_mailbox_commands(drivers: &mut Drivers) -> CaliptraResult<()> {
                 }
             }
         }
+        drivers.persistent_data.get_mut().fw.dpe.runtime_cmd_active = U8Bool::new(false);
     } else {
         cfi_assert!(!command_was_running);
     }
+
+    // Indicator to SOC that RT firmware is ready
+    drivers.soc_ifc.assert_ready_for_runtime();
+    caliptra_drivers::report_boot_status(RtBootStatus::RtReadyForCommands.into());
     #[cfg(feature = "riscv")]
     setup_mailbox_wfi(drivers);
     caliptra_common::wdt::stop_wdt(&mut drivers.soc_ifc);

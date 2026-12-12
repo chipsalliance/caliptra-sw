@@ -19,6 +19,7 @@ pub struct RtAliasCertTbsMlDsa87Params<'a> {
     pub ueid: &'a [u8; 17usize],
     pub not_before: &'a [u8; 15usize],
     pub not_after: &'a [u8; 15usize],
+    pub tcb_info_vendor_info: &'a [u8; 3usize],
     pub tcb_info_fw_svn: &'a [u8; 1usize],
 }
 impl RtAliasCertTbsMlDsa87Params<'_> {
@@ -32,6 +33,7 @@ impl RtAliasCertTbsMlDsa87Params<'_> {
     pub const UEID_LEN: usize = 17usize;
     pub const NOT_BEFORE_LEN: usize = 15usize;
     pub const NOT_AFTER_LEN: usize = 15usize;
+    pub const TCB_INFO_VENDOR_INFO_LEN: usize = 3usize;
     pub const TCB_INFO_FW_SVN_LEN: usize = 1usize;
 }
 pub struct RtAliasCertTbsMlDsa87 {
@@ -43,11 +45,12 @@ impl RtAliasCertTbsMlDsa87 {
     const ISSUER_SN_OFFSET: usize = 98usize;
     const TCB_INFO_RT_TCI_OFFSET: usize = 3061usize;
     const SERIAL_NUMBER_OFFSET: usize = 11usize;
-    const SUBJECT_KEY_ID_OFFSET: usize = 3151usize;
-    const AUTHORITY_KEY_ID_OFFSET: usize = 3184usize;
+    const SUBJECT_KEY_ID_OFFSET: usize = 3156usize;
+    const AUTHORITY_KEY_ID_OFFSET: usize = 3189usize;
     const UEID_OFFSET: usize = 2989usize;
     const NOT_BEFORE_OFFSET: usize = 166usize;
     const NOT_AFTER_OFFSET: usize = 183usize;
+    const TCB_INFO_VENDOR_INFO_OFFSET: usize = 3111usize;
     const TCB_INFO_FW_SVN_OFFSET: usize = 3043usize;
     const PUBLIC_KEY_LEN: usize = 2592usize;
     const SUBJECT_SN_LEN: usize = 64usize;
@@ -59,10 +62,11 @@ impl RtAliasCertTbsMlDsa87 {
     const UEID_LEN: usize = 17usize;
     const NOT_BEFORE_LEN: usize = 15usize;
     const NOT_AFTER_LEN: usize = 15usize;
+    const TCB_INFO_VENDOR_INFO_LEN: usize = 3usize;
     const TCB_INFO_FW_SVN_LEN: usize = 1usize;
-    pub const TBS_TEMPLATE_LEN: usize = 3204usize;
+    pub const TBS_TEMPLATE_LEN: usize = 3209usize;
     const TBS_TEMPLATE_BEFORE_KEY: [u8; Self::PUBLIC_KEY_OFFSET] = [
-        48u8, 130u8, 12u8, 128u8, 160u8, 3u8, 2u8, 1u8, 2u8, 2u8, 20u8, 95u8, 95u8, 95u8, 95u8,
+        48u8, 130u8, 12u8, 133u8, 160u8, 3u8, 2u8, 1u8, 2u8, 2u8, 20u8, 95u8, 95u8, 95u8, 95u8,
         95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
         95u8, 48u8, 11u8, 6u8, 9u8, 96u8, 134u8, 72u8, 1u8, 101u8, 3u8, 4u8, 3u8, 19u8, 48u8,
         116u8, 49u8, 39u8, 48u8, 37u8, 6u8, 3u8, 85u8, 4u8, 3u8, 12u8, 30u8, 67u8, 97u8, 108u8,
@@ -89,24 +93,25 @@ impl RtAliasCertTbsMlDsa87 {
     const TBS_TEMPLATE_AFTER_KEY_LEN: usize =
         Self::TBS_TEMPLATE_LEN - Self::PUBLIC_KEY_OFFSET - Self::PUBLIC_KEY_LEN;
     const TBS_TEMPLATE_AFTER_KEY: [u8; Self::TBS_TEMPLATE_AFTER_KEY_LEN] = [
-        163u8, 130u8, 1u8, 15u8, 48u8, 130u8, 1u8, 11u8, 48u8, 18u8, 6u8, 3u8, 85u8, 29u8, 19u8,
+        163u8, 130u8, 1u8, 20u8, 48u8, 130u8, 1u8, 16u8, 48u8, 18u8, 6u8, 3u8, 85u8, 29u8, 19u8,
         1u8, 1u8, 255u8, 4u8, 8u8, 48u8, 6u8, 1u8, 1u8, 255u8, 2u8, 1u8, 4u8, 48u8, 14u8, 6u8, 3u8,
         85u8, 29u8, 15u8, 1u8, 1u8, 255u8, 4u8, 4u8, 3u8, 2u8, 2u8, 132u8, 48u8, 31u8, 6u8, 6u8,
         103u8, 129u8, 5u8, 5u8, 4u8, 4u8, 4u8, 21u8, 48u8, 19u8, 4u8, 17u8, 95u8, 95u8, 95u8, 95u8,
         95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 48u8, 18u8,
         6u8, 3u8, 85u8, 29u8, 37u8, 4u8, 11u8, 48u8, 9u8, 6u8, 7u8, 103u8, 129u8, 5u8, 5u8, 4u8,
-        100u8, 12u8, 48u8, 112u8, 6u8, 6u8, 103u8, 129u8, 5u8, 5u8, 4u8, 1u8, 4u8, 102u8, 48u8,
-        100u8, 131u8, 2u8, 1u8, 95u8, 166u8, 63u8, 48u8, 61u8, 6u8, 9u8, 96u8, 134u8, 72u8, 1u8,
+        100u8, 12u8, 48u8, 117u8, 6u8, 6u8, 103u8, 129u8, 5u8, 5u8, 4u8, 1u8, 4u8, 107u8, 48u8,
+        105u8, 131u8, 2u8, 1u8, 95u8, 166u8, 63u8, 48u8, 61u8, 6u8, 9u8, 96u8, 134u8, 72u8, 1u8,
         101u8, 3u8, 4u8, 2u8, 2u8, 4u8, 48u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
         95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
         95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 137u8, 29u8, 67u8, 65u8, 76u8, 73u8,
-        80u8, 84u8, 82u8, 65u8, 95u8, 50u8, 95u8, 88u8, 95u8, 82u8, 84u8, 95u8, 70u8, 73u8, 82u8,
-        77u8, 87u8, 65u8, 82u8, 69u8, 95u8, 73u8, 78u8, 70u8, 79u8, 48u8, 29u8, 6u8, 3u8, 85u8,
-        29u8, 14u8, 4u8, 22u8, 4u8, 20u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 48u8, 31u8, 6u8, 3u8,
-        85u8, 29u8, 35u8, 4u8, 24u8, 48u8, 22u8, 128u8, 20u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
-        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
+        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 136u8, 3u8, 95u8, 95u8, 95u8, 137u8,
+        29u8, 67u8, 65u8, 76u8, 73u8, 80u8, 84u8, 82u8, 65u8, 95u8, 50u8, 95u8, 88u8, 95u8, 82u8,
+        84u8, 95u8, 70u8, 73u8, 82u8, 77u8, 87u8, 65u8, 82u8, 69u8, 95u8, 73u8, 78u8, 70u8, 79u8,
+        48u8, 29u8, 6u8, 3u8, 85u8, 29u8, 14u8, 4u8, 22u8, 4u8, 20u8, 95u8, 95u8, 95u8, 95u8, 95u8,
+        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
+        48u8, 31u8, 6u8, 3u8, 85u8, 29u8, 35u8, 4u8, 24u8, 48u8, 22u8, 128u8, 20u8, 95u8, 95u8,
+        95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
+        95u8, 95u8, 95u8,
     ];
     #[cfg(test)]
     const TBS_TEMPLATE: [u8; Self::TBS_TEMPLATE_LEN] = {
@@ -146,7 +151,7 @@ impl RtAliasCertTbsMlDsa87 {
     fn apply(&mut self, params: &RtAliasCertTbsMlDsa87Params) {
         #[inline(always)]
         fn apply_slice<const OFFSET: usize, const LEN: usize>(
-            buf: &mut [u8; 3204usize],
+            buf: &mut [u8; 3209usize],
             val: &[u8; LEN],
         ) {
             buf[OFFSET..OFFSET + LEN].copy_from_slice(val);
@@ -187,6 +192,10 @@ impl RtAliasCertTbsMlDsa87 {
         apply_slice::<{ Self::NOT_AFTER_OFFSET }, { Self::NOT_AFTER_LEN }>(
             &mut self.tbs,
             params.not_after,
+        );
+        apply_slice::<{ Self::TCB_INFO_VENDOR_INFO_OFFSET }, { Self::TCB_INFO_VENDOR_INFO_LEN }>(
+            &mut self.tbs,
+            params.tcb_info_vendor_info,
         );
         apply_slice::<{ Self::TCB_INFO_FW_SVN_OFFSET }, { Self::TCB_INFO_FW_SVN_LEN }>(
             &mut self.tbs,

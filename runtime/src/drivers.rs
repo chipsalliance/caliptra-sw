@@ -672,16 +672,16 @@ impl Drivers {
                 }
             }
         } else {
-            let _pl0_pauser = drivers
-                .persistent_data
-                .get()
-                .rom
-                .manifest1
-                .header
-                .pl0_pauser;
-            // check that DPE used context limits are not exceeded
-            let dpe_context_threshold_exceeded =
-                drivers.is_dpe_context_threshold_exceeded(drivers.caller_privilege_level());
+            // Check that DPE used context limits are not exceeded on reset (reaching the limit is valid).
+            let (used_pl0, used_pl1) = drivers.dpe_get_used_context_counts()?;
+            let dpe_data = &drivers.persistent_data.get().fw.dpe;
+            let dpe_context_threshold_exceeded = if used_pl0 > dpe_data.pl0_context_limit as usize {
+                Err(CaliptraError::RUNTIME_PL0_USED_DPE_CONTEXT_THRESHOLD_EXCEEDED)
+            } else if used_pl1 > dpe_data.pl1_context_limit as usize {
+                Err(CaliptraError::RUNTIME_PL1_USED_DPE_CONTEXT_THRESHOLD_EXCEEDED)
+            } else {
+                Ok(())
+            };
             cfi_check!(dpe_context_threshold_exceeded);
             if let Err(e) = dpe_context_threshold_exceeded {
                 let result = DisableAttestationCmd::execute(drivers);
@@ -1393,6 +1393,9 @@ impl Drivers {
     pub fn drain_stash_measurements(&mut self) -> CaliptraResult<()> {
         let gen = self.soc_ifc.caliptra_generation();
         if !(gen.major_version() > 2 || (gen.major_version() == 2 && gen.minor_version() >= 2)) {
+            return Ok(());
+        }
+        if self.soc_ifc.is_stash_measurement_bank_locked() {
             return Ok(());
         }
 

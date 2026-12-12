@@ -188,6 +188,7 @@ pub struct RuntimeTestArgs<'a> {
     pub use_external_i3c_host: bool,
     // Whether or not to skip asserting end-of-stash.
     pub skip_assert_end_of_stash: bool,
+    pub anti_rollback_disable: bool,
 }
 
 impl RuntimeTestArgs<'_> {
@@ -243,6 +244,7 @@ impl Default for RuntimeTestArgs<'_> {
             encrypted_boot: false,
             use_external_i3c_host: false,
             skip_assert_end_of_stash: false,
+            anti_rollback_disable: false,
         }
     }
 }
@@ -394,6 +396,7 @@ pub fn start_rt_test_pqc_model(
         soc_manifest_max_svn: u8::try_from(args.soc_manifest_max_svn.unwrap_or(127))
             .expect("SoC manifest maximum SVN must fit its register field"),
         fw_svn: svn_to_bitmap(production_state.fw_svn),
+        anti_rollback_disable: args.anti_rollback_disable,
         hek_seed: args.hek_seed.unwrap_or([0xABDEu32; 8]),
         idevid_cert_attr,
         field_entropy: init_params.fuses.field_entropy,

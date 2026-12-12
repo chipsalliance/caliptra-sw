@@ -48,6 +48,10 @@ impl SocIfc {
             .write(|w| w.cptra_lock(true));
     }
 
+    pub fn is_stash_measurement_bank_locked(&self) -> bool {
+        self.soc_ifc.regs().stash_bank_status().read().cptra_lock()
+    }
+
     pub fn poll_end_stash(&self) -> CaliptraResult<()> {
         while !self.soc_ifc.regs().stash_bank_status().read().end_stash() {}
         Ok(())

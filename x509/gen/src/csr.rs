@@ -131,14 +131,20 @@ impl<Algo: SigningAlgorithm> CsrTemplateBuilder<Algo> {
     /// Add Runtime DICE TCB Info Extension
     pub fn add_rt_dice_tcb_info_ext(mut self, fwids: &[FwidParam]) -> Self {
         let svn: u8 = 0xC1;
+        let vendor_info: [u8; 3] = [0xC2, 0xC3, 0xC5];
 
         self.exts
-            .push(x509::make_rt_dice_tcb_info_ext(svn, fwids))
+            .push(x509::make_rt_dice_tcb_info_ext(svn, &vendor_info, fwids))
             .unwrap();
 
         self.params.push(CsrTemplateParam {
             tbs_param: TbsParam::new("tcb_info_fw_svn", 0, std::mem::size_of_val(&svn)),
             needle: svn.to_be_bytes().to_vec(),
+        });
+
+        self.params.push(CsrTemplateParam {
+            tbs_param: TbsParam::new("tcb_info_vendor_info", 0, vendor_info.len()),
+            needle: vendor_info.to_vec(),
         });
 
         for fwid in fwids.iter() {

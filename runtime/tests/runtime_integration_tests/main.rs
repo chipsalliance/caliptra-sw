@@ -41,6 +41,7 @@ mod test_set_auth_manifest;
 mod test_set_owner_auth_manifest;
 mod test_sign_with_export_ecdsa;
 mod test_sign_with_export_mldsa;
+mod test_soft_arb_svn;
 mod test_stash_measurement;
 mod test_stash_measurement_registers;
 mod test_tagging;

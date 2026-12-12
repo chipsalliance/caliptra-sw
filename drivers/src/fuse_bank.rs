@@ -16,15 +16,21 @@ use crate::{Array4x12, Array4x16, Array4x8, CaliptraError, CaliptraResult};
 #[cfg(feature = "cfi")]
 use caliptra_cfi_derive::Launder;
 use caliptra_registers::soc_ifc::SocIfcReg;
-use zerocopy::IntoBytes;
 
 pub struct FuseBank<'a> {
     pub(crate) soc_ifc: &'a SocIfcReg,
 }
 
 fn first_set_msbit(num_le: &[u32; 4]) -> u32 {
-    let fuse: u128 = u128::from_le_bytes(num_le.as_bytes().try_into().unwrap());
-    128 - fuse.leading_zeros()
+    let mut i = num_le.len();
+    while i > 0 {
+        i -= 1;
+        let word = num_le[i];
+        if word != 0 {
+            return (i as u32) * 32 + (32 - word.leading_zeros());
+        }
+    }
+    0
 }
 
 pub enum X509KeyIdAlgo {
@@ -270,6 +276,7 @@ impl FuseBank<'_> {
     /// # Returns
     ///     firmware security version number
     ///
+    #[inline(never)]
     pub fn fw_fuse_svn(&self) -> u32 {
         let soc_ifc_regs = self.soc_ifc.regs();
         // The legacy name of this register is `fuse_runtime_svn`
@@ -353,13 +360,14 @@ impl FuseBank<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zerocopy::IntoBytes;
 
     #[test]
     fn test_first_set_msbit() {
         let mut svn: u128 = 0;
         let mut svn_arr: [u32; 4] = [0u32, 0u32, 0u32, 0u32];
 
-        for i in 0..128 {
+        for i in 0..=128 {
             for (idx, word) in svn_arr.iter_mut().enumerate() {
                 *word = u32::from_le_bytes(svn.as_bytes()[idx * 4..][..4].try_into().unwrap())
             }

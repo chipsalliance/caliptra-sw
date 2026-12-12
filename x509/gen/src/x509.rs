@@ -573,7 +573,11 @@ pub fn make_fmc_dice_tcb_info_ext(
 }
 
 // Make a tcg-dice-TcbInfo extension
-pub fn make_rt_dice_tcb_info_ext(svn: u8, fwids: &[FwidParam]) -> X509Extension {
+pub fn make_rt_dice_tcb_info_ext(
+    svn: u8,
+    vendor_info: &[u8; 3],
+    fwids: &[FwidParam],
+) -> X509Extension {
     let wide_svn = fixed_width_svn(svn);
     let asn1_fwids: Vec<&Fwid> = fwids.iter().map(|f| &f.fwid).collect();
 
@@ -586,7 +590,7 @@ pub fn make_rt_dice_tcb_info_ext(svn: u8, fwids: &[FwidParam]) -> X509Extension 
         index: None,
         fwids: Some(asn1::SequenceOfWriter::new(&asn1_fwids)),
         flags: None,
-        vendor_info: None,
+        vendor_info: Some(vendor_info),
         tcb_type: Some(b"CALIPTRA_2_X_RT_FIRMWARE_INFO"),
         flags_mask: None,
     };

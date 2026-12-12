@@ -11,8 +11,10 @@ Abstract:
     File contains X509 Certificate & CSR related utility functions
 
 --*/
+use caliptra_drivers::hand_off::ROM_CAP_SOFT_ARB_SVN;
 use caliptra_drivers::sha2_512_384::Sha2DigestOpTrait;
 use caliptra_drivers::*;
+pub use caliptra_x509::FwSvnInfo;
 use core::mem::size_of;
 use zerocopy::IntoBytes;
 
@@ -81,6 +83,21 @@ pub fn pcr_signing_mldsa87_pub_key_digest(
 pub fn ueid(soc_ifc: &SocIfc) -> CaliptraResult<[u8; 17]> {
     let ueid = soc_ifc.fuse_bank().ueid();
     Ok(ueid)
+}
+
+/// Build `FwSvnInfo` for `RT_Alias` `TcbInfo.vendorInfo` from ROM persistent data and fuses.
+pub fn fw_svn_info(soc_ifc: &SocIfc, persistent_data: &PersistentData) -> FwSvnInfo {
+    let rom = &persistent_data.rom;
+    let fw_soft_arb_svn = if rom.fht.has_rom_capability(ROM_CAP_SOFT_ARB_SVN) {
+        rom.data_vault.fw_soft_arb_svn() as u8
+    } else {
+        0
+    };
+    FwSvnInfo {
+        fw_min_svn: rom.data_vault.fw_min_svn() as u8,
+        fw_fuse_svn: soc_ifc.fuse_bank().fw_fuse_svn() as u8,
+        fw_soft_arb_svn,
+    }
 }
 
 /// Get public key bytes. Reverses the endianness of each dword in the public key.

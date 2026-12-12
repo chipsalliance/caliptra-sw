@@ -389,6 +389,7 @@ impl RtAliasLayer {
 
         let rt_tci: [u8; 48] = HandOff::rt_tci(env).into();
         let fw_svn = HandOff::fw_svn(env) as u8;
+        let vendor_info = x509::fw_svn_info(&env.soc_ifc, env.persistent_data.get()).to_bytes();
 
         // Certificate `To Be Signed` Parameters
         let params = RtAliasCertTbsEcc384Params {
@@ -403,6 +404,7 @@ impl RtAliasLayer {
             not_before,
             not_after,
             tcb_info_fw_svn: &fw_svn.to_be_bytes(),
+            tcb_info_vendor_info: &vendor_info,
             tcb_info_rt_tci: &rt_tci,
             // Are there any fields missing?
         };
@@ -470,6 +472,7 @@ impl RtAliasLayer {
 
         let rt_tci: [u8; 48] = HandOff::rt_tci(env).into();
         let fw_svn = HandOff::fw_svn(env) as u8;
+        let vendor_info = x509::fw_svn_info(&env.soc_ifc, env.persistent_data.get()).to_bytes();
 
         // Certificate `To Be Signed` Parameters
         let params = RtAliasCertTbsMlDsa87Params {
@@ -486,6 +489,7 @@ impl RtAliasLayer {
             not_before,
             not_after,
             tcb_info_fw_svn: &fw_svn.to_be_bytes(),
+            tcb_info_vendor_info: &vendor_info,
             tcb_info_rt_tci: &rt_tci,
         };
 
