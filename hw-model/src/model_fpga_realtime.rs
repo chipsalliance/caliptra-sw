@@ -141,6 +141,14 @@ pub struct ModelFpgaRealtime {
     openocd: Option<Child>,
 }
 
+/// Time between refills of the ITRNG FIFO. Once entropy_src requests data it takes one nibble
+/// every ITRNG_DIVISOR clock cycles, so the 8192 nibbles of the FIFO last 33 ms at 100 MHz.
+const ITRNG_REFILL_PERIOD: Duration = Duration::from_millis(10);
+
+/// Time to stay off the bus after triggering the AXI reset. The wrapper asserts the reset for
+/// a few microseconds after the trigger.
+const AXI_RESET_SETTLE_TIME: Duration = Duration::from_micros(100);
+
 impl ModelFpgaRealtime {
     fn realtime_thread_itrng_fn(
         wrapper: *mut u32,
@@ -190,8 +198,7 @@ impl ModelFpgaRealtime {
                     break;
                 }
             }
-            // 1 second * (20 MHz / (2^13 throttling counter)) / 8 nibbles per DW: 305 DW of data consumed in 1 second.
-            let end_time = Instant::now() + Duration::from_millis(1000);
+            let end_time = Instant::now() + ITRNG_REFILL_PERIOD;
             while !exit.load(Ordering::Relaxed) && Instant::now() < end_time {
                 thread::sleep(Duration::from_millis(1));
             }
@@ -235,8 +242,9 @@ impl ModelFpgaRealtime {
                     .read_volatile(),
             );
             val.set_axi_reset(1);
-            // wait a few clock cycles or we can crash the FPGA
-            std::thread::sleep(std::time::Duration::from_micros(1));
+            // The interconnect drops a bus access that reaches it during its reset, and the
+            // processor core that issued the access then waits forever.
+            std::thread::sleep(AXI_RESET_SETTLE_TIME);
         }
     }
 
@@ -489,30 +497,6 @@ impl HwModel for ModelFpgaRealtime {
         let realtime_thread_exit_flag2 = realtime_thread_exit_flag.clone();
 
         let desired_trng_mode = TrngMode::resolve(params.trng_mode);
-        let realtime_thread = match desired_trng_mode {
-            TrngMode::Internal => {
-                let realtime_thread_wrapper = SendPtr(wrapper);
-                Some(thread::spawn(move || {
-                    let wrapper = realtime_thread_wrapper;
-                    Self::realtime_thread_itrng_fn(
-                        wrapper.0,
-                        realtime_thread_exit_flag2,
-                        params.itrng_nibbles,
-                    )
-                }))
-            }
-            TrngMode::External => {
-                let realtime_thread_mmio = SendPtr(mmio);
-                Some(thread::spawn(move || {
-                    let mmio = realtime_thread_mmio;
-                    Self::realtime_thread_etrng_fn(
-                        mmio.0,
-                        realtime_thread_exit_flag2,
-                        params.etrng_responses,
-                    )
-                }))
-            }
-        };
 
         let mut m = Self {
             dev,
@@ -521,7 +505,7 @@ impl HwModel for ModelFpgaRealtime {
             output,
             fuses: params.fuses,
 
-            realtime_thread,
+            realtime_thread: None,
             realtime_thread_exit_flag,
 
             trng_mode: desired_trng_mode,
@@ -549,6 +533,32 @@ impl HwModel for ModelFpgaRealtime {
 
         println!("AXI reset");
         m.axi_reset();
+
+        // The TRNG thread accesses the bus, so it starts after the AXI reset.
+        m.realtime_thread = match desired_trng_mode {
+            TrngMode::Internal => {
+                let realtime_thread_wrapper = SendPtr(m.wrapper);
+                Some(thread::spawn(move || {
+                    let wrapper = realtime_thread_wrapper;
+                    Self::realtime_thread_itrng_fn(
+                        wrapper.0,
+                        realtime_thread_exit_flag2,
+                        params.itrng_nibbles,
+                    )
+                }))
+            }
+            TrngMode::External => {
+                let realtime_thread_mmio = SendPtr(m.mmio);
+                Some(thread::spawn(move || {
+                    let mmio = realtime_thread_mmio;
+                    Self::realtime_thread_etrng_fn(
+                        mmio.0,
+                        realtime_thread_exit_flag2,
+                        params.etrng_responses,
+                    )
+                }))
+            }
+        };
 
         // Set generic input wires.
         let input_wires = [(!params.uds_granularity_64 as u32) << 31, 0];
@@ -783,7 +793,9 @@ impl Drop for ModelFpgaRealtime {
         // TODO: Find a safer abstraction for UIO mappings.
         self.realtime_thread_exit_flag
             .store(true, Ordering::Relaxed);
-        self.realtime_thread.take().unwrap().join().unwrap();
+        if let Some(thread) = self.realtime_thread.take() {
+            thread.join().unwrap();
+        }
 
         // reset the AXI bus as we leave
         self.axi_reset();
