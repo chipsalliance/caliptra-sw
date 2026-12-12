@@ -13,6 +13,7 @@ use caliptra_common::mailbox_api::{
     GetFmcAliasMldsaCsrReq, GetLdevEcc384CertReq, GetLdevMldsa87CertReq, GetRtAliasEcc384CertReq,
     GetRtAliasMlDsa87CertReq,
 };
+use caliptra_common::x509::FwSvnInfo;
 use caliptra_common::RomBootStatus;
 use caliptra_drivers::{CaliptraError, InitDevIdCsrEnvelope};
 use caliptra_hw_model::{BootParams, HwModel, InitParams, SecurityState};
@@ -849,6 +850,17 @@ fn smoke_test() {
 
             let rt_alias_pubkey = rt_alias_cert.public_key().unwrap();
 
+            let expected_fw_soft_arb_svn = if matches!(
+                caliptra_builder::get_ci_rom_version(),
+                caliptra_builder::CiRomVersion::Rom2_1_0
+                    | caliptra_builder::CiRomVersion::Rom2_1_1
+                    | caliptra_builder::CiRomVersion::Rom2_1_2
+            ) {
+                0
+            } else {
+                7
+            };
+
             let rt_dice_tcb_info = DiceTcbInfo::find_single_in_cert(rt_alias_cert_der).unwrap();
             assert_eq!(
                 rt_dice_tcb_info,
@@ -864,6 +876,15 @@ fn smoke_test() {
                             .as_bytes()
                             .to_vec(),
                     },],
+                    vendor_info: Some(
+                        FwSvnInfo {
+                            fw_min_svn: 9,
+                            fw_fuse_svn: 7,
+                            fw_soft_arb_svn: expected_fw_soft_arb_svn,
+                        }
+                        .to_bytes()
+                        .to_vec()
+                    ),
                     ty: Some(b"CALIPTRA_2_X_RT_FIRMWARE_INFO".to_vec()),
                     ..Default::default()
                 }),
@@ -1069,6 +1090,15 @@ fn smoke_test() {
                             .as_bytes()
                             .to_vec(),
                     },],
+                    vendor_info: Some(
+                        FwSvnInfo {
+                            fw_min_svn: 9,
+                            fw_fuse_svn: 7,
+                            fw_soft_arb_svn: expected_fw_soft_arb_svn,
+                        }
+                        .to_bytes()
+                        .to_vec()
+                    ),
                     ty: Some(b"CALIPTRA_2_X_RT_FIRMWARE_INFO".to_vec()),
                     ..Default::default()
                 }),

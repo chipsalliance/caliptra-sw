@@ -23,13 +23,19 @@ mod tests {
 
     use super::*;
     use crate::test_util::tests::*;
-    use crate::{NotAfter, NotBefore};
+    use crate::{FwSvnInfo, NotAfter, NotBefore};
 
     #[test]
     fn test_cert_signing() {
         let subject_key = Ecc384AsymKey::default();
         let issuer_key = Ecc384AsymKey::default();
         let ec_key = issuer_key.priv_key().ec_key().unwrap();
+        let vendor_info = FwSvnInfo {
+            fw_min_svn: 0x05,
+            fw_fuse_svn: 0x03,
+            fw_soft_arb_svn: 0x07,
+        }
+        .to_bytes();
 
         let params = RtAliasCertTbsEcc384Params {
             serial_number: &[0xABu8; RtAliasCertTbsEcc384Params::SERIAL_NUMBER_LEN],
@@ -57,6 +63,7 @@ mod tests {
                 )
                 .unwrap(),
             tcb_info_fw_svn: &[0xE3],
+            tcb_info_vendor_info: &vendor_info,
             tcb_info_rt_tci: &[0xEFu8; RtAliasCertTbsEcc384Params::TCB_INFO_RT_TCI_LEN],
             not_before: &NotBefore::default().value,
             not_after: &NotAfter::default().value,
@@ -110,6 +117,12 @@ mod tests {
                 ..RtAliasCertTbsEcc384::TCB_INFO_FW_SVN_OFFSET
                     + RtAliasCertTbsEcc384::TCB_INFO_FW_SVN_LEN],
             params.tcb_info_fw_svn,
+        );
+        assert_eq!(
+            &cert.tbs()[RtAliasCertTbsEcc384::TCB_INFO_VENDOR_INFO_OFFSET
+                ..RtAliasCertTbsEcc384::TCB_INFO_VENDOR_INFO_OFFSET
+                    + RtAliasCertTbsEcc384::TCB_INFO_VENDOR_INFO_LEN],
+            params.tcb_info_vendor_info,
         );
         assert_eq!(
             &cert.tbs()[RtAliasCertTbsEcc384::TCB_INFO_RT_TCI_OFFSET

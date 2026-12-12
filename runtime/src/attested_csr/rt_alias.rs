@@ -24,12 +24,14 @@ pub fn generate_rt_alias_ecc_csr(
     let data_vault = &drivers.persistent_data.get().rom.data_vault;
     let rt_tci: [u8; 48] = data_vault.rt_tci().into();
     let fw_svn = data_vault.fw_svn() as u8;
+    let vendor_info = x509::fw_svn_info(&drivers.soc_ifc, drivers.persistent_data.get()).to_bytes();
 
     let params = RtAliasCsrTbsEcc384Params {
         public_key: &pub_key.to_der(),
         subject_sn: &subject_sn,
         ueid: &ueid,
         tcb_info_rt_tci: &rt_tci,
+        tcb_info_vendor_info: &vendor_info,
         tcb_info_fw_svn: &fw_svn.to_be_bytes(),
     };
 
@@ -73,6 +75,8 @@ pub fn generate_rt_alias_mldsa_csr(
         let data_vault = &drivers.persistent_data.get().rom.data_vault;
         let rt_tci: [u8; 48] = data_vault.rt_tci().into();
         let fw_svn = data_vault.fw_svn() as u8;
+        let vendor_info =
+            x509::fw_svn_info(&drivers.soc_ifc, drivers.persistent_data.get()).to_bytes();
         let pub_key_bytes: [u8; size_of::<Mldsa87PubKey>()] = pub_key.into();
 
         let params = RtAliasCsrTbsMlDsa87Params {
@@ -80,6 +84,7 @@ pub fn generate_rt_alias_mldsa_csr(
             subject_sn: &subject_sn,
             ueid: &ueid,
             tcb_info_rt_tci: &rt_tci,
+            tcb_info_vendor_info: &vendor_info,
             tcb_info_fw_svn: &fw_svn.to_be_bytes(),
         };
 

@@ -2126,6 +2126,16 @@ impl CaliptraError {
             0x000E00BC,
             "Runtime Error: SHA DMA range overlaps a protected AXI region"
         ),
+        (
+            RUNTIME_INVALID_SOFT_ARB_SVN,
+            0x000E00BD,
+            "Runtime Error: Requested soft anti-rollback SVN is invalid"
+        ),
+        (
+            RUNTIME_SOFT_ARB_SVN_DISABLED,
+            0x000E00BE,
+            "Runtime Error: Soft anti-rollback SVN is disabled"
+        ),
         // FMC Errors
         (FMC_GLOBAL_NMI, 0x000F0001, "FMC Error: Global NMI"),
         (

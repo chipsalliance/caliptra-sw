@@ -369,7 +369,7 @@ fn test_pcr_signing_keys_persist_across_warm_reset() {
 )))]
 mod fmc_key_lifecycle {
     use super::*;
-    use crate::common::run_rt_test_return_fw;
+    use crate::common::{run_rt_test_return_fw, warm_reset_when_idle};
     use crate::test_update_reset::update_fw;
     use caliptra_builder::{firmware::APP_WITH_UART, ImageOptions};
     use caliptra_common::RomBootStatus;
@@ -568,10 +568,7 @@ mod fmc_key_lifecycle {
 
         // Repeat recovery to ensure it never depends on a surviving FMC Alias private key.
         for _ in 0..2 {
-            while !model.boot_complete() {
-                model.step();
-            }
-            model.warm_reset_flow().unwrap();
+            warm_reset_when_idle(&mut model);
             wait_for_runtime(&mut model);
             assert_rt_key_state(&model, &retained);
         }

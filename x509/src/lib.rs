@@ -63,6 +63,50 @@ pub use ocp_lock_hpke_certs::{
 };
 use zeroize::Zeroize;
 
+/// Firmware SVN metadata encoded in `RT_Alias` `TcbInfo.vendorInfo`.
+#[repr(C)]
+#[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
+pub struct FwSvnInfo {
+    pub fw_min_svn: u8,
+    pub fw_fuse_svn: u8,
+    pub fw_soft_arb_svn: u8,
+}
+
+impl FwSvnInfo {
+    pub const fn to_bytes(self) -> [u8; 3] {
+        [self.fw_min_svn, self.fw_fuse_svn, self.fw_soft_arb_svn]
+    }
+
+    pub const fn from_bytes(bytes: [u8; 3]) -> Self {
+        Self {
+            fw_min_svn: bytes[0],
+            fw_fuse_svn: bytes[1],
+            fw_soft_arb_svn: bytes[2],
+        }
+    }
+}
+
+impl From<FwSvnInfo> for [u8; 3] {
+    fn from(info: FwSvnInfo) -> Self {
+        info.to_bytes()
+    }
+}
+
+impl From<[u8; 3]> for FwSvnInfo {
+    fn from(bytes: [u8; 3]) -> Self {
+        Self::from_bytes(bytes)
+    }
+}
+
+impl TryFrom<&[u8]> for FwSvnInfo {
+    type Error = core::array::TryFromSliceError;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        let bytes: [u8; 3] = bytes.try_into()?;
+        Ok(Self::from_bytes(bytes))
+    }
+}
+
 pub const NOT_BEFORE: &str = "20230101000000Z";
 pub const NOT_AFTER: &str = "99991231235959Z";
 
@@ -91,5 +135,27 @@ impl Default for NotAfter {
 
         nf.value.copy_from_slice(NOT_AFTER.as_bytes());
         nf
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FwSvnInfo;
+
+    #[test]
+    fn test_fw_svn_info_encoding() {
+        assert_eq!(core::mem::size_of::<FwSvnInfo>(), 3);
+
+        let info = FwSvnInfo {
+            fw_min_svn: 5,
+            fw_fuse_svn: 3,
+            fw_soft_arb_svn: 7,
+        };
+        let bytes = info.to_bytes();
+        assert_eq!(bytes, [5, 3, 7]);
+        assert_eq!(FwSvnInfo::from_bytes(bytes), info);
+        assert_eq!(FwSvnInfo::try_from(bytes.as_slice()).unwrap(), info);
+        assert!(FwSvnInfo::try_from(&[5, 3][..]).is_err());
+        assert!(FwSvnInfo::try_from(&[5, 3, 7, 0][..]).is_err());
     }
 }

@@ -34,6 +34,7 @@ mod tests {
     const TEST_UEID: &[u8] = &[0xAB; RtAliasCsrTbsMlDsa87::UEID_LEN];
     const TEST_RT_TCI: &[u8] = &[0xCD; RtAliasCsrTbsMlDsa87::TCB_INFO_RT_TCI_LEN];
     const TEST_FW_SVN: &[u8] = &[0x01];
+    const TEST_VENDOR_INFO: &[u8] = &[0x05, 0x03, 0x07];
 
     fn make_test_csr(subject_key: &MlDsa87AsymKey) -> RtAliasCsrTbsMlDsa87 {
         let params = RtAliasCsrTbsMlDsa87Params {
@@ -41,6 +42,7 @@ mod tests {
             subject_sn: &subject_key.hex_str().into_bytes().try_into().unwrap(),
             ueid: &TEST_UEID.try_into().unwrap(),
             tcb_info_rt_tci: &TEST_RT_TCI.try_into().unwrap(),
+            tcb_info_vendor_info: &TEST_VENDOR_INFO.try_into().unwrap(),
             tcb_info_fw_svn: &TEST_FW_SVN.try_into().unwrap(),
         };
 
@@ -85,6 +87,12 @@ mod tests {
                 ..RtAliasCsrTbsMlDsa87::TCB_INFO_RT_TCI_OFFSET
                     + RtAliasCsrTbsMlDsa87::TCB_INFO_RT_TCI_LEN],
             TEST_RT_TCI,
+        );
+        assert_eq!(
+            &csr.tbs()[RtAliasCsrTbsMlDsa87::TCB_INFO_VENDOR_INFO_OFFSET
+                ..RtAliasCsrTbsMlDsa87::TCB_INFO_VENDOR_INFO_OFFSET
+                    + RtAliasCsrTbsMlDsa87::TCB_INFO_VENDOR_INFO_LEN],
+            TEST_VENDOR_INFO,
         );
         assert_eq!(
             &csr.tbs()[RtAliasCsrTbsMlDsa87::TCB_INFO_FW_SVN_OFFSET

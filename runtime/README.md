@@ -40,6 +40,9 @@ v2.2 (development):
   authentication-error reporting.
 * Keep PCR0 through PCR5 [reserved](#extend_pcr), including hardware ICCM
   Current and Journey PCRs independently of Boot Flow Monitor enablement.
+* Add [INCREASE_FW_SOFT_ARB_SVN](#increase_fw_soft_arb_svn) for volatile
+  firmware soft anti-rollback SVN and encode 3-byte `FwSvnInfo` in
+  `RT_Alias` certificate and attested CSR `tcg-dice-TcbInfo.vendorInfo`.
 
 ## Spec Opens
 
@@ -723,6 +726,8 @@ Command Code: `0x4345_5252` ("CERR")
 | data\_size    | u32        | Length in bytes of the valid data in the data field.
 | data          | u8[...]    | DER-encoded Runtime alias ECC384 certificate.
 
+Starting in Caliptra 2.2, the certificate's `tcg-dice-TcbInfo` extension carries a 3-byte `vendorInfo` (`FwSvnInfo`) payload encoding `[fw_min_svn, fw_fuse_svn, fw_soft_arb_svn]`, where `fw_soft_arb_svn` is `0` when soft anti-rollback SVN is inactive or unsupported by ROM.
+
 ### GET\_RT\_ALIAS\_MLDSA87\_CERT
 
 Exposes a command to get a Runtime alias MLDSA87 certificate signed by the MLDSA87 FMC alias private key.
@@ -743,6 +748,8 @@ Command Code: `0x434D_4352` ("CMCR")
 | fips\_status  | u32        | Indicates if the command is FIPS approved or an error.
 | data\_size    | u32        | Length in bytes of the valid data in the data field.
 | data          | u8[...]    | DER-encoded Runtime alias MLDSA87 certificate.
+
+Starting in Caliptra 2.2, the certificate's `tcg-dice-TcbInfo` extension carries the same 3-byte `vendorInfo` (`FwSvnInfo`) payload (`[fw_min_svn, fw_fuse_svn, fw_soft_arb_svn]`) as `GET_RT_ALIAS_ECC384_CERT`.
 
 ### ECDSA384\_SIGNATURE\_VERIFY
 
@@ -3290,6 +3297,8 @@ Command Code: `0x4145_4352` ("AECR")
 | data\_size     | u32      | Length in bytes of the valid data in the data field.                      |
 | data          | u8[...]  | COSE Sign1 signed EAT token containing attested CSR (or keypair inventory when key_id = 0). |
 
+Starting in Caliptra 2.2, when `key_id` is `0x0000_0003` (`RT Alias`), the embedded CSR's `tcg-dice-TcbInfo` extension carries the 3-byte `vendorInfo` (`FwSvnInfo`) payload `[fw_min_svn, fw_fuse_svn, fw_soft_arb_svn]`.
+
 ### GET\_ATTESTED\_MLDSA87\_CSR
 
 Generates an attested MLDSA87 certificate signing request (CSR) in Entity Attestation Token (EAT) format as per the [OCP Device Identity Provisioning](https://opencomputeproject.github.io/Security/device-identity-provisioning/HEAD/) specification, signed by the `RT Alias` key for the requested Device Identity Key, or returns the keypair inventory discovery token when `key_id` is 0.
@@ -3311,6 +3320,8 @@ Command Code: `0x414D_4352` ("AMCR")
 | chksum        | u32      | Checksum over other output arguments, computed by Caliptra. Little endian. |
 | data\_size     | u32      | Length in bytes of the valid data in the data field.                      |
 | data          | u8[...]  | COSE Sign1 signed EAT token containing attested CSR (or keypair inventory when key_id = 0). |
+
+Starting in Caliptra 2.2, when `key_id` is `0x0000_0003` (`RT Alias`), the embedded CSR's `tcg-dice-TcbInfo` extension carries the same 3-byte `vendorInfo` (`FwSvnInfo`) payload (`[fw_min_svn, fw_fuse_svn, fw_soft_arb_svn]`) as `GET_ATTESTED_ECC384_CSR`.
 
 ### SIGN\_WITH\_EXPORTED\_ECDSA
 
@@ -3585,6 +3596,32 @@ ECC uses SHA2-384; ML-DSA uses SHA2-512.
 `PRODUCTION_AUTH_DEBUG_UNLOCK_TOKEN` returns no output arguments other than the mailbox
 response header.
 
+### INCREASE\_FW\_SOFT\_ARB\_SVN
+
+Available in Caliptra 2.2+. Increases the volatile firmware soft anti-rollback SVN floor (`fw_soft_arb_svn`) enforced by ROM across subsequent `FIRMWARE_LOAD` updates and warm resets until the next cold reset.
+
+Command Code: `0x5341_5242` ("SARB")
+
+**Important restrictions:**
+- This command is only available in the locality of the PL0 PAUSER.
+- This command is accepted only via the direct mailbox (not via `EXTERNAL_MAILBOX_CMD`).
+- Requires ROM support advertised via `ROM_CAP_SOFT_ARB_SVN`; otherwise Runtime returns `RUNTIME_UNIMPLEMENTED_COMMAND`.
+- Rejected with `RUNTIME_SOFT_ARB_SVN_DISABLED` when the device lifecycle is `Unprovisioned` or the `anti_rollback_disable` fuse is set.
+
+*Table: `INCREASE_FW_SOFT_ARB_SVN` input arguments*
+
+| **Name** | **Type** | **Description** |
+| -------- | -------- | --------------- |
+| chksum   | u32      | Checksum over other input arguments, computed by the caller. Little endian. |
+| svn      | u32      | Requested new soft anti-rollback SVN floor. Must satisfy `current_soft_arb_svn <= svn <= fw_svn`. |
+
+Behavior:
+- If `svn < current_soft_arb_svn` or `svn > fw_svn`, Runtime rejects the command with `RUNTIME_INVALID_SOFT_ARB_SVN`.
+- If `svn == current_soft_arb_svn`, Runtime completes the command as a no-op (`CMD_COMPLETE`) without triggering a reset.
+- If `svn > current_soft_arb_svn`, Runtime leaves the mailbox payload intact and triggers an impactless Update Reset so ROM validates and commits the new floor in protected persistent data, completes the mailbox transaction (`CMD_COMPLETE`), and hands off to FMC and Runtime. FMC re-derives the `RT_Alias` certificates with the updated `FwSvnInfo` while preserving Runtime PCRs and DPE state.
+
+`INCREASE_FW_SOFT_ARB_SVN` returns no output arguments.
+
 ## Checksum
 
 For every command except for FIRMWARE_LOAD, the request and response feature a checksum. This
@@ -3629,6 +3666,8 @@ receiving this command, Runtime Firmware does the following:
 
 1. Locks the mailbox to writes
 1. Invokes impactless reset
+
+(In Caliptra 2.2+, `INCREASE_FW_SOFT_ARB_SVN` also uses this impactless reset handoff when raising the volatile soft anti-rollback SVN floor.)
 
 After impactless reset is invoked, FMC loads the hash of the image
 from the verified Manifest into the necessary PCRs:

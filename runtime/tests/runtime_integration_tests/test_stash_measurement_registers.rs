@@ -1,6 +1,8 @@
 // Licensed under the Apache-2.0 license
 
-use crate::common::{default_rt_test_soc_manifest_measurements, run_rt_test, RuntimeTestArgs};
+use crate::common::{
+    default_rt_test_soc_manifest_measurements, run_rt_test, run_rt_test_return_fw, RuntimeTestArgs,
+};
 use caliptra_api::SocManager;
 use caliptra_api_types::{DeviceLifecycle, SecurityState};
 use caliptra_common::mailbox_api::{
@@ -250,4 +252,58 @@ fn test_soc_never_asserted_end_of_stash() {
         CaliptraError::RUNTIME_GLOBAL_WDT_EXPIRED.into(),
         MAX_WAIT_CYCLES,
     );
+}
+
+#[test]
+fn test_stash_measurement_bank_preserved_across_update_reset() {
+    let (mut model, image_bundle) = run_rt_test_return_fw(RuntimeTestArgs {
+        successful_reach_rt: false,
+        skip_assert_end_of_stash: true,
+        subsystem_mode: cfg!(feature = "fpga_subsystem"),
+        ..Default::default()
+    });
+
+    // SoC populates one slot and asserts end-of-stash on cold boot.
+    model
+        .write_stash_measurement_bank(0, MEASUREMENTS[0].as_bytes())
+        .unwrap();
+    model.assert_end_of_stash();
+
+    model.step_until(|m| {
+        m.soc_ifc().cptra_boot_status().read() == u32::from(RtBootStatus::RtReadyForCommands)
+    });
+    assert!(model.soc_ifc().stash_bank_status().read().cptra_lock());
+
+    let mut expected_pcr31 = initial_pcr31(&mut model);
+    let mut hasher = Sha384::new();
+    hasher.update(expected_pcr31);
+    hasher.update(MEASUREMENTS[0].measurement);
+    expected_pcr31.copy_from_slice(&hasher.finalize());
+
+    // Trigger an impactless Update Reset without re-asserting end-of-stash.
+    // Because cptra_lock persists across Update Reset, Runtime must skip the
+    // end-of-stash wait and reach RtReadyForCommands with PCR31 preserved.
+    let fw_image = image_bundle.to_bytes().unwrap();
+    model
+        .mailbox_execute(u32::from(CommandId::FIRMWARE_LOAD), &fw_image)
+        .unwrap();
+    model.step_until_ready_for_runtime();
+
+    assert!(model.soc_ifc().cptra_reset_reason().read().fw_upd_reset());
+    assert!(model.soc_ifc().stash_bank_status().read().cptra_lock());
+
+    let mut cmd = MailboxReq::QuotePcrsEcc384(QuotePcrsEcc384Req {
+        hdr: MailboxReqHeader { chksum: 0 },
+        nonce: [0u8; 32],
+    });
+    cmd.populate_chksum().unwrap();
+    let resp = model
+        .mailbox_execute(
+            u32::from(CommandId::QUOTE_PCRS_ECC384),
+            cmd.as_bytes().unwrap(),
+        )
+        .unwrap()
+        .expect("We should have received a response");
+    let resp = QuotePcrsEcc384Resp::read_from_bytes(resp.as_slice()).unwrap();
+    assert_eq!(resp.pcrs[31], expected_pcr31);
 }

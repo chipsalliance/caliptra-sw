@@ -337,6 +337,7 @@ pub fn print_fht(fht: &FirmwareHandoffTable) {
 
 impl FirmwareHandoffTable {
     /// Check a ROM capability only when its field is present and initialized.
+    #[inline(never)]
     pub fn has_rom_capability(&self, capability: u32) -> bool {
         self.fht_major_ver == FHT_MAJOR_VERSION
             && self.fht_minor_ver >= FHT_MINOR_VERSION_ROM_CAPABILITIES
