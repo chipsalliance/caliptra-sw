@@ -74,6 +74,12 @@ pub const MLKEM_SEED_SIZE: usize = 32;
 // We have 24 bits for the key ID.
 const MAX_KEY_ID: u32 = 0xffffff;
 
+/// Key usage of the raw shared secret output by `CM_ECDH_FINISH`. SP 800-56A Rev. 3
+/// Section 5.8 only allows a shared secret as input to a KDF, so only `CM_HKDF_EXTRACT`
+/// accepts it as input key material. It is not a `CmKeyUsage` value, so the key
+/// usage checks of all other commands reject it.
+const ECDH_SHARED_SECRET_KEY_USAGE: u8 = 1 << 7;
+
 bitfield! {
     #[derive(Clone, Copy)]
     pub struct SpdmFlags(u32);
@@ -1944,7 +1950,7 @@ impl Commands {
         let mut unencrypted_cmk = UnencryptedCmk {
             version: 1,
             length: raw_key.len() as u16,
-            key_usage: CmKeyUsage::Hmac as u32 as u8,
+            key_usage: ECDH_SHARED_SECRET_KEY_USAGE,
             id: [0u8; 3],
             usage_counter: 0,
             key_material: [0u8; CMK_MAX_KEY_SIZE_BITS / 8],
@@ -2146,7 +2152,27 @@ impl Commands {
             .map_err(|_| CaliptraError::RUNTIME_INTERNAL)?;
 
         let cm_hash_algorithm = CmHashAlgorithm::from(cmd.hash_algorithm);
-        let ikm = Self::decrypt_hmac_key(drivers, &cmd.ikm)?;
+
+        // Decrypt the input key material of `CM_HKDF_EXTRACT`. Besides HMAC keys,
+        // this is the only place that accepts the shared secret from `CM_ECDH_FINISH`.
+        // Extraction is the first step of the approved key derivation from it (SP 800-56C Rev. 2 Section 5).
+        let encrypted_cmk = EncryptedCmk::ref_from_bytes(&cmd.ikm.0[..])
+            .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+
+        let cmk = drivers.cryptographic_mailbox.decrypt_cmk(
+            &mut drivers.aes,
+            &mut drivers.trng,
+            encrypted_cmk,
+        )?;
+
+        let ikm = match (cmk.length, CmKeyUsage::from(cmk.key_usage as u32)) {
+            // A normal HMAC key of 32, 48 or 64 bytes (the same rule as decrypt_hmac_key)
+            (32 | 48 | 64, CmKeyUsage::Hmac) => Ok(cmk),
+            // A 48-byte key whose raw key-usage byte is 0x80: the ECDH shared secret.
+            (48, _) if cmk.key_usage == ECDH_SHARED_SECRET_KEY_USAGE => Ok(cmk),
+            _ => Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS),
+        }?;
+
         let salt = Self::decrypt_hmac_key(drivers, &cmd.salt)?;
 
         if !matches!(ikm.length, 32 | 48 | 64) {
@@ -3126,7 +3152,9 @@ fn axi_range_overlaps(start: u64, len: u64, base: u64, size: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{axi_range_overlaps, is_streamable_range};
+    use super::{
+        axi_range_overlaps, is_streamable_range, CmKeyUsage, ECDH_SHARED_SECRET_KEY_USAGE,
+    };
 
     const BASE: u64 = 0x3000_0000;
     const SIZE: u64 = 0x8_0000;
@@ -3164,5 +3192,15 @@ mod tests {
         let base = u64::MAX - 0xff;
         assert!(axi_range_overlaps(u64::MAX - 3, 4, base, 0x1000));
         assert!(!axi_range_overlaps(base - 4, 4, base, 0x1000));
+    }
+
+    // Commands only reject the ECDH shared secret because its key usage decodes to
+    // `Reserved`, which none of them accepts.
+    #[test]
+    fn test_ecdh_shared_secret_key_usage_is_not_a_cm_key_usage() {
+        assert_eq!(
+            CmKeyUsage::from(ECDH_SHARED_SECRET_KEY_USAGE as u32),
+            CmKeyUsage::Reserved
+        );
     }
 }

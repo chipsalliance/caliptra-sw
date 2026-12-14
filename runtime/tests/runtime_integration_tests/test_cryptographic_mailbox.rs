@@ -2587,6 +2587,144 @@ fn test_ecdh_finish_rejects_non_hmac_key_usage() {
     }
 }
 
+/// Sends the request built by `request` with a regular HMAC key, which must succeed, and with
+/// the ECDH shared secret, which must fail with `expected_error`.
+fn assert_shared_secret_rejected(
+    model: &mut DefaultHwModel,
+    hmac_key: &Cmk,
+    shared_secret: &Cmk,
+    expected_error: caliptra_drivers::CaliptraError,
+    request: impl Fn(&Cmk) -> MailboxReq,
+) {
+    let mut req = request(hmac_key);
+    req.populate_chksum().unwrap();
+    model
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .unwrap()
+        .expect("Should have gotten a response");
+
+    let mut req = request(shared_secret);
+    req.populate_chksum().unwrap();
+    let err = model
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .expect_err("Should have failed with the ECDH shared secret");
+    assert_error(model, expected_error, err);
+}
+
+// SP 800-56A Rev. 3 Section 5.8 only allows the shared secret as input to a key-derivation
+// method, so it is only accepted as the input key material of CM_HKDF_EXTRACT.
+#[test]
+fn test_ecdh_shared_secret_only_usable_as_hkdf_ikm() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let finish = ecdh_finish_req(&mut model, CmKeyUsage::Hmac);
+    let resp_bytes = model
+        .mailbox_execute(finish.cmd_code().into(), finish.as_bytes().unwrap())
+        .unwrap()
+        .expect("Should have gotten a response");
+    let shared_secret = CmEcdhFinishResp::read_from_bytes(resp_bytes.as_slice())
+        .unwrap()
+        .output;
+    let hmac_key = import_key(&mut model, &[0x42; 48], CmKeyUsage::Hmac);
+
+    assert_shared_secret_rejected(
+        &mut model,
+        &hmac_key,
+        &shared_secret,
+        caliptra_drivers::CaliptraError::CMB_HMAC_INVALID_KEY_USAGE,
+        |cmk| {
+            MailboxReq::CmHmac(CmHmacReq {
+                cmk: cmk.clone(),
+                hash_algorithm: CmHashAlgorithm::Sha384.into(),
+                ..Default::default()
+            })
+        },
+    );
+    assert_shared_secret_rejected(
+        &mut model,
+        &hmac_key,
+        &shared_secret,
+        caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
+        |cmk| {
+            MailboxReq::CmHmacKdfCounter(CmHmacKdfCounterReq {
+                kin: cmk.clone(),
+                hash_algorithm: CmHashAlgorithm::Sha384.into(),
+                key_usage: CmKeyUsage::Aes.into(),
+                key_size: 32,
+                ..Default::default()
+            })
+        },
+    );
+    assert_shared_secret_rejected(
+        &mut model,
+        &hmac_key,
+        &shared_secret,
+        caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
+        |cmk| {
+            MailboxReq::CmHkdfExpand(CmHkdfExpandReq {
+                prk: cmk.clone(),
+                hash_algorithm: CmHashAlgorithm::Sha384.into(),
+                key_usage: CmKeyUsage::Aes.into(),
+                key_size: 32,
+                ..Default::default()
+            })
+        },
+    );
+    assert_shared_secret_rejected(
+        &mut model,
+        &hmac_key,
+        &shared_secret,
+        caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
+        |cmk| {
+            MailboxReq::CmHkdfExtract(CmHkdfExtractReq {
+                ikm: hmac_key.clone(),
+                salt: cmk.clone(),
+                hash_algorithm: CmHashAlgorithm::Sha384.into(),
+                ..Default::default()
+            })
+        },
+    );
+    assert_shared_secret_rejected(
+        &mut model,
+        &hmac_key,
+        &shared_secret,
+        caliptra_drivers::CaliptraError::RUNTIME_CMB_INVALID_KEY_USAGE_AND_SIZE,
+        |cmk| {
+            MailboxReq::CmAesGcmSpdmEncryptInit(CmAesGcmSpdmEncryptInitReq {
+                cmk: cmk.clone(),
+                spdm_flags: 0x13,
+                ..Default::default()
+            })
+        },
+    );
+    assert_shared_secret_rejected(
+        &mut model,
+        &hmac_key,
+        &shared_secret,
+        caliptra_drivers::CaliptraError::RUNTIME_CMB_INVALID_KEY_USAGE_AND_SIZE,
+        |cmk| {
+            MailboxReq::CmAesGcmSpdmDecryptInit(CmAesGcmSpdmDecryptInitReq {
+                cmk: cmk.clone(),
+                spdm_flags: 0x13,
+                ..Default::default()
+            })
+        },
+    );
+
+    let mut delete = MailboxReq::CmDelete(CmDeleteReq {
+        hdr: MailboxReqHeader::default(),
+        cmk: shared_secret,
+    });
+    delete.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(u32::from(CommandId::CM_DELETE), delete.as_bytes().unwrap())
+        .unwrap()
+        .expect("Should have gotten a response");
+    let resp = MailboxRespHeader::ref_from_bytes(resp_bytes.as_slice()).unwrap();
+    assert_eq!(resp.fips_status, MailboxRespHeader::FIPS_STATUS_APPROVED);
+}
+
 // We can't do HMAC-SHA-512 on a 384-bit key in HW.
 #[test]
 fn test_hmac_cant_use_sha512_on_384_key() {

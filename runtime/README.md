@@ -166,6 +166,7 @@ Internally, the unecrypted CMKs have the following structure:
 | version       | 16       | CMK version. Currently always 1.       |
 | length        | 16       | how many bits of key material are used |
 | key usage     | 8        | represents which kind of key this is   |
+|               |          | 0x80 marks the shared secret output by `CM_ECDH_FINISH` |
 | id            | 24       | ID number                              |
 | usage counter | 64       | how many times this key has been used  |
 |               |          | This MAY only be tracked for AES keys  |
@@ -2152,7 +2153,7 @@ Command Code: `0x434D_4B43` ("CMKC")
 
 Implements HKDF-Extract as specified in [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html).
 
-The CMKs for IKM and salt must have been created for HMAC usage. The output will be tagged for HMAC usage.
+The salt CMK must have been created for HMAC usage. The IKM CMK must have been created for HMAC usage or be the shared secret output by `CM_ECDH_FINISH`. The output will be tagged for HMAC usage.
 
 Use CM_IMPORT to import non-secret (plaintext) salt or IKMs to use
 with HKDF-Extract after right-padding to 48 or 64 bytes with zeros.
@@ -2951,7 +2952,7 @@ The output CMK holds the raw shared secret, which must go through a key derivati
 * [NIST SP 800-56C Rev. 2, Section 5](https://doi.org/10.6028/NIST.SP.800-56Cr2) specifies the approved extraction-then-expansion method, of which HKDF ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html)) is a version.
 * [FIPS 140-3 Implementation Guidance, D.F](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf) requires the key derivation function of a key agreement scheme to comply with SP 800-56C or to be one of the protocol KDFs listed in IG 2.4.B, which includes the SPDM key schedule.
 
-The key usage MUST be HMAC; other key usages are rejected. Pass the output CMK to `CM_HKDF_EXTRACT` as the IKM, followed by `CM_HKDF_EXPAND`, to derive keys for other usages.
+Caliptra enforces this. The key usage MUST be HMAC, and the output CMK is only accepted as the IKM of `CM_HKDF_EXTRACT`. Its output is a regular HMAC key, from which `CM_HKDF_EXPAND` derives keys for other usages. Every other command that uses a key rejects the output CMK, including `CM_HMAC`, `CM_HKDF_EXPAND`, `CM_HMAC_KDF_COUNTER`, `CM_AES_GCM_SPDM_ENCRYPT_INIT`, `CM_AES_GCM_SPDM_DECRYPT_INIT` and the salt of `CM_HKDF_EXTRACT`. `CM_DELETE` accepts it.
 
 Command Code: `0x434D_4546` ("CMEF")
 
