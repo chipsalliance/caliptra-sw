@@ -1918,9 +1918,13 @@ impl Commands {
         let y: Array4x12 = y.into();
         let pub_key = Ecc384PubKey { x, y };
 
-        let key_usage: CmKeyUsage = cmd.key_usage.into();
-        if key_usage == CmKeyUsage::Reserved {
-            return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+        // The output is the raw shared secret, which may only be used as input to a
+        // key-derivation method. HMAC is the usage that callers pass on to CM_HKDF_EXTRACT;
+        // any other usage would make the shared secret an operational key.
+        match CmKeyUsage::from(cmd.key_usage) {
+            CmKeyUsage::Hmac => (),
+            CmKeyUsage::Reserved => Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?,
+            _ => Err(CaliptraError::RUNTIME_CMB_INVALID_KEY_USAGE_AND_SIZE)?,
         }
 
         let mut shared_key_out = Array4x12::default();
@@ -1936,24 +1940,16 @@ impl Commands {
             *x = x.swap_bytes();
         });
 
-        let key_len = match key_usage {
-            CmKeyUsage::Aes => 32,
-            _ => 48,
-        };
-        let raw_key = &shared_key_out.as_bytes()[..key_len];
+        let raw_key = shared_key_out.as_bytes();
         let mut unencrypted_cmk = UnencryptedCmk {
             version: 1,
-            length: key_len as u16,
-            key_usage: key_usage as u32 as u8,
-            id: if matches!(key_usage, CmKeyUsage::Aes) {
-                drivers.cryptographic_mailbox.add_counter()?
-            } else {
-                [0u8; 3]
-            },
+            length: raw_key.len() as u16,
+            key_usage: CmKeyUsage::Hmac as u32 as u8,
+            id: [0u8; 3],
             usage_counter: 0,
             key_material: [0u8; CMK_MAX_KEY_SIZE_BITS / 8],
         };
-        unencrypted_cmk.key_material[..key_len].copy_from_slice(raw_key);
+        unencrypted_cmk.key_material[..raw_key.len()].copy_from_slice(raw_key);
 
         let encrypted_cmk = drivers.cryptographic_mailbox.encrypt_cmk(
             &mut drivers.aes,
