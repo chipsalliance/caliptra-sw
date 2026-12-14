@@ -1102,6 +1102,18 @@ pub trait HwModel: SocManager {
     /// Step execution ahead one clock cycle.
     fn step(&mut self);
 
+    /// Total hardware clock cycles elapsed in the model, when supported by the
+    /// underlying backend (such as Verilator or FPGA).
+    fn hw_cycle_count(&mut self) -> Option<u64> {
+        None
+    }
+
+    /// Hardware clock cycles elapsed between reset deassertion (`cptra_rst_b`)
+    /// and `ready_for_fuses` assertion on the most recent reset, when supported.
+    fn ready_for_fuses_cycles(&self) -> Option<u64> {
+        None
+    }
+
     /// Any UART-ish output written by the microcontroller will be available here.
     fn output(&mut self) -> &mut Output;
 
