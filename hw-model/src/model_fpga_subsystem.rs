@@ -3110,13 +3110,7 @@ impl HwModel for ModelFpgaSubsystem {
                 .read()
                 .lock()
             {
-                valid_pausers.push(
-                    self.soc_ifc()
-                        .cptra_mbox_axi_user_lock()
-                        .at(i)
-                        .read()
-                        .into(),
-                );
+                valid_pausers.push(self.soc_ifc().cptra_mbox_valid_axi_user().at(i).read());
             }
         }
 

@@ -199,6 +199,9 @@ pub trait ImageVerificationEnv {
     // Get FW SVN fuse value
     fn fw_fuse_svn(&self) -> u32;
 
+    // Get FW soft anti-rollback SVN from data vault
+    fn fw_soft_arb_svn(&self) -> u32;
+
     // ICCM Range
     fn iccm_range(&self) -> Range<u32>;
 

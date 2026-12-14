@@ -13,11 +13,16 @@ use caliptra_builder::{
     },
     FwId, ImageOptions,
 };
-use caliptra_common::mailbox_api::{CommandId, ExternalMailboxCmdReq, MailboxReq};
+use caliptra_common::mailbox_api::{
+    CommandId, ExternalMailboxCmdReq, IncreaseFwSoftArbSvnReq, MailboxReq, MailboxReqHeader,
+};
 use caliptra_common::RomBootStatus::*;
 use caliptra_drivers::DataVault;
 use caliptra_error::CaliptraError;
-use caliptra_hw_model::{BootParams, Fuses, HwModel, InitParams};
+use caliptra_hw_model::{
+    BootParams, DefaultHwModel, DeviceLifecycle, Fuses, HwModel, InitParams, ModelError,
+    SecurityState,
+};
 use caliptra_image_crypto::OsslCrypto as Crypto;
 use caliptra_image_elf::ElfExecutable;
 use caliptra_image_fake_keys::VENDOR_CONFIG_KEY_0;
@@ -1068,4 +1073,410 @@ fn test_update_reset_fmc_load_addr_mismatch() {
         hw.mailbox_execute(0x1000_000C, &[]).unwrap();
         hw.step_until_exit_success().unwrap();
     }
+}
+
+fn build_increase_soft_arb_svn_req(svn: u32) -> IncreaseFwSoftArbSvnReq {
+    let mut req = IncreaseFwSoftArbSvnReq {
+        hdr: MailboxReqHeader { chksum: 0 },
+        svn,
+    };
+    req.hdr.chksum = caliptra_common::checksum::calc_checksum(
+        CommandId::INCREASE_FW_SOFT_ARB_SVN.into(),
+        &req.as_bytes()[4..],
+    );
+    req
+}
+
+fn read_data_vault(hw: &mut DefaultHwModel) -> DataVault {
+    let dv_bytes = hw.mailbox_execute(0x1000_0005, &[]).unwrap().unwrap();
+    DataVault::read_from_bytes(&dv_bytes).unwrap()
+}
+
+fn wait_for_fmc(hw: &mut DefaultHwModel) {
+    hw.step_until_or_timeout("Running Caliptra FMC", 30_000_000, |m| {
+        assert_eq!(m.soc_ifc().cptra_fw_error_fatal().read(), 0);
+        m.output().peek().contains("Running Caliptra FMC")
+    });
+}
+
+fn update_reset_cmd(
+    hw: &mut DefaultHwModel,
+    cmd: CommandId,
+    payload: &[u8],
+) -> Result<Option<Vec<u8>>, ModelError> {
+    hw.output().take(usize::MAX);
+    let res = hw.mailbox_execute(cmd.into(), payload);
+    wait_for_fmc(hw);
+    res
+}
+
+fn warm_reset_and_wait_for_fmc(hw: &mut DefaultHwModel) {
+    hw.output().take(usize::MAX);
+    hw.warm_reset_flow().unwrap();
+    wait_for_fmc(hw);
+}
+
+fn build_soft_arb_image(
+    pqc_key_type: FwVerificationPqcKeyType,
+    fw_svn: u32,
+    pl0_pauser: Option<u32>,
+) -> ImageBundle {
+    let mut vendor_config = VENDOR_CONFIG_KEY_0;
+    vendor_config.pl0_pauser = pl0_pauser;
+    caliptra_builder::build_and_sign_image(
+        &TEST_FMC_INTERACTIVE,
+        &APP_WITH_UART_FPGA,
+        ImageOptions {
+            vendor_config,
+            pqc_key_type,
+            fw_svn,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+fn boot_soft_arb_model(fuses: Fuses, image_bundle: &ImageBundle, axi_user: u32) -> DefaultHwModel {
+    let rom = caliptra_builder::build_firmware_rom(helpers::rom_from_env()).unwrap();
+    let security_state = *SecurityState::default().set_device_lifecycle(fuses.life_cycle);
+    let mut hw = caliptra_hw_model::new(
+        InitParams {
+            fuses,
+            rom: &rom,
+            security_state,
+            ..Default::default()
+        },
+        BootParams {
+            fw_image: Some(&image_bundle.to_bytes().unwrap()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    hw.set_axi_user(axi_user);
+    wait_for_fmc(&mut hw);
+    hw
+}
+
+#[test]
+fn test_update_reset_increase_fw_soft_arb_svn_lifecycle() {
+    let pqc_key_type = helpers::PQC_KEY_TYPE[0];
+    let img_svn5 = build_soft_arb_image(pqc_key_type, 5, Some(1));
+    let vendor_pk_hash = ImageGenerator::new(Crypto::default())
+        .vendor_pubkey_info_digest(&img_svn5.manifest.preamble)
+        .unwrap();
+    let fuses = Fuses {
+        life_cycle: DeviceLifecycle::Production,
+        anti_rollback_disable: false,
+        fw_svn: [0x1, 0, 0, 0], // fuse SVN = 1
+        vendor_pk_hash,
+        fuse_pqc_key_type: pqc_key_type as u32,
+        ..Default::default()
+    };
+
+    let mut hw = boot_soft_arb_model(fuses, &img_svn5, 1);
+
+    // Cold boot initializes fw_soft_arb_svn from fuse SVN and records pl0_pauser.
+    let dv = read_data_vault(&mut hw);
+    assert_eq!(dv.fw_soft_arb_svn(), 1);
+    assert_eq!(dv.fw_svn(), 5);
+    assert_eq!(dv.pl0_pauser(), 1);
+
+    // Set ready_for_runtime so we also verify Update Reset deasserts it (#8R).
+    hw.mailbox_execute(0x1000_0014, &[]).unwrap();
+    assert!(hw.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+
+    // Raise soft ARB SVN to 3 from PL0 PAUSER 1.
+    let req3 = build_increase_soft_arb_svn_req(3);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req3.as_bytes()
+        ),
+        Ok(None)
+    );
+    assert!(!hw.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+
+    let dv = read_data_vault(&mut hw);
+    assert_eq!(dv.fw_soft_arb_svn(), 3);
+    assert_eq!(dv.fw_svn(), 5);
+    assert_eq!(dv.pl0_pauser(), 1);
+
+    // Idempotent increase to the same SVN succeeds.
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req3.as_bytes()
+        ),
+        Ok(None)
+    );
+    assert_eq!(read_data_vault(&mut hw).fw_soft_arb_svn(), 3);
+
+    // Warm reset preserves fw_soft_arb_svn.
+    warm_reset_and_wait_for_fmc(&mut hw);
+    let dv = read_data_vault(&mut hw);
+    assert_eq!(dv.fw_soft_arb_svn(), 3);
+    assert_eq!(dv.pl0_pauser(), 1);
+
+    // FIRMWARE_LOAD rollback below soft ARB SVN (2 >= fuse 1, but 2 < soft ARB 3) is rejected.
+    let img_svn2 = build_soft_arb_image(pqc_key_type, 2, Some(1));
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::FIRMWARE_LOAD,
+            &img_svn2.to_bytes().unwrap()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_LESS_THAN_SOFT_ARB.into()
+        ))
+    );
+
+    // Failed pre-commit FIRMWARE_LOAD must not poison subsequent warm resets (#6).
+    warm_reset_and_wait_for_fmc(&mut hw);
+    assert_eq!(read_data_vault(&mut hw).fw_soft_arb_svn(), 3);
+
+    // Valid FIRMWARE_LOAD at SVN 4 (>= soft ARB 3) with updated PL0 PAUSER = 2 succeeds
+    // and updates PMP-locked pl0_pauser.
+    let img_svn4_pl0_2 = build_soft_arb_image(pqc_key_type, 4, Some(2));
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::FIRMWARE_LOAD,
+            &img_svn4_pl0_2.to_bytes().unwrap()
+        ),
+        Ok(None)
+    );
+    let dv = read_data_vault(&mut hw);
+    assert_eq!(dv.fw_svn(), 4);
+    assert_eq!(dv.fw_soft_arb_svn(), 3);
+    assert_eq!(dv.pl0_pauser(), 2);
+
+    // Old PL0 PAUSER (1) is now rejected; new PL0 PAUSER (2) can raise soft ARB SVN to 4.
+    let req4 = build_increase_soft_arb_svn_req(4);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req4.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::ROM_UPDATE_RESET_FLOW_INCORRECT_PAUSER_PRIVILEGE_LEVEL.into()
+        ))
+    );
+    hw.set_axi_user(2);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req4.as_bytes()
+        ),
+        Ok(None)
+    );
+    assert_eq!(read_data_vault(&mut hw).fw_soft_arb_svn(), 4);
+
+    hw.mailbox_execute(0x1000_000C, &[]).unwrap();
+    hw.step_until_exit_success().unwrap();
+}
+
+#[test]
+fn test_update_reset_increase_fw_soft_arb_svn_errors_and_warm_reset_recovery() {
+    let pqc_key_type = helpers::PQC_KEY_TYPE[0];
+    let img_svn5 = build_soft_arb_image(pqc_key_type, 5, Some(1));
+    let vendor_pk_hash = ImageGenerator::new(Crypto::default())
+        .vendor_pubkey_info_digest(&img_svn5.manifest.preamble)
+        .unwrap();
+    let fuses = Fuses {
+        life_cycle: DeviceLifecycle::Production,
+        anti_rollback_disable: false,
+        fw_svn: [0x1, 0, 0, 0], // fuse SVN = 1
+        vendor_pk_hash,
+        fuse_pqc_key_type: pqc_key_type as u32,
+        ..Default::default()
+    };
+
+    let mut hw = boot_soft_arb_model(fuses, &img_svn5, 1);
+
+    // Invalid checksum.
+    let mut bad_chksum = build_increase_soft_arb_svn_req(2);
+    bad_chksum.hdr.chksum ^= 1;
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            bad_chksum.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::FW_PROC_MAILBOX_INVALID_CHECKSUM.into()
+        ))
+    );
+
+    // Invalid request length (valid checksum, but missing svn field).
+    let short_req = MailboxReqHeader {
+        chksum: caliptra_common::checksum::calc_checksum(
+            CommandId::INCREASE_FW_SOFT_ARB_SVN.into(),
+            &[],
+        ),
+    };
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            short_req.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::FW_PROC_MAILBOX_INVALID_REQUEST_LENGTH.into()
+        ))
+    );
+
+    // Non-PL0 PAUSER rejected.
+    hw.set_axi_user(2);
+    let req3 = build_increase_soft_arb_svn_req(3);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req3.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::ROM_UPDATE_RESET_FLOW_INCORRECT_PAUSER_PRIVILEGE_LEVEL.into()
+        ))
+    );
+
+    // Raise to 3 with PL0 PAUSER, then reject decrease (< 3) and exceeding running fw_svn (> 5).
+    hw.set_axi_user(1);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req3.as_bytes()
+        ),
+        Ok(None)
+    );
+
+    let req2 = build_increase_soft_arb_svn_req(2);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req2.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::ROM_UPDATE_RESET_FLOW_INVALID_SOFT_ARB_SVN.into()
+        ))
+    );
+
+    let req6 = build_increase_soft_arb_svn_req(6);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req6.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::ROM_UPDATE_RESET_FLOW_INVALID_SOFT_ARB_SVN.into()
+        ))
+    );
+
+    // Failed INCREASE_FW_SOFT_ARB_SVN must leave warm reset working (#6) and preserve SVN 3.
+    warm_reset_and_wait_for_fmc(&mut hw);
+    assert_eq!(read_data_vault(&mut hw).fw_soft_arb_svn(), 3);
+
+    hw.mailbox_execute(0x1000_000C, &[]).unwrap();
+    hw.step_until_exit_success().unwrap();
+}
+
+#[test]
+fn test_update_reset_increase_fw_soft_arb_svn_disabled_and_no_pl0() {
+    let pqc_key_type = helpers::PQC_KEY_TYPE[0];
+    let img_pl0 = build_soft_arb_image(pqc_key_type, 5, Some(1));
+    let vendor_pk_hash = ImageGenerator::new(Crypto::default())
+        .vendor_pubkey_info_digest(&img_pl0.manifest.preamble)
+        .unwrap();
+
+    // Case 1: anti_rollback_disable = true -> fw_soft_arb_svn initialized to 0 and command rejected.
+    let mut hw = boot_soft_arb_model(
+        Fuses {
+            life_cycle: DeviceLifecycle::Production,
+            anti_rollback_disable: true,
+            fw_svn: [0x7, 0, 0, 0], // fuse SVN = 3, ignored when disabled
+            vendor_pk_hash,
+            fuse_pqc_key_type: pqc_key_type as u32,
+            ..Default::default()
+        },
+        &img_pl0,
+        1,
+    );
+    assert_eq!(read_data_vault(&mut hw).fw_soft_arb_svn(), 0);
+    let req0 = build_increase_soft_arb_svn_req(0);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req0.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::ROM_UPDATE_RESET_FLOW_SOFT_ARB_SVN_DISABLED.into()
+        ))
+    );
+    hw.mailbox_execute(0x1000_000C, &[]).unwrap();
+    hw.step_until_exit_success().unwrap();
+    drop(hw);
+
+    // Case 2: Unprovisioned lifecycle -> fw_soft_arb_svn initialized to 0 and command rejected.
+    let mut hw = boot_soft_arb_model(
+        Fuses {
+            life_cycle: DeviceLifecycle::Unprovisioned,
+            anti_rollback_disable: false,
+            fw_svn: [0x7, 0, 0, 0],
+            vendor_pk_hash,
+            fuse_pqc_key_type: pqc_key_type as u32,
+            ..Default::default()
+        },
+        &img_pl0,
+        1,
+    );
+    assert_eq!(read_data_vault(&mut hw).fw_soft_arb_svn(), 0);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req0.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::ROM_UPDATE_RESET_FLOW_SOFT_ARB_SVN_DISABLED.into()
+        ))
+    );
+    hw.mailbox_execute(0x1000_000C, &[]).unwrap();
+    hw.step_until_exit_success().unwrap();
+    drop(hw);
+
+    // Case 3: Manifest without IMAGE_FLAGS_PL0_PAUSER -> pl0_pauser == RESERVED_PAUSER and rejected.
+    let img_no_pl0 = build_soft_arb_image(pqc_key_type, 5, None);
+    let mut hw = boot_soft_arb_model(
+        Fuses {
+            life_cycle: DeviceLifecycle::Production,
+            anti_rollback_disable: false,
+            fw_svn: [0x1, 0, 0, 0],
+            vendor_pk_hash,
+            fuse_pqc_key_type: pqc_key_type as u32,
+            ..Default::default()
+        },
+        &img_no_pl0,
+        1,
+    );
+    assert_eq!(read_data_vault(&mut hw).pl0_pauser(), u32::MAX);
+    let req2 = build_increase_soft_arb_svn_req(2);
+    assert_eq!(
+        update_reset_cmd(
+            &mut hw,
+            CommandId::INCREASE_FW_SOFT_ARB_SVN,
+            req2.as_bytes()
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::ROM_UPDATE_RESET_FLOW_INCORRECT_PAUSER_PRIVILEGE_LEVEL.into()
+        ))
+    );
+    hw.mailbox_execute(0x1000_000C, &[]).unwrap();
+    hw.step_until_exit_success().unwrap();
 }
