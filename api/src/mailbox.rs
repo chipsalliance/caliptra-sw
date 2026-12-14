@@ -2840,9 +2840,50 @@ impl Request for AuthorizeAndStashReq {
 #[derive(Debug, Default, IntoBytes, FromBytes, Immutable, KnownLayout, PartialEq, Eq)]
 pub struct AuthorizeAndStashResp {
     pub hdr: MailboxRespHeader,
-    pub auth_req_result: u32,
+    pub auth_req_result: u32, // AuthorizeAndStashResult
 }
 impl Response for AuthorizeAndStashResp {}
+
+/// Values of `AuthorizeAndStashResp::auth_req_result`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorizeAndStashResult {
+    /// The entry for the FW ID in the vendor and owner collection
+    /// (`SET_AUTH_MANIFEST`) matches the image digest or has
+    /// `ignore_auth_check` set.
+    AuthorizedVendorOwner = 0xDEAD_C0DE,
+    /// The selected collection has no entry for the FW ID.
+    NotAuthorized = 0x2152_3F21,
+    /// The entry for the FW ID does not match the image digest.
+    HashMismatch = 0x8BFB_95CB,
+    /// The entry for the FW ID in the owner-only collection
+    /// (`SET_OWNER_AUTH_MANIFEST`) matches the image digest or has
+    /// `ignore_auth_check` set.
+    AuthorizedOwnerOnly = 0xC0DE_DEAD,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidAuthorizeAndStashResult;
+
+impl From<AuthorizeAndStashResult> for u32 {
+    fn from(val: AuthorizeAndStashResult) -> Self {
+        val as u32
+    }
+}
+
+impl TryFrom<u32> for AuthorizeAndStashResult {
+    type Error = InvalidAuthorizeAndStashResult;
+
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0xDEAD_C0DE => Ok(Self::AuthorizedVendorOwner),
+            0x2152_3F21 => Ok(Self::NotAuthorized),
+            0x8BFB_95CB => Ok(Self::HashMismatch),
+            0xC0DE_DEAD => Ok(Self::AuthorizedOwnerOnly),
+            _ => Err(InvalidAuthorizeAndStashResult),
+        }
+    }
+}
 
 // MANUF_DEBUG_UNLOCK_REQ_TOKEN
 #[repr(C)]
@@ -6235,6 +6276,25 @@ mod tests {
         assert_eq!(
             AuthManifestSource::from_flags(3 << 1),
             Err(InvalidAuthManifestSource)
+        );
+    }
+
+    #[test]
+    fn test_authorize_and_stash_result_round_trip() {
+        for result in [
+            AuthorizeAndStashResult::AuthorizedVendorOwner,
+            AuthorizeAndStashResult::NotAuthorized,
+            AuthorizeAndStashResult::HashMismatch,
+            AuthorizeAndStashResult::AuthorizedOwnerOnly,
+        ] {
+            assert_eq!(
+                AuthorizeAndStashResult::try_from(u32::from(result)),
+                Ok(result)
+            );
+        }
+        assert_eq!(
+            AuthorizeAndStashResult::try_from(0),
+            Err(InvalidAuthorizeAndStashResult)
         );
     }
 
