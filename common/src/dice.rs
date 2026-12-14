@@ -18,8 +18,61 @@ use caliptra_drivers::{
     Ecc384Signature, Mldsa87Signature, PersistentData, Sha2_512_384, SocIfc,
 };
 use caliptra_x509::{Ecdsa384CertBuilder, Ecdsa384Signature, MlDsa87CertBuilder};
+use core::mem::offset_of;
+use zerocopy::{little_endian::U32, FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::hmac_cm::mutrefbytes;
+
+/// `vendorInfo` format version (`major[7:4] | minor[3:0]`; `0x10` = v1.0 for Caliptra 2.2).
+pub const FUSE_INFO_VENDOR_INFO_VERSION: u8 = 0x10;
+
+// For both owner and vendor TCB info, `fwids[0]` covers all measured fields.
+// `vendorInfo` exposes only security-critical state that can change or ratchet
+// in the field so certificate-only verifiers can check it directly:
+// - Owner: anti-rollback policy, key revocations, and SVN floors.
+// - Vendor: debug lock state and active ECC and PQC key indices.
+
+/// Raw `TcbInfo.vendorInfo` payload for `CALIPTRA_2_X_FUSE_OWNER_INFO` (10 bytes, LE).
+#[repr(C)]
+#[derive(
+    IntoBytes, FromBytes, Immutable, KnownLayout, Unaligned, Debug, Clone, Copy, PartialEq, Eq,
+)]
+pub struct FuseOwnerInfo {
+    pub version: u8,
+    pub anti_rollback_disable: u8,
+    pub vendor_ecc_pub_key_revocation: u8,
+    pub vendor_lms_pub_key_revocation: U32,
+    pub vendor_mldsa_pub_key_revocation: u8,
+    pub fw_fuse_svn: u8,
+    pub soc_manifest_min_svn: u8,
+}
+
+impl FuseOwnerInfo {
+    pub fn as_array(&self) -> &[u8; 10] {
+        zerocopy::transmute_ref!(self)
+    }
+}
+
+/// Raw `TcbInfo.vendorInfo` payload for `CALIPTRA_2_X_FUSE_VENDOR_INFO` (4 bytes, LE).
+#[repr(C)]
+#[derive(
+    IntoBytes, FromBytes, Immutable, KnownLayout, Unaligned, Debug, Clone, Copy, PartialEq, Eq,
+)]
+pub struct FuseVendorInfo {
+    pub version: u8,
+    pub debug_locked: u8,
+    pub vendor_ecc_pk_index: u8,
+    pub vendor_pqc_pk_index: u8,
+}
+
+impl FuseVendorInfo {
+    pub fn as_array(&self) -> &[u8; 4] {
+        zerocopy::transmute_ref!(self)
+    }
+}
+
+const _: () = assert!(core::mem::size_of::<FuseOwnerInfo>() == 10);
+const _: () = assert!(core::mem::size_of::<FuseVendorInfo>() == 4);
 
 /// Return the LDevId ECC cert signature
 ///
@@ -185,6 +238,39 @@ pub fn copy_ldevid_mldsa87_cert(
         .map_err(|_| CaliptraError::GET_LDEVID_CERT_FAILED)
 }
 
+/// Build raw `vendorInfo` payload for `CALIPTRA_2_X_FUSE_OWNER_INFO`.
+#[inline(never)]
+pub fn gen_fmc_alias_owner_vendor_info(soc_ifc: &SocIfc) -> CaliptraResult<FuseOwnerInfo> {
+    let (soc_manifest_min_svn, _) = soc_ifc.fuse_bank().soc_manifest_svn_measurement()?;
+    Ok(FuseOwnerInfo {
+        version: FUSE_INFO_VENDOR_INFO_VERSION,
+        anti_rollback_disable: soc_ifc.fuse_bank().anti_rollback_disable() as u8,
+        vendor_ecc_pub_key_revocation: soc_ifc.fuse_bank().vendor_ecc_pub_key_revocation().bits()
+            as u8,
+        vendor_lms_pub_key_revocation: U32::new(
+            soc_ifc.fuse_bank().vendor_lms_pub_key_revocation(),
+        ),
+        vendor_mldsa_pub_key_revocation: soc_ifc.fuse_bank().vendor_mldsa_pub_key_revocation()
+            as u8,
+        fw_fuse_svn: soc_ifc.fuse_bank().fw_fuse_svn() as u8,
+        soc_manifest_min_svn,
+    })
+}
+
+/// Build raw `vendorInfo` payload for `CALIPTRA_2_X_FUSE_VENDOR_INFO`.
+#[inline(never)]
+pub fn gen_fmc_alias_vendor_vendor_info(
+    soc_ifc: &SocIfc,
+    data_vault: &DataVault,
+) -> FuseVendorInfo {
+    FuseVendorInfo {
+        version: FUSE_INFO_VENDOR_INFO_VERSION,
+        debug_locked: soc_ifc.debug_locked() as u8,
+        vendor_ecc_pk_index: data_vault.vendor_ecc_pk_index() as u8,
+        vendor_pqc_pk_index: data_vault.vendor_pqc_pk_index() as u8,
+    }
+}
+
 /// Hash owner device info for FMC Alias Cert and CSR
 ///
 /// # Arguments
@@ -200,8 +286,8 @@ pub fn gen_fmc_alias_owner_device_info_hash(
     data_vault: &DataVault,
     sha2_512_384: &mut Sha2_512_384,
 ) -> CaliptraResult<[u8; 48]> {
-    let (soc_manifest_min_svn, soc_manifest_max_svn) =
-        soc_ifc.fuse_bank().soc_manifest_svn_measurement()?;
+    let (_, soc_manifest_max_svn) = soc_ifc.fuse_bank().soc_manifest_svn_measurement()?;
+    let owner_vendor_info = gen_fmc_alias_owner_vendor_info(soc_ifc)?;
     // NOTE: The contents of this TCB info and FMC PCR info must stay in sync.
     //       Ordering and grouping is irrelevant but both must contain the same info
 
@@ -221,23 +307,11 @@ pub fn gen_fmc_alias_owner_device_info_hash(
         soc_ifc.fuse_bank().owner_pub_key_hash() != Array4x12::default();
 
     hasher.update(&<[u8; 48]>::from(data_vault.owner_pk_hash()))?;
-    hasher.update(&[
-        owner_pub_keys_digest_in_fuses as u8,
-        soc_ifc.fuse_bank().anti_rollback_disable() as u8,
-        soc_ifc.fuse_bank().vendor_ecc_pub_key_revocation().bits() as u8,
-    ])?;
-    hasher.update(
-        &soc_ifc
-            .fuse_bank()
-            .vendor_lms_pub_key_revocation()
-            .to_le_bytes(),
-    )?;
-    hasher.update(&[
-        soc_ifc.fuse_bank().vendor_mldsa_pub_key_revocation() as u8,
-        soc_ifc.fuse_bank().fw_fuse_svn() as u8,
-        soc_manifest_min_svn,
-        soc_manifest_max_svn,
-    ])?;
+    hasher.update(&[owner_pub_keys_digest_in_fuses as u8])?;
+    // The FWID omits the vendorInfo version and appends the maximum SVN.
+    let start = offset_of!(FuseOwnerInfo, anti_rollback_disable);
+    hasher.update(&owner_vendor_info.as_bytes()[start..])?;
+    hasher.update(&[soc_manifest_max_svn])?;
     hasher.finalize(&mut fuse_owner_info_digest)?;
 
     Ok(fuse_owner_info_digest.into())
@@ -302,4 +376,39 @@ pub fn gen_fmc_alias_vendor_device_info_hash(
     hasher.finalize(&mut fuse_vendor_info_digest)?;
 
     Ok(fuse_vendor_info_digest.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_fuse_vendor_info_encoding() {
+        let owner = FuseOwnerInfo {
+            version: FUSE_INFO_VENDOR_INFO_VERSION,
+            anti_rollback_disable: 1,
+            vendor_ecc_pub_key_revocation: 0x05,
+            vendor_lms_pub_key_revocation: U32::new(0x1122_3344),
+            vendor_mldsa_pub_key_revocation: 0x0A,
+            fw_fuse_svn: 7,
+            soc_manifest_min_svn: 3,
+        };
+        assert_eq!(
+            owner.as_array(),
+            &[0x10, 0x01, 0x05, 0x44, 0x33, 0x22, 0x11, 0x0A, 0x07, 0x03]
+        );
+        assert_eq!(FuseOwnerInfo::read_from_bytes(owner.as_array()), Ok(owner));
+
+        let vendor = FuseVendorInfo {
+            version: FUSE_INFO_VENDOR_INFO_VERSION,
+            debug_locked: 1,
+            vendor_ecc_pk_index: 2,
+            vendor_pqc_pk_index: 3,
+        };
+        assert_eq!(vendor.as_array(), &[0x10, 0x01, 0x02, 0x03]);
+        assert_eq!(
+            FuseVendorInfo::read_from_bytes(vendor.as_array()),
+            Ok(vendor)
+        );
+    }
 }

@@ -173,6 +173,7 @@ pub fn log_pcr(
         return Err(CaliptraError::ROM_GLOBAL_PCR_LOG_UNSUPPORTED_DATA_LENGTH);
     };
     dest_data.copy_from_slice(data);
+    pcr_log_entry.data_len = data.len() as u16;
 
     fht.pcr_log_index += 1;
     *dst = pcr_log_entry;

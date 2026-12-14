@@ -133,8 +133,8 @@ fn test_fht_info() {
         let data = hw.mailbox_execute(TEST_CMD_READ_FHT, &[]).unwrap().unwrap();
         let fht = FirmwareHandoffTable::try_ref_from_bytes(data.as_bytes()).unwrap();
         assert_eq!(fht.ecc_ldevid_tbs_size, 595);
-        // The signed PCR public-key binding adds 66 bytes to the FMC Alias TBS.
-        assert_eq!(fht.ecc_fmcalias_tbs_size, 984);
+        // The signed PCR public-key binding (+66 B) and DiceTcbInfo vendorInfo (+18 B).
+        assert_eq!(fht.ecc_fmcalias_tbs_size, 1002);
         assert_ne!(fht.mldsa_ldevid_tbs_size, 0);
         assert_ne!(fht.mldsa_fmcalias_tbs_size, 0);
     }
@@ -312,8 +312,9 @@ fn check_pcr_log_entry(
     let (entry, _) = PcrLogEntry::read_from_prefix(pcr_entry_arr[offset..].as_bytes()).unwrap();
 
     assert_eq!(entry.id, entry_id as u16);
+    assert_eq!(entry.data_len as usize, pcr_data.len());
     assert_eq!(entry.pcr_ids, pcr_ids);
-    assert_eq!(entry.measured_data(), pcr_data);
+    assert_eq!(entry.measured_data().unwrap(), pcr_data);
 }
 
 // Computes the PCR from the log.
@@ -337,7 +338,7 @@ fn hash_pcr_log_entries(initial_pcr: &[u8; 48], pcr_entry_arr: &[u8], pcr_id: Pc
 
         let mut hasher = Hasher::new(MessageDigest::sha384()).unwrap();
         hasher.update(&pcr).unwrap();
-        hasher.update(entry.measured_data()).unwrap();
+        hasher.update(entry.measured_data().unwrap()).unwrap();
         let digest: &[u8] = &hasher.finish().unwrap();
 
         pcr.copy_from_slice(digest);

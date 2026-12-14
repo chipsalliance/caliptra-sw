@@ -37,6 +37,16 @@ use caliptra_x509::{
 };
 use zeroize::Zeroize;
 
+struct FmcCertCommonClaims {
+    ueid: [u8; 17],
+    svn: [u8; 1],
+    fmc_tci: [u8; 48],
+    owner_device_info_hash: [u8; 48],
+    vendor_device_info_hash: [u8; 48],
+    owner_vendor_info: dice::FuseOwnerInfo,
+    vendor_vendor_info: dice::FuseVendorInfo,
+}
+
 #[derive(Default)]
 pub struct FmcAliasLayer {}
 
@@ -128,10 +138,31 @@ impl FmcAliasLayer {
 
         // Include each PCR-key binding in the corresponding LDevID-signed FMC Alias certificate.
         let result: CaliptraResult<()> = (|| {
+            let data_vault = &env.persistent_data.get().rom.data_vault;
+            let soc_ifc = &env.soc_ifc;
+            let sha2_512_384 = &mut env.sha2_512_384;
+            let shared = FmcCertCommonClaims {
+                ueid: x509::ueid(soc_ifc)?,
+                svn: (data_vault.cold_boot_fw_svn() as u8).to_be_bytes(),
+                fmc_tci: (&data_vault.fmc_tci()).into(),
+                owner_device_info_hash: dice::gen_fmc_alias_owner_device_info_hash(
+                    soc_ifc,
+                    data_vault,
+                    sha2_512_384,
+                )?,
+                vendor_device_info_hash: dice::gen_fmc_alias_vendor_device_info_hash(
+                    soc_ifc,
+                    data_vault,
+                    sha2_512_384,
+                )?,
+                owner_vendor_info: dice::gen_fmc_alias_owner_vendor_info(soc_ifc)?,
+                vendor_vendor_info: dice::gen_fmc_alias_vendor_vendor_info(soc_ifc, data_vault),
+            };
             Self::generate_cert_sig_ecc(
                 env,
                 input,
                 &output,
+                &shared,
                 &pcr_signing_ecc_key_digest,
                 fw_proc_info,
             )?;
@@ -139,6 +170,7 @@ impl FmcAliasLayer {
                 env,
                 input,
                 &output,
+                &shared,
                 &pcr_signing_mldsa_key_digest,
                 fw_proc_info,
             )?;
@@ -240,39 +272,34 @@ impl FmcAliasLayer {
     /// * `env`    - ROM Environment
     /// * `input`  - DICE Input
     /// * `output` - DICE Output
+    #[inline(never)]
     fn generate_cert_sig_ecc(
         env: &mut RomEnv,
         input: &DiceInput,
         output: &DiceOutput,
+        shared: &FmcCertCommonClaims,
         pcr_signing_key_digest: &[u8; 48],
         fw_proc_info: &FwProcInfo,
     ) -> CaliptraResult<()> {
         let auth_priv_key = input.ecc_auth_key_pair.priv_key;
         let auth_pub_key = &input.ecc_auth_key_pair.pub_key;
         let pub_key = &output.ecc_subj_key_pair.pub_key;
-        let data_vault = &env.persistent_data.get().rom.data_vault;
-        let soc_ifc: &caliptra_drivers::SocIfc = &env.soc_ifc;
-        let sha2_512_384 = &mut env.sha2_512_384;
-
-        let svn = data_vault.cold_boot_fw_svn() as u8;
-        let owner_device_info_hash =
-            dice::gen_fmc_alias_owner_device_info_hash(soc_ifc, data_vault, sha2_512_384)?;
-        let vendor_device_info_hash =
-            dice::gen_fmc_alias_vendor_device_info_hash(soc_ifc, data_vault, sha2_512_384)?;
 
         // Certificate `To Be Signed` Parameters
         let params = FmcAliasCertTbsEcc384Params {
-            ueid: &x509::ueid(soc_ifc)?,
+            ueid: &shared.ueid,
             subject_sn: &output.ecc_subj_sn,
             subject_key_id: &output.ecc_subj_key_id,
             issuer_sn: input.ecc_auth_sn,
             authority_key_id: input.ecc_auth_key_id,
             serial_number: &x509::ecc_cert_sn(&mut env.sha256, pub_key)?,
             public_key: &pub_key.to_der(),
-            tcb_info_fmc_tci: &(&data_vault.fmc_tci()).into(),
-            tcb_info_owner_device_info_hash: &owner_device_info_hash,
-            tcb_info_vendor_device_info_hash: &vendor_device_info_hash,
-            tcb_info_fw_svn: &svn.to_be_bytes(),
+            tcb_info_fmc_tci: &shared.fmc_tci,
+            tcb_info_owner_device_info_hash: &shared.owner_device_info_hash,
+            tcb_info_vendor_device_info_hash: &shared.vendor_device_info_hash,
+            tcb_info_owner_vendor_info: shared.owner_vendor_info.as_array(),
+            tcb_info_vendor_vendor_info: shared.vendor_vendor_info.as_array(),
+            tcb_info_fw_svn: &shared.svn,
             pcr_signing_key_digest,
             not_before: &fw_proc_info.fmc_cert_valid_not_before.value,
             not_after: &fw_proc_info.fmc_cert_valid_not_after.value,
@@ -323,39 +350,34 @@ impl FmcAliasLayer {
     /// * `env`    - ROM Environment
     /// * `input`  - DICE Input
     /// * `output` - DICE Output
+    #[inline(never)]
     fn generate_cert_sig_mldsa(
         env: &mut RomEnv,
         input: &DiceInput,
         output: &DiceOutput,
+        shared: &FmcCertCommonClaims,
         pcr_signing_key_digest: &[u8; 48],
         fw_proc_info: &FwProcInfo,
     ) -> CaliptraResult<()> {
         let auth_priv_key = input.mldsa_auth_key_pair.key_pair_seed;
         let auth_pub_key = &input.mldsa_auth_key_pair.pub_key;
         let pub_key = output.mldsa_subj_key_pair.pub_key;
-        let data_vault = &env.persistent_data.get().rom.data_vault;
-        let soc_ifc = &env.soc_ifc;
-        let sha2_512_384 = &mut env.sha2_512_384;
-
-        let svn = data_vault.cold_boot_fw_svn() as u8;
-        let owner_device_info_hash =
-            dice::gen_fmc_alias_owner_device_info_hash(soc_ifc, data_vault, sha2_512_384)?;
-        let vendor_device_info_hash =
-            dice::gen_fmc_alias_vendor_device_info_hash(soc_ifc, data_vault, sha2_512_384)?;
 
         // Certificate `To Be Signed` Parameters
         let params = FmcAliasCertTbsMlDsa87Params {
-            ueid: &x509::ueid(soc_ifc)?,
+            ueid: &shared.ueid,
             subject_sn: &output.mldsa_subj_sn,
             subject_key_id: &output.mldsa_subj_key_id,
             issuer_sn: input.mldsa_auth_sn,
             authority_key_id: input.mldsa_auth_key_id,
             serial_number: &x509::mldsa_cert_sn(&mut env.sha256, &pub_key)?,
             public_key: &pub_key.into(),
-            tcb_info_fmc_tci: &(&data_vault.fmc_tci()).into(),
-            tcb_info_owner_device_info_hash: &owner_device_info_hash,
-            tcb_info_vendor_device_info_hash: &vendor_device_info_hash,
-            tcb_info_fw_svn: &svn.to_be_bytes(),
+            tcb_info_fmc_tci: &shared.fmc_tci,
+            tcb_info_owner_device_info_hash: &shared.owner_device_info_hash,
+            tcb_info_vendor_device_info_hash: &shared.vendor_device_info_hash,
+            tcb_info_owner_vendor_info: shared.owner_vendor_info.as_array(),
+            tcb_info_vendor_vendor_info: shared.vendor_vendor_info.as_array(),
+            tcb_info_fw_svn: &shared.svn,
             pcr_signing_key_digest,
             not_before: &fw_proc_info.fmc_cert_valid_not_before.value,
             not_after: &fw_proc_info.fmc_cert_valid_not_after.value,

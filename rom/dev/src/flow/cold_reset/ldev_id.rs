@@ -53,18 +53,6 @@ impl LocalDevIdLayer {
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     pub fn derive(env: &mut RomEnv, input: &DiceInput) -> CaliptraResult<DiceOutput> {
         cprintln!("[ldev] ++");
-        cprintln!("[ldev] CDI.KEYID = {}", KEY_ID_ROM_FMC_CDI as u8);
-        cprintln!(
-            "[ldev] ECC SUBJECT.KEYID = {}, MLDSA SUBJECT.KEYID = {}",
-            KEY_ID_LDEVID_ECDSA_PRIV_KEY as u8,
-            KEY_ID_LDEVID_MLDSA_KEYPAIR_SEED as u8,
-        );
-        cprintln!(
-            "[ldev] ECC AUTHORITY.KEYID = {}, MLDSA AUTHORITY.KEYID = {}",
-            input.ecc_auth_key_pair.priv_key as u8,
-            input.mldsa_auth_key_pair.key_pair_seed as u8,
-        );
-        cprintln!("[ldev] FE.KEYID = {}", KEY_ID_FE as u8);
 
         // Derive the stable identity root IDevID key
         Self::derive_stable_identity_root_idev(env, KEY_ID_ROM_FMC_CDI, KEY_ID_STABLE_IDEV)?;
@@ -152,7 +140,7 @@ impl LocalDevIdLayer {
                 .set_hmac_key_en(),
         )?;
 
-        cprintln!("[ldev] Erasing FE.KEYID = {}", fe as u8);
+        cprintln!("[ldev] Erasing FE");
         env.key_vault.erase_key(fe)?;
         report_boot_status(LDevIdCdiDerivationComplete.into());
         Ok(())

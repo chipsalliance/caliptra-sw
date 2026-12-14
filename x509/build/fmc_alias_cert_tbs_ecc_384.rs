@@ -22,6 +22,8 @@ pub struct FmcAliasCertTbsEcc384Params<'a> {
     pub ueid: &'a [u8; 17usize],
     pub not_before: &'a [u8; 15usize],
     pub not_after: &'a [u8; 15usize],
+    pub tcb_info_owner_vendor_info: &'a [u8; 10usize],
+    pub tcb_info_vendor_vendor_info: &'a [u8; 4usize],
     pub tcb_info_fw_svn: &'a [u8; 1usize],
 }
 impl FmcAliasCertTbsEcc384Params<'_> {
@@ -38,6 +40,8 @@ impl FmcAliasCertTbsEcc384Params<'_> {
     pub const UEID_LEN: usize = 17usize;
     pub const NOT_BEFORE_LEN: usize = 15usize;
     pub const NOT_AFTER_LEN: usize = 15usize;
+    pub const TCB_INFO_OWNER_VENDOR_INFO_LEN: usize = 10usize;
+    pub const TCB_INFO_VENDOR_VENDOR_INFO_LEN: usize = 4usize;
     pub const TCB_INFO_FW_SVN_LEN: usize = 1usize;
 }
 pub struct FmcAliasCertTbsEcc384 {
@@ -49,15 +53,17 @@ impl FmcAliasCertTbsEcc384 {
     const ISSUER_SN_OFFSET: usize = 93usize;
     const PCR_SIGNING_KEY_DIGEST_OFFSET: usize = 554usize;
     const TCB_INFO_OWNER_DEVICE_INFO_HASH_OFFSET: usize = 641usize;
-    const TCB_INFO_VENDOR_DEVICE_INFO_HASH_OFFSET: usize = 738usize;
-    const TCB_INFO_FMC_TCI_OFFSET: usize = 840usize;
+    const TCB_INFO_VENDOR_DEVICE_INFO_HASH_OFFSET: usize = 750usize;
+    const TCB_INFO_FMC_TCI_OFFSET: usize = 858usize;
     const SERIAL_NUMBER_OFFSET: usize = 11usize;
-    const SUBJECT_KEY_ID_OFFSET: usize = 931usize;
-    const AUTHORITY_KEY_ID_OFFSET: usize = 964usize;
+    const SUBJECT_KEY_ID_OFFSET: usize = 949usize;
+    const AUTHORITY_KEY_ID_OFFSET: usize = 982usize;
     const UEID_OFFSET: usize = 490usize;
     const NOT_BEFORE_OFFSET: usize = 161usize;
     const NOT_AFTER_OFFSET: usize = 178usize;
-    const TCB_INFO_FW_SVN_OFFSET: usize = 822usize;
+    const TCB_INFO_OWNER_VENDOR_INFO_OFFSET: usize = 691usize;
+    const TCB_INFO_VENDOR_VENDOR_INFO_OFFSET: usize = 800usize;
+    const TCB_INFO_FW_SVN_OFFSET: usize = 840usize;
     const PUBLIC_KEY_LEN: usize = 97usize;
     const SUBJECT_SN_LEN: usize = 64usize;
     const ISSUER_SN_LEN: usize = 64usize;
@@ -71,12 +77,14 @@ impl FmcAliasCertTbsEcc384 {
     const UEID_LEN: usize = 17usize;
     const NOT_BEFORE_LEN: usize = 15usize;
     const NOT_AFTER_LEN: usize = 15usize;
+    const TCB_INFO_OWNER_VENDOR_INFO_LEN: usize = 10usize;
+    const TCB_INFO_VENDOR_VENDOR_INFO_LEN: usize = 4usize;
     const TCB_INFO_FW_SVN_LEN: usize = 1usize;
-    pub const TBS_TEMPLATE_LEN: usize = 984usize;
+    pub const TBS_TEMPLATE_LEN: usize = 1002usize;
     fn template() -> [u8; Self::TBS_TEMPLATE_LEN] {
         let mut tbs = [0x5F_u8; Self::TBS_TEMPLATE_LEN];
         tbs[0usize..93usize].copy_from_slice(&[
-            48u8, 130u8, 3u8, 212u8, 160u8, 3u8, 2u8, 1u8, 2u8, 2u8, 20u8, 95u8, 95u8, 95u8, 95u8,
+            48u8, 130u8, 3u8, 230u8, 160u8, 3u8, 2u8, 1u8, 2u8, 2u8, 20u8, 95u8, 95u8, 95u8, 95u8,
             95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8,
             95u8, 95u8, 48u8, 10u8, 6u8, 8u8, 42u8, 134u8, 72u8, 206u8, 61u8, 4u8, 3u8, 3u8, 48u8,
             112u8, 49u8, 35u8, 48u8, 33u8, 6u8, 3u8, 85u8, 4u8, 3u8, 12u8, 26u8, 67u8, 97u8, 108u8,
@@ -98,7 +106,7 @@ impl FmcAliasCertTbsEcc384 {
             43u8, 129u8, 4u8, 0u8, 34u8, 3u8, 98u8, 0u8,
         ]);
         tbs[430usize..554usize].copy_from_slice(&[
-            163u8, 130u8, 2u8, 38u8, 48u8, 130u8, 2u8, 34u8, 48u8, 18u8, 6u8, 3u8, 85u8, 29u8,
+            163u8, 130u8, 2u8, 56u8, 48u8, 130u8, 2u8, 52u8, 48u8, 18u8, 6u8, 3u8, 85u8, 29u8,
             19u8, 1u8, 1u8, 255u8, 4u8, 8u8, 48u8, 6u8, 1u8, 1u8, 255u8, 2u8, 1u8, 5u8, 48u8, 14u8,
             6u8, 3u8, 85u8, 29u8, 15u8, 1u8, 1u8, 255u8, 4u8, 4u8, 3u8, 2u8, 2u8, 4u8, 48u8, 31u8,
             6u8, 6u8, 103u8, 129u8, 5u8, 5u8, 4u8, 4u8, 4u8, 21u8, 48u8, 19u8, 4u8, 17u8, 95u8,
@@ -109,23 +117,25 @@ impl FmcAliasCertTbsEcc384 {
             4u8, 50u8, 4u8, 48u8,
         ]);
         tbs[602usize..641usize].copy_from_slice(&[
-            48u8, 130u8, 1u8, 58u8, 6u8, 6u8, 103u8, 129u8, 5u8, 5u8, 4u8, 5u8, 4u8, 130u8, 1u8,
-            46u8, 48u8, 130u8, 1u8, 42u8, 48u8, 95u8, 166u8, 63u8, 48u8, 61u8, 6u8, 9u8, 96u8,
+            48u8, 130u8, 1u8, 76u8, 6u8, 6u8, 103u8, 129u8, 5u8, 5u8, 4u8, 5u8, 4u8, 130u8, 1u8,
+            64u8, 48u8, 130u8, 1u8, 60u8, 48u8, 107u8, 166u8, 63u8, 48u8, 61u8, 6u8, 9u8, 96u8,
             134u8, 72u8, 1u8, 101u8, 3u8, 4u8, 2u8, 2u8, 4u8, 48u8,
         ]);
-        tbs[689usize..738usize].copy_from_slice(&[
-            137u8, 28u8, 67u8, 65u8, 76u8, 73u8, 80u8, 84u8, 82u8, 65u8, 95u8, 50u8, 95u8, 88u8,
-            95u8, 70u8, 85u8, 83u8, 69u8, 95u8, 79u8, 87u8, 78u8, 69u8, 82u8, 95u8, 73u8, 78u8,
-            70u8, 79u8, 48u8, 96u8, 166u8, 63u8, 48u8, 61u8, 6u8, 9u8, 96u8, 134u8, 72u8, 1u8,
-            101u8, 3u8, 4u8, 2u8, 2u8, 4u8, 48u8,
+        tbs[689usize..750usize].copy_from_slice(&[
+            136u8, 10u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 95u8, 137u8, 28u8,
+            67u8, 65u8, 76u8, 73u8, 80u8, 84u8, 82u8, 65u8, 95u8, 50u8, 95u8, 88u8, 95u8, 70u8,
+            85u8, 83u8, 69u8, 95u8, 79u8, 87u8, 78u8, 69u8, 82u8, 95u8, 73u8, 78u8, 70u8, 79u8,
+            48u8, 102u8, 166u8, 63u8, 48u8, 61u8, 6u8, 9u8, 96u8, 134u8, 72u8, 1u8, 101u8, 3u8,
+            4u8, 2u8, 2u8, 4u8, 48u8,
         ]);
-        tbs[786usize..840usize].copy_from_slice(&[
-            137u8, 29u8, 67u8, 65u8, 76u8, 73u8, 80u8, 84u8, 82u8, 65u8, 95u8, 50u8, 95u8, 88u8,
-            95u8, 70u8, 85u8, 83u8, 69u8, 95u8, 86u8, 69u8, 78u8, 68u8, 79u8, 82u8, 95u8, 73u8,
-            78u8, 70u8, 79u8, 48u8, 101u8, 131u8, 2u8, 1u8, 95u8, 166u8, 63u8, 48u8, 61u8, 6u8,
-            9u8, 96u8, 134u8, 72u8, 1u8, 101u8, 3u8, 4u8, 2u8, 2u8, 4u8, 48u8,
+        tbs[798usize..858usize].copy_from_slice(&[
+            136u8, 4u8, 95u8, 95u8, 95u8, 95u8, 137u8, 29u8, 67u8, 65u8, 76u8, 73u8, 80u8, 84u8,
+            82u8, 65u8, 95u8, 50u8, 95u8, 88u8, 95u8, 70u8, 85u8, 83u8, 69u8, 95u8, 86u8, 69u8,
+            78u8, 68u8, 79u8, 82u8, 95u8, 73u8, 78u8, 70u8, 79u8, 48u8, 101u8, 131u8, 2u8, 1u8,
+            95u8, 166u8, 63u8, 48u8, 61u8, 6u8, 9u8, 96u8, 134u8, 72u8, 1u8, 101u8, 3u8, 4u8, 2u8,
+            2u8, 4u8, 48u8,
         ]);
-        tbs[888usize..984usize].copy_from_slice(&[
+        tbs[906usize..1002usize].copy_from_slice(&[
             137u8, 30u8, 67u8, 65u8, 76u8, 73u8, 80u8, 84u8, 82u8, 65u8, 95u8, 50u8, 95u8, 88u8,
             95u8, 70u8, 77u8, 67u8, 95u8, 70u8, 73u8, 82u8, 77u8, 87u8, 65u8, 82u8, 69u8, 95u8,
             73u8, 78u8, 70u8, 79u8, 48u8, 29u8, 6u8, 3u8, 85u8, 29u8, 14u8, 4u8, 22u8, 4u8, 20u8,
@@ -155,7 +165,7 @@ impl FmcAliasCertTbsEcc384 {
     fn apply(&mut self, params: &FmcAliasCertTbsEcc384Params) {
         #[inline(always)]
         fn apply_slice<const OFFSET: usize, const LEN: usize>(
-            buf: &mut [u8; 984usize],
+            buf: &mut [u8; 1002usize],
             val: &[u8; LEN],
         ) {
             buf[OFFSET..OFFSET + LEN].copy_from_slice(val);
@@ -209,6 +219,14 @@ impl FmcAliasCertTbsEcc384 {
             &mut self.tbs,
             params.not_after,
         );
+        apply_slice::<
+            { Self::TCB_INFO_OWNER_VENDOR_INFO_OFFSET },
+            { Self::TCB_INFO_OWNER_VENDOR_INFO_LEN },
+        >(&mut self.tbs, params.tcb_info_owner_vendor_info);
+        apply_slice::<
+            { Self::TCB_INFO_VENDOR_VENDOR_INFO_OFFSET },
+            { Self::TCB_INFO_VENDOR_VENDOR_INFO_LEN },
+        >(&mut self.tbs, params.tcb_info_vendor_vendor_info);
         apply_slice::<{ Self::TCB_INFO_FW_SVN_OFFSET }, { Self::TCB_INFO_FW_SVN_LEN }>(
             &mut self.tbs,
             params.tcb_info_fw_svn,

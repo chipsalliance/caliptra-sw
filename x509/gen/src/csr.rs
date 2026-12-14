@@ -104,7 +104,9 @@ impl<Algo: SigningAlgorithm> CsrTemplateBuilder<Algo> {
             .push(x509::make_fmc_dice_tcb_info_ext(
                 svn,
                 owner_device_fwids,
+                None,
                 vendor_device_fwids,
+                None,
                 fmc_fwids,
             ))
             .unwrap();

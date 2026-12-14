@@ -58,13 +58,6 @@ impl InitDevIdLayer {
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     pub fn derive(env: &mut RomEnvFips) -> CaliptraResult<DiceOutput> {
         cprintln!("[idev] ++");
-        cprintln!("[idev] CDI.KEYID = {}", KEY_ID_ROM_FMC_CDI as u8);
-        cprintln!(
-            "[idev] ECC SUBJECT.KEYID = {}, MLDSA SUBJECT.KEYID = {}",
-            KEY_ID_IDEVID_ECDSA_PRIV_KEY as u8,
-            KEY_ID_IDEVID_MLDSA_KEYPAIR_SEED as u8
-        );
-        cprintln!("[idev] UDS.KEYID = {}", KEY_ID_UDS as u8);
 
         // Decrypt the UDS
         Self::decrypt_uds(env, KEY_ID_UDS)?;
@@ -317,7 +310,7 @@ impl InitDevIdLayer {
                 .set_hmac_key_en(),
         )?;
 
-        cprintln!("[idev] Erasing UDS.KEYID = {}", uds as u8);
+        cprintln!("[idev] Erasing UDS");
         env.key_vault.erase_key(uds)?;
         report_boot_status(IDevIdCdiDerivationComplete.into());
         Ok(())

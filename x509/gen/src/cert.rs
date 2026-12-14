@@ -115,7 +115,9 @@ impl<AlgoIssuer: SigningAlgorithm, AlgoSubject: SigningAlgorithm>
     pub fn add_fmc_dice_tcb_info_ext(
         mut self,
         owner_device_fwids: &[FwidParam],
+        owner_vendor_info: Option<(&'static str, &[u8])>,
         vendor_device_fwids: &[FwidParam],
+        vendor_vendor_info: Option<(&'static str, &[u8])>,
         fmc_fwids: &[FwidParam],
     ) -> Self {
         // This method of finding the offsets is fragile. Especially for the 1 byte values.
@@ -126,7 +128,9 @@ impl<AlgoIssuer: SigningAlgorithm, AlgoSubject: SigningAlgorithm>
             .push(x509::make_fmc_dice_tcb_info_ext(
                 svn,
                 owner_device_fwids,
+                owner_vendor_info.map(|(_, data)| data),
                 vendor_device_fwids,
+                vendor_vendor_info.map(|(_, data)| data),
                 fmc_fwids,
             ))
             .unwrap();
@@ -144,6 +148,16 @@ impl<AlgoIssuer: SigningAlgorithm, AlgoSubject: SigningAlgorithm>
             self.params.push(CertTemplateParam {
                 tbs_param: TbsParam::new(fwid.name, 0, fwid.fwid.digest.len()),
                 needle: fwid.fwid.digest.to_vec(),
+            });
+        }
+
+        for (name, data) in [owner_vendor_info, vendor_vendor_info]
+            .into_iter()
+            .flatten()
+        {
+            self.params.push(CertTemplateParam {
+                tbs_param: TbsParam::new(name, 0, data.len()),
+                needle: data.to_vec(),
             });
         }
 

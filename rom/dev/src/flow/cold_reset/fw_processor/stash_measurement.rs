@@ -93,7 +93,7 @@ impl StashMeasurementCmd {
         *dst = MeasurementLogEntry {
             pcr_entry: PcrLogEntry {
                 id: PcrLogEntryId::StashMeasurement as u16,
-                reserved0: [0u8; 2],
+                data_len: stash_measurement.measurement.len() as u16,
                 pcr_ids: 1 << (PCR_ID_STASH_MEASUREMENT as u8),
                 pcr_data: zerocopy::transmute!(stash_measurement.measurement),
             },

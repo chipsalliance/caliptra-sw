@@ -512,7 +512,9 @@ fn fixed_width_svn(svn: u8) -> u16 {
 pub fn make_fmc_dice_tcb_info_ext(
     svn: u8,
     owner_device_fwids: &[FwidParam],
+    owner_vendor_info: Option<&[u8]>,
     vendor_device_fwids: &[FwidParam],
+    vendor_vendor_info: Option<&[u8]>,
     fmc_fwids: &[FwidParam],
 ) -> X509Extension {
     let wide_svn = fixed_width_svn(svn);
@@ -527,7 +529,7 @@ pub fn make_fmc_dice_tcb_info_ext(
         index: None,
         fwids: Some(asn1::SequenceOfWriter::new(&owner_device_asn1_fwids)),
         flags: None,
-        vendor_info: None,
+        vendor_info: owner_vendor_info,
         tcb_type: Some(b"CALIPTRA_2_X_FUSE_OWNER_INFO"),
         flags_mask: None,
     };
@@ -543,7 +545,7 @@ pub fn make_fmc_dice_tcb_info_ext(
         index: None,
         fwids: Some(asn1::SequenceOfWriter::new(&vendor_device_asn1_fwids)),
         flags: None,
-        vendor_info: None,
+        vendor_info: vendor_vendor_info,
         tcb_type: Some(b"CALIPTRA_2_X_FUSE_VENDOR_INFO"),
         flags_mask: None,
     };

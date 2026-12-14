@@ -87,6 +87,7 @@ fn log_pcr(
     // Create a PCR log entry
     *dst = PcrLogEntry {
         id: pcr_entry_id as u16,
+        data_len: data.len() as u16,
         pcr_ids,
         ..Default::default()
     };

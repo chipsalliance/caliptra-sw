@@ -744,6 +744,7 @@ impl SocIfc {
         self.soc_ifc.regs().fuse_soc_manifest_svn().at(2).read()
     }
 
+    #[inline(never)]
     pub fn get_timestamp(&self) -> u64 {
         let regs = self.soc_ifc.regs();
         loop {
