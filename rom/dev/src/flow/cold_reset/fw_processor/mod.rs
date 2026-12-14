@@ -36,7 +36,7 @@ use caliptra_common::{
 use caliptra_drivers::*;
 
 use caliptra_image_types::{
-    FwVerificationPqcKeyType, ImageManifest, IMAGE_BYTE_SIZE, IMAGE_FLAGS_PL0_PAUSER,
+    FwVerificationPqcKeyType, ImageManifest, ImageTocEntry, IMAGE_BYTE_SIZE, IMAGE_FLAGS_PL0_PAUSER,
 };
 use caliptra_image_verify::{
     ImageVerificationInfo, ImageVerificationLogInfo, ImageVerifier, MAX_FIRMWARE_SVN,
@@ -808,6 +808,19 @@ impl FirmwareProcessor {
         }
     }
 
+    #[inline(never)]
+    fn log_image_load(name: &str, image: &ImageTocEntry) {
+        // A no-op printer alone still leaves number formatting in the production ROM.
+        if cfg!(any(feature = "emu", feature = "std")) {
+            cprintln!(
+                "[fwproc] Load {} at address 0x{:08x} len {}",
+                name,
+                image.load_addr,
+                image.size
+            );
+        }
+    }
+
     /// Load the image from mailbox SRAM to ICCM
     ///
     /// # Arguments
@@ -820,11 +833,7 @@ impl FirmwareProcessor {
         manifest: &ImageManifest,
         txn: &mut MailboxRecvTxn,
     ) -> CaliptraResult<()> {
-        cprintln!(
-            "[fwproc] Load FMC at address 0x{:08x} len {}",
-            manifest.fmc.load_addr,
-            manifest.fmc.size
-        );
+        Self::log_image_load("FMC", &manifest.fmc);
 
         let mbox_sram = txn.raw_mailbox_contents();
         let fmc_dest = unsafe {
@@ -838,11 +847,7 @@ impl FirmwareProcessor {
         }
         fmc_dest.copy_from_slice(&mbox_sram[start..end]);
 
-        cprintln!(
-            "[fwproc] Load Runtime at address 0x{:08x} len {}",
-            manifest.runtime.load_addr,
-            manifest.runtime.size
-        );
+        Self::log_image_load("Runtime", &manifest.runtime);
 
         let mbox_sram = txn.raw_mailbox_contents();
         let runtime_dest = unsafe {
@@ -886,11 +891,7 @@ impl FirmwareProcessor {
             dma,
         );
 
-        cprintln!(
-            "[fwproc] Load FMC at address 0x{:08x} len {}",
-            manifest.fmc.load_addr,
-            manifest.fmc.size
-        );
+        Self::log_image_load("FMC", &manifest.fmc);
 
         // Load FMC from MCU SRAM
         let fmc_size_words = manifest.fmc.size.div_ceil(4) as usize;
@@ -900,11 +901,7 @@ impl FirmwareProcessor {
         let fmc_offset = manifest.fmc.offset as u64;
         dma_recovery.load_from_mcu_to_buffer(fmc_offset, fmc_words)?;
 
-        cprintln!(
-            "[fwproc] Load Runtime at address 0x{:08x} len {}",
-            manifest.runtime.load_addr,
-            manifest.runtime.size
-        );
+        Self::log_image_load("Runtime", &manifest.runtime);
 
         // Load Runtime from MCU SRAM
         let runtime_size_words = manifest.runtime.size.div_ceil(4) as usize;

@@ -971,6 +971,7 @@ impl Drivers {
             .set_cciv(cciv_idx);
 
         // Call DeriveContext to create TCIs for each measurement added in ROM
+        let rom_fw_rev_id = drivers.soc_ifc.rom_fw_rev_id();
         let num_measurements = pdata.rom.fht.meas_log_index as usize;
         let measurement_log = pdata.rom.measurement_log;
         for measurement_log_entry in measurement_log.iter().take(num_measurements) {
@@ -986,7 +987,10 @@ impl Drivers {
                 pl1_context_limit as usize,
             )?;
 
-            let measurement_data = measurement_log_entry.pcr_entry.measured_data();
+            let measurement_data = measurement_log_entry
+                .pcr_entry
+                .measured_data_for_rom(rom_fw_rev_id)
+                .ok_or(CaliptraError::RUNTIME_ADD_ROM_MEASUREMENTS_TO_DPE_FAILED)?;
             let tci_type = u32::from_ne_bytes(measurement_log_entry.metadata);
             let mut resp_buf = SliceResponseBuffer::new(derive_context_resp);
             let result = DeriveContextCmd {

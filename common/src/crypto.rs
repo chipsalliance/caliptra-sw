@@ -12,6 +12,8 @@ Abstract:
 
 --*/
 use crate::keyids::KEY_ID_TMP;
+#[cfg(feature = "cfi")]
+use caliptra_cfi_derive::cfi_impl_fn;
 use caliptra_drivers::{
     hpke::kem::{HybridEncapsulationKey, MlKemEncapsulationKey},
     okmutref, okref, AesGcmIv, AesGcmOp, AesKey, Array4x12, CaliptraResult, Ecc384,
@@ -284,7 +286,9 @@ impl Crypto {
     /// # Returns
     ///
     /// * `Ecc384Signature` - Signature
-    #[inline(always)]
+    // Only outline the signing body when cfi_impl_fn inlines a check at each call site.
+    #[cfg_attr(feature = "cfi", cfi_impl_fn, inline(never))]
+    #[cfg_attr(not(feature = "cfi"), inline(always))]
     pub fn ecdsa384_sign_and_verify(
         sha2_512_384: &mut Sha2_512_384,
         ecc384: &mut Ecc384,

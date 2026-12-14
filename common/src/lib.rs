@@ -61,7 +61,7 @@ pub use caliptra_drivers::CptraGeneration;
 pub use error_handler::handle_fatal_error;
 pub use fuse::{FuseLogEntry, FuseLogEntryId};
 pub use pcr::{PcrLogEntry, PcrLogEntryId, RT_FW_CURRENT_PCR, RT_FW_JOURNEY_PCR};
-pub use pmp::lock_datavault_region;
+pub use pmp::{lock_datavault_region, DataVaultPmpRegion};
 
 pub const FMC_ORG: u32 = 0x40000000;
 pub const FMC_SIZE: u32 = 32 * 1024; // Must be 4k aligned

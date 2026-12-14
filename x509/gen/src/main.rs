@@ -213,6 +213,8 @@ fn gen_fmc_alias_cert(out_dir: &str) {
                     digest: &[0xEF; 48],
                 },
             }],
+            /*owner_vendor_info=*/
+            Some(("TCB_INFO_OWNER_VENDOR_INFO", &[0xB1; 10])),
             /*vendor_fwids=*/
             &[FwidParam {
                 name: "TCB_INFO_VENDOR_DEVICE_INFO_HASH",
@@ -221,6 +223,8 @@ fn gen_fmc_alias_cert(out_dir: &str) {
                     digest: &[0xDE; 48],
                 },
             }],
+            /*vendor_vendor_info=*/
+            Some(("TCB_INFO_VENDOR_VENDOR_INFO", &[0xB2; 4])),
             /*fmc_fwids=*/
             &[FwidParam {
                 name: "TCB_INFO_FMC_TCI",
@@ -249,6 +253,8 @@ fn gen_fmc_alias_cert(out_dir: &str) {
                     digest: &[0xEF; 48],
                 },
             }],
+            /*owner_vendor_info=*/
+            Some(("TCB_INFO_OWNER_VENDOR_INFO", &[0xB1; 10])),
             /*vendor_fwids=*/
             &[FwidParam {
                 name: "TCB_INFO_VENDOR_DEVICE_INFO_HASH",
@@ -257,6 +263,8 @@ fn gen_fmc_alias_cert(out_dir: &str) {
                     digest: &[0xDE; 48],
                 },
             }],
+            /*vendor_vendor_info=*/
+            Some(("TCB_INFO_VENDOR_VENDOR_INFO", &[0xB2; 4])),
             /*fmc_fwids=*/
             &[FwidParam {
                 name: "TCB_INFO_FMC_TCI",

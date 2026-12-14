@@ -8,6 +8,7 @@ use caliptra_api_types::{DeviceLifecycle, Fuses};
 use caliptra_auth_man_gen::default_test_manifest::DEFAULT_MCU_FW;
 use caliptra_builder::firmware::{APP_WITH_UART, APP_WITH_UART_FPGA, FMC_WITH_UART};
 use caliptra_builder::{firmware, ImageOptions};
+use caliptra_common::dice::{FuseOwnerInfo, FuseVendorInfo, FUSE_INFO_VENDOR_INFO_VERSION};
 use caliptra_common::mailbox_api::{
     GetFmcAliasEcc384CertReq, GetFmcAliasEccCsrReq, GetFmcAliasMlDsa87CertReq,
     GetFmcAliasMldsaCsrReq, GetLdevEcc384CertReq, GetLdevMldsa87CertReq, GetRtAliasEcc384CertReq,
@@ -459,6 +460,12 @@ fn smoke_test() {
             );
 
             let owner_pk_in_fuses = fuses.owner_pk_hash != [0u32; 12];
+            let is_rom_latest = !matches!(
+                caliptra_builder::get_ci_rom_version(),
+                caliptra_builder::CiRomVersion::Rom2_1_0
+                    | caliptra_builder::CiRomVersion::Rom2_1_1
+                    | caliptra_builder::CiRomVersion::Rom2_1_2
+            );
 
             let mut hasher = Sha384::new();
             hasher.update(&owner_pk_hash);
@@ -480,17 +487,28 @@ fn smoke_test() {
             hasher.update(&[fw_svn as u8]);
             hasher.update(&[image.manifest.header.vendor_ecc_pub_key_idx as u8]);
             hasher.update(&[image.manifest.header.vendor_pqc_pub_key_idx as u8]);
-            if !matches!(
-                caliptra_builder::get_ci_rom_version(),
-                caliptra_builder::CiRomVersion::Rom2_1_0
-                    | caliptra_builder::CiRomVersion::Rom2_1_1
-                    | caliptra_builder::CiRomVersion::Rom2_1_2
-            ) {
+            if is_rom_latest {
                 hasher.update(&[hw.subsystem_mode() as u8]);
             }
             let vendor_info_hash = hasher.finish();
 
-            let fmc_expected_tcb_info = [
+            let expected_owner_vendor_info = FuseOwnerInfo {
+                version: FUSE_INFO_VENDOR_INFO_VERSION,
+                anti_rollback_disable: fuses.anti_rollback_disable as u8,
+                vendor_ecc_pub_key_revocation: fuses.fuse_ecc_revocation as u8,
+                vendor_lms_pub_key_revocation: fuses.fuse_lms_revocation.into(),
+                vendor_mldsa_pub_key_revocation: fuses.fuse_mldsa_revocation as u8,
+                fw_fuse_svn: first_set_msbit(&fuses.fw_svn) as u8,
+                soc_manifest_min_svn: u8::try_from(fuses.soc_manifest_svn[0]).unwrap(),
+            };
+            let expected_vendor_vendor_info = FuseVendorInfo {
+                version: FUSE_INFO_VENDOR_INFO_VERSION,
+                debug_locked: security_state.debug_locked() as u8,
+                vendor_ecc_pk_index: image.manifest.header.vendor_ecc_pub_key_idx as u8,
+                vendor_pqc_pk_index: image.manifest.header.vendor_pqc_pub_key_idx as u8,
+            };
+
+            let fmc_expected_csr_tcb_info = [
                 DiceTcbInfo {
                     vendor: get_rom_test_params().tcb_info_vendor.map(String::from),
                     model: get_rom_test_params()
@@ -512,7 +530,52 @@ fn smoke_test() {
                         hash_alg: asn1::oid!(2, 16, 840, 1, 101, 3, 4, 2, 2),
                         digest: vendor_info_hash.to_vec(),
                     }],
+                    ty: Some(b"CALIPTRA_2_X_FUSE_VENDOR_INFO".to_vec()),
+                    ..Default::default()
+                },
+                DiceTcbInfo {
+                    vendor: get_rom_test_params().tcb_info_vendor.map(String::from),
+                    model: get_rom_test_params().tcb_fmc_info_model.map(String::from),
+                    // This is from the SVN in the image (9)
+                    svn: Some(0x100 | fw_svn),
+                    fwids: vec![DiceFwid {
+                        // FMC
+                        hash_alg: asn1::oid!(2, 16, 840, 1, 101, 3, 4, 2, 2),
+                        digest: swap_word_bytes(&image.manifest.fmc.digest)
+                            .as_bytes()
+                            .to_vec(),
+                    }],
+                    ty: Some(b"CALIPTRA_2_X_FMC_FIRMWARE_INFO".to_vec()),
+                    ..Default::default()
+                },
+            ];
 
+            let fmc_expected_cert_tcb_info = [
+                DiceTcbInfo {
+                    vendor: get_rom_test_params().tcb_info_vendor.map(String::from),
+                    model: get_rom_test_params()
+                        .tcb_device_info_model
+                        .map(String::from),
+                    fwids: vec![DiceFwid {
+                        hash_alg: asn1::oid!(2, 16, 840, 1, 101, 3, 4, 2, 2),
+                        digest: owner_info_hash.to_vec(),
+                    }],
+                    vendor_info: is_rom_latest
+                        .then(|| expected_owner_vendor_info.as_array().to_vec()),
+                    ty: Some(b"CALIPTRA_2_X_FUSE_OWNER_INFO".to_vec()),
+                    ..Default::default()
+                },
+                DiceTcbInfo {
+                    vendor: get_rom_test_params().tcb_info_vendor.map(String::from),
+                    model: get_rom_test_params()
+                        .tcb_device_info_model
+                        .map(String::from),
+                    fwids: vec![DiceFwid {
+                        hash_alg: asn1::oid!(2, 16, 840, 1, 101, 3, 4, 2, 2),
+                        digest: vendor_info_hash.to_vec(),
+                    }],
+                    vendor_info: is_rom_latest
+                        .then(|| expected_vendor_vendor_info.as_array().to_vec()),
                     ty: Some(b"CALIPTRA_2_X_FUSE_VENDOR_INFO".to_vec()),
                     ..Default::default()
                 },
@@ -534,7 +597,7 @@ fn smoke_test() {
             ];
 
             let dice_tcb_info = DiceTcbInfo::find_multiple_in_cert(fmc_alias_cert_der).unwrap();
-            assert_eq!(dice_tcb_info, fmc_expected_tcb_info);
+            assert_eq!(dice_tcb_info, fmc_expected_cert_tcb_info);
 
             let expected_fmc_alias_key = FmcAliasKey::derive(
                 &Pcr0::derive(&Pcr0Input {
@@ -728,11 +791,10 @@ fn smoke_test() {
                 String::from_utf8_lossy(&fmc_alias_csr.to_text().unwrap())
             );
 
-            // Validate TCB info
+            // Validate TCB info (FMC CSR omits vendorInfo until the FMC CSR template update)
             let dice_tcb_info = DiceTcbInfo::find_multiple_in_csr(fmc_alias_csr_der).unwrap();
 
-            // Use the same expected TCB info from FMC Alias cert
-            assert_eq!(dice_tcb_info, fmc_expected_tcb_info);
+            assert_eq!(dice_tcb_info, fmc_expected_csr_tcb_info);
 
             // Use the same expected public key from FMC Alias cert
             match algorithm_type {

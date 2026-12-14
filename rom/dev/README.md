@@ -37,6 +37,8 @@ Release-candidate notes: [rom-2.2.0rc1](../../CHANGELOG.md#rom-220rc1).
   the Boot Flow Monitor.
 - Report non-authentication firmware download failures as `Recovery failed`
   (`RECOVERY_STATUS` 0xC).
+- Include ratcheted owner and vendor settings in `DiceTcbInfo.vendorInfo` on
+  `FMC_Alias` certificates.
 
 ## Spec Opens
 - Describe in-memory logs
@@ -1121,20 +1123,26 @@ Alias FMC Layer includes the measurement of the FMC and other security states. T
 
 **Actions:**
 
-1. PCR0 is the Current PCR. PCR 1 is the Journey PCR. PCR0 is cleared by ROM upon each cold and update resets, before it is extended with FMC measurements. PCR0 and PCR1 are locked for clear by the ROM on every reset. Subsequent layers may continue to extend PCR0 as runtime updates are performed.
+1. PCR0 is the Current PCR. PCR 1 is the Journey PCR. PCR0 is cleared by ROM upon each cold and update resets, before it is extended with FMC measurements. PCR0 and PCR1 are locked for clear by the ROM on every reset. Subsequent layers may continue to extend PCR0 as runtime updates are performed. Starting in Caliptra 2.2, each PCR log entry records its measured byte length in `PcrLogEntry.data_len` (those two bytes were `reserved0` on pre-2.2 ROMs).
 
     ```text
     pcr_clear(Pcr0)
     pcr_extend(Pcr0 && Pcr1, [
-        CPTRA_SECURITY_STATE.LIFECYCLE_STATE,
-        CPTRA_SECURITY_STATE.DEBUG_ENABLED,
-        FUSE_ANTI_ROLLBACK_DISABLE,
-        VENDOR_ECC_PK_INDEX,
-        FW_SVN,
-        FW_FUSE_SVN (or 0 if `FUSE_ANTI_ROLLBACK_DISABLE`),
-        VENDOR_PQC_PK_INDEX,
-        PQC_KEY_TYPE,
-        OWNER_PK_HASH_FROM_FUSES (0 or 1),
+        OWNER_PK_HASH_FROM_FUSES (u8: 0 or 1),
+        FUSE_ANTI_ROLLBACK_DISABLE (u8),
+        VENDOR_ECC_PK_REVOCATION (u8),
+        VENDOR_LMS_PK_REVOCATION (u32 LE),
+        VENDOR_MLDSA_PK_REVOCATION (u8),
+        FW_FUSE_SVN (u8),
+        SOC_MANIFEST_FUSE_SVN (u8),
+        MAX_SOC_MANIFEST_FUSE_SVN (u8),
+        PQC_KEY_TYPE (u8),
+        CPTRA_SECURITY_STATE.LIFECYCLE_STATE (u8),
+        CPTRA_SECURITY_STATE.DEBUG_LOCKED (u8),
+        FW_SVN (u8),
+        VENDOR_ECC_PK_INDEX (u8),
+        VENDOR_PQC_PK_INDEX (u8),
+        SUBSYSTEM_MODE (u8),
     ])
     pcr_extend(Pcr0 && Pcr1, MANUFACTURER_PK)
     pcr_extend(Pcr0 && Pcr1, OWNER_PK)
@@ -1181,6 +1189,11 @@ Alias FMC Layer includes the measurement of the FMC and other security states. T
     `SHA384("CALIPTRA_PCR_SIGNING_PUBLIC_KEY_MLDSA87" || 1_u32_be || 0_u32_be || pub_key)`
 
     Version is 1 and flags are 0.
+
+    The ECC and MLDSA FMC Alias certificates also include raw `DiceTcbInfo.vendorInfo` (`[8] IMPLICIT OCTET STRING`) payloads alongside their SHA-384 `fwids` digests:
+
+    - `CALIPTRA_2_X_FUSE_OWNER_INFO` (`10` bytes, little-endian): `version` (`u8`, `0x10`), `anti_rollback_disable` (`u8`), `vendor_ecc_pub_key_revocation` (`u8`), `vendor_lms_pub_key_revocation` (`u32`), `vendor_mldsa_pub_key_revocation` (`u8`), `fw_fuse_svn` (`u8`), `soc_manifest_min_svn` (`u8`).
+    - `CALIPTRA_2_X_FUSE_VENDOR_INFO` (`4` bytes, little-endian): `version` (`u8`, `0x10`), `debug_locked` (`u8`), `vendor_ecc_pk_index` (`u8`), `vendor_pqc_pk_index` (`u8`).
 
 5. Store and lock (for write) the FMC ECDSA and MLDSA Public Keys in the DCCM datavault.
 

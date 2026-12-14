@@ -81,7 +81,8 @@ fn test_soc_manifest_svn_byte_measurement() {
         let log = hw.mailbox_execute(0x1000_0000, &[]).unwrap().unwrap();
         let (entry, _) = PcrLogEntry::ref_from_prefix(log.as_slice()).unwrap();
         assert_eq!(entry.id, PcrLogEntryId::DeviceStatus as u16);
-        let status = entry.measured_data();
+        assert_eq!(entry.data_len, 18);
+        let status = entry.measured_data().unwrap();
         assert_eq!(status.len(), 18);
         assert_eq!(status[9], u8::try_from(minimum).unwrap());
         assert_eq!(status[10], 128);
@@ -158,8 +159,9 @@ fn check_pcr_log_entry(
     let (entry, _) = PcrLogEntry::ref_from_prefix(pcr_entry_arr[offset..].as_bytes()).unwrap();
 
     assert_eq!(entry.id, entry_id as u16);
+    assert_eq!(entry.data_len as usize, pcr_data.len());
     assert_eq!(entry.pcr_ids, pcr_ids);
-    assert_eq!(entry.measured_data(), pcr_data);
+    assert_eq!(entry.measured_data().unwrap(), pcr_data);
 }
 
 #[test]
@@ -510,7 +512,7 @@ fn test_pcr_log_fmc_fuse_svn() {
 fn hash_pcr_log_entry(entry: &PcrLogEntry, pcr: &mut [u8; 48]) {
     let mut hasher = Hasher::new(MessageDigest::sha384()).unwrap();
     hasher.update(pcr).unwrap();
-    hasher.update(entry.measured_data()).unwrap();
+    hasher.update(entry.measured_data().unwrap()).unwrap();
     let digest: &[u8] = &hasher.finish().unwrap();
 
     pcr.copy_from_slice(digest);
@@ -873,8 +875,8 @@ fn test_fht_info() {
         assert!(fht.has_rom_capability(ROM_CAP_DEDICATED_PCR_KEYS));
         assert!(fht.has_rom_capability(ROM_CAP_SOFT_ARB_SVN));
         assert_eq!(fht.ecc_ldevid_tbs_size, 595);
-        // Include the new signed PCR public-key binding in the expected certificate size.
-        assert_eq!(fht.ecc_fmcalias_tbs_size, 984);
+        // Include signed PCR public-key binding (+66 B) and DiceTcbInfo vendorInfo (+18 B).
+        assert_eq!(fht.ecc_fmcalias_tbs_size, 1002);
     }
 }
 

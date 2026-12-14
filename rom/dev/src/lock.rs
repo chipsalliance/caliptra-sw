@@ -19,6 +19,7 @@ use caliptra_common::{
     keyids::KEY_ID_FW_KEY_LADDER,
     lock_datavault_region,
     pcr::{PCR_ID_FMC_CURRENT, PCR_ID_FMC_JOURNEY, PCR_ID_STASH_MEASUREMENT},
+    DataVaultPmpRegion,
 };
 use caliptra_drivers::{ColdResetEntries, ResetReason, WarmResetEntries};
 use core::mem::size_of;
@@ -69,7 +70,11 @@ pub fn lock_cold_reset_reg(env: &mut RomEnv) {
         .rom
         .data_vault
         .cold_reset_entries as *const _ as usize;
-    lock_datavault_region(base_addr, size_of::<ColdResetEntries>(), true);
+    lock_datavault_region(
+        DataVaultPmpRegion::ColdReset,
+        base_addr,
+        size_of::<ColdResetEntries>(),
+    );
 }
 
 /// Lock all common registers across all reset types
@@ -85,5 +90,9 @@ fn lock_common_reg_set(env: &mut RomEnv) {
         .rom
         .data_vault
         .warm_reset_entries as *const _ as usize;
-    lock_datavault_region(base_addr, size_of::<WarmResetEntries>(), false);
+    lock_datavault_region(
+        DataVaultPmpRegion::WarmReset,
+        base_addr,
+        size_of::<WarmResetEntries>(),
+    );
 }
