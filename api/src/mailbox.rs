@@ -3131,7 +3131,8 @@ impl Request for ExternalMailboxCmdReq {
 
 pub const CMK_MAX_KEY_SIZE_BITS: usize = 512;
 pub const CMK_SIZE_BYTES: usize = 128;
-/// CMK is an opaque (encrypted) wrapper around a key.
+
+/// A Cryptographic Mailbox Key (CMK) is an opaque (encrypted) wrapper around a key.
 #[derive(Clone, Debug, FromBytes, Immutable, IntoBytes, KnownLayout, PartialEq, Eq)]
 pub struct Cmk(pub [u8; CMK_SIZE_BYTES]);
 
@@ -3140,6 +3141,20 @@ impl Default for Cmk {
         Self([0u8; CMK_SIZE_BYTES])
     }
 }
+
+/// Key usage of the raw shared secret output by [`CommandId::CM_ECDH_FINISH`].
+/// SP 800-56A Rev. 3 Section 5.8 only allows a shared secret as input to a KDF,
+/// so only [`CommandId::CM_HKDF_EXTRACT`] accepts it as input key material. It is not a [`CmKeyUsage`]
+/// value, so the key usage checks of all other commands reject it.
+///
+/// # Note
+///
+/// The value of [`CMK_ECDH_SHARED_SECRET_KEY_USAGE`] is reserved for the internal
+/// ECDH shared secret. It must never be used as a value for a [`CmKeyUsage`].
+///
+/// The **consumer** must match on this specific usage and accept only if the key
+/// material processing adherers to SP 800-56A.
+pub const CMK_ECDH_SHARED_SECRET_KEY_USAGE: u8 = 1 << 7;
 
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

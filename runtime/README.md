@@ -152,6 +152,9 @@ MLDSA and ECDSA keys managed by DPE use the separate `ECDSA384_SIGNATURE_VERIFY`
 * [OCP Attestation v1.1](https://docs.google.com/document/d/1wA0hbJdtCpcQ1NvsVsYr2IeCkwQbgC7e/edit)
 * [RFC 5869 (HKDF)](https://www.rfc-editor.org/rfc/rfc5869.html)
 * [RFC 8446](https://datatracker.ietf.org/doc/html/rfc8446) Section 7.4.2 & IEEE 1363 (TLS ECDH secret derivation)
+* [NIST SP 800-56A Rev. 3](https://doi.org/10.6028/NIST.SP.800-56Ar3) Section 5.8 (key derivation from an ECDH shared secret)
+* [NIST SP 800-56C Rev. 2](https://doi.org/10.6028/NIST.SP.800-56Cr2) Section 5 (extraction-then-expansion key derivation)
+* [FIPS 140-3 Implementation Guidance](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf) D.F and 2.4.B (key agreement methods and approved protocol KDFs)
 
 ### Contexts
 
@@ -178,6 +181,7 @@ Internally, the unecrypted CMKs have the following structure:
 | version       | 16       | CMK version. Currently always 1.       |
 | length        | 16       | how many bits of key material are used |
 | key usage     | 8        | represents which kind of key this is   |
+|               |          | 0x80 marks the shared secret output by `CM_ECDH_FINISH` |
 | id            | 24       | ID number                              |
 | usage counter | 64       | how many times this key has been used  |
 |               |          | This MAY only be tracked for AES keys  |
@@ -2209,7 +2213,7 @@ Command Code: `0x434D_4B43` ("CMKC")
 
 Implements HKDF-Extract as specified in [RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html).
 
-The CMKs for IKM and salt must have been created for HMAC usage. The output will be tagged for HMAC usage.
+The salt CMK must have been created for HMAC usage. The IKM CMK must have been created for HMAC usage or be the shared secret output by `CM_ECDH_FINISH`. The output will be tagged for HMAC usage.
 
 Use CM_IMPORT to import non-secret (plaintext) salt or IKMs to use
 with HKDF-Extract after right-padding to 48 or 64 bytes with zeros.
@@ -3002,6 +3006,14 @@ The incoming exchange data MUST be the concatenation of the x- and y- coordinate
 
 The produced shared secret is 384 bits.
 
+The output CMK holds the raw shared secret, which must go through a key derivation function before it is used as a key:
+
+* [NIST SP 800-56A Rev. 3, Section 5.8](https://doi.org/10.6028/NIST.SP.800-56Ar3) requires that the shared secret is used only by an approved key-derivation method and for no other purpose.
+* [NIST SP 800-56C Rev. 2, Section 5](https://doi.org/10.6028/NIST.SP.800-56Cr2) specifies the approved extraction-then-expansion method, of which HKDF ([RFC 5869](https://www.rfc-editor.org/rfc/rfc5869.html)) is a version.
+* [FIPS 140-3 Implementation Guidance, D.F](https://csrc.nist.gov/csrc/media/Projects/cryptographic-module-validation-program/documents/fips%20140-3/FIPS%20140-3%20IG.pdf) requires the key derivation function of a key agreement scheme to comply with SP 800-56C or to be one of the protocol KDFs listed in IG 2.4.B, which includes the SPDM key schedule.
+
+Caliptra enforces this. The key usage MUST be HMAC, and the output CMK is only accepted as the IKM of `CM_HKDF_EXTRACT`. Its output is a regular HMAC key, from which `CM_HKDF_EXPAND` derives keys for other usages. Every other command that uses a key rejects the output CMK, including `CM_HMAC`, `CM_HKDF_EXPAND`, `CM_HMAC_KDF_COUNTER`, `CM_AES_GCM_SPDM_ENCRYPT_INIT`, `CM_AES_GCM_SPDM_DECRYPT_INIT` and the salt of `CM_HKDF_EXTRACT`. `CM_DELETE` accepts it.
+
 Command Code: `0x434D_4546` ("CMEF")
 
 *Table: `CM_ECDH_FINISH` input arguments*
@@ -3009,7 +3021,7 @@ Command Code: `0x434D_4546` ("CMEF")
 | ---------------------- | -------- | -------------------------------------------------------- |
 | chksum                   |          |                                                              |
 | context                | u8[76]   | This MUST come from the output of the `CM_ECDH_GENERATE` |
-| key usage              | u32      | usage tag of the kind of key that will be output             |
+| key usage              | u32      | MUST be HMAC; other key usages are rejected              |
 | incoming exchange data | u8[96]   | the other side's public point              |
 
 The context used as an input is the same as the output context from `CM_ECDH_GENERATE` above.
