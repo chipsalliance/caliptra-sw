@@ -163,8 +163,8 @@ read-only until power-good reset.
   actual conditioner, independently of the CSRNG and entropy-combiner KATs.
   Firmware override injects a fixed 48-byte message and routes the digest only
   to firmware. `ENTROPY_SRC_CTRL.ZEROIZE` first clears any conditioner state
-  left by an earlier disable, including a pending stale-seed flush that would
-  drop the KAT digest.
+  left by an earlier disable: absorbed input that would corrupt the KAT digest,
+  and a pending stale-seed flush that would drop it.
   All FIFO and completion waits are bounded. A bad state, digest mismatch,
   timeout, or hardware fault fails initialization before production entropy
   generation.

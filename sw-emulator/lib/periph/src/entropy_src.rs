@@ -192,6 +192,13 @@ struct EntropySrcState {
     fw_conditioner_output: VecDeque<u32>,
     /// Firmware-inserted digest routed to the CSRNG hardware interface.
     fw_conditioner_hw_seed: Option<Seed>,
+    /// A hardware-mode disable aborted conditioning and left absorbed input in
+    /// the SHA3 core, so the next operation's digest is wrong. On the core FPGA
+    /// (RTL 3b1c6546) a debug-unlocked update reset KAT without zeroize failed
+    /// with a digest mismatch. Completing any operation or ZEROIZE clears it.
+    /// RTL leaves state only when the disable lands mid-seed; the model assumes
+    /// the worst case, and clears it on hardware-mode re-enable.
+    aborted_conditioning: bool,
     fw_conditioner_operations: u64,
     corrupt_fw_conditioner_digest: bool,
     health_tester: HealthTester,
@@ -231,6 +238,7 @@ impl Default for EntropySrcState {
             fw_conditioner_input: Vec::new(),
             fw_conditioner_output: VecDeque::new(),
             fw_conditioner_hw_seed: None,
+            aborted_conditioning: false,
             fw_conditioner_operations: 0,
             corrupt_fw_conditioner_digest: false,
             health_tester: HealthTester::new(),
@@ -291,7 +299,12 @@ impl EntropySrcState {
                 && self.fw_ov_sha3_start == MultiBitBool::True as u32
             {
                 self.fw_conditioner_operations += 1;
-                let mut digest = Sha3_384::digest(mem::take(&mut self.fw_conditioner_input));
+                let mut hasher = Sha3_384::new();
+                if mem::take(&mut self.aborted_conditioning) {
+                    hasher.update(b"aborted hardware-mode input");
+                }
+                hasher.update(mem::take(&mut self.fw_conditioner_input));
+                let mut digest = hasher.finalize();
                 if self.corrupt_fw_conditioner_digest {
                     digest[0] ^= 1;
                 }
@@ -581,6 +594,13 @@ impl EntropySrc {
             self.state.fw_conditioner_hw_seed = None;
             self.state.interrupt_state &= !1;
         }
+        if !self.state.firmware_override_insert() {
+            if was_enabled && data == MultiBitBool::False as u32 {
+                self.state.aborted_conditioning = true;
+            } else if now_enabled {
+                self.state.aborted_conditioning = false;
+            }
+        }
         if self.state.firmware_override_insert() {
             self.state.module_enable = data;
             return Ok(());
@@ -653,6 +673,7 @@ impl EntropySrc {
         state.fw_conditioner_input.clear();
         state.fw_conditioner_output.clear();
         state.fw_conditioner_hw_seed = None;
+        state.aborted_conditioning = false;
         state.interrupt_state &= !1;
         state.startup_complete = false;
         state.boot_instantiate_complete = false;
@@ -931,6 +952,56 @@ mod tests {
             source.write(RvSize::Word, 0xa0, 0x66).unwrap();
             assert_eq!(source.read(RvSize::Word, 0xa0).unwrap(), 0x99);
         }
+    }
+
+    #[test]
+    fn test_hardware_mode_disable_corrupts_next_digest_until_zeroize() {
+        const KAT_MESSAGE: [u32; 12] = [
+            0xa52a0da9, 0xcae141b2, 0x6d5bab9d, 0x2c3e5cc0, 0x225afc93, 0x5d31a610, 0x91b7f960,
+            0x0d566bb3, 0xef35e170, 0x94ba7d8e, 0x534eb741, 0x6b60b0da,
+        ];
+        const KAT_DIGEST: [u32; 12] = [
+            0x1c88164a, 0x5ff456e1, 0x0845dbdf, 0xbe233f8e, 0x7a5a4c1b, 0x5d31356a, 0x751cc536,
+            0x337375f2, 0x85a1ac19, 0x1333abd4, 0xf745fe0f, 0xc5bbf151,
+        ];
+        let disable_in_hardware_mode = |source: &mut EntropySrc| {
+            source.write(RvSize::Word, 0xa0, 0x99).unwrap();
+            source.write(RvSize::Word, OFFSET_CONF, 0x699996).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 6).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 9).unwrap();
+        };
+        // Run the KAT in firmware-override mode, routed to firmware, then disable.
+        let kat_digest = |source: &mut EntropySrc| {
+            source.write(RvSize::Word, 0x28, 0x96).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x66).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 6).unwrap();
+            source.write(RvSize::Word, 0xa4, 6).unwrap();
+            for word in KAT_MESSAGE {
+                source.write(RvSize::Word, 0xb4, word).unwrap();
+            }
+            source.write(RvSize::Word, 0xa4, 9).unwrap();
+            let mut words = Vec::new();
+            while source.read(RvSize::Word, 0).unwrap() & 1 != 0 {
+                words.push(source.read(RvSize::Word, 0x2c).unwrap());
+                source.write(RvSize::Word, 0, 1).unwrap();
+            }
+            source.write(RvSize::Word, MODULE_ENABLE, 9).unwrap();
+            words
+        };
+        let mut source = EntropySrc::new(make_itrng_nibbles());
+
+        // The aborted operation corrupts one digest, which also flushes it.
+        disable_in_hardware_mode(&mut source);
+        let digest = kat_digest(&mut source);
+        assert_eq!(digest.len(), KAT_DIGEST.len());
+        assert_ne!(digest, KAT_DIGEST);
+        assert_eq!(kat_digest(&mut source), KAT_DIGEST);
+
+        disable_in_hardware_mode(&mut source);
+        source
+            .write(RvSize::Word, ENTROPY_SRC_CTRL, CTRL_ZEROIZE)
+            .unwrap();
+        assert_eq!(kat_digest(&mut source), KAT_DIGEST);
     }
 
     #[test]
