@@ -188,7 +188,10 @@ struct EntropySrcState {
     err_code: ReadOnlyRegister<u32>,
 
     fw_conditioner_input: Vec<u8>,
+    /// Firmware-inserted digest routed to ENTROPY_DATA.
     fw_conditioner_output: VecDeque<u32>,
+    /// Firmware-inserted digest routed to the CSRNG hardware interface.
+    fw_conditioner_hw_seed: Option<Seed>,
     fw_conditioner_operations: u64,
     corrupt_fw_conditioner_digest: bool,
     health_tester: HealthTester,
@@ -227,6 +230,7 @@ impl Default for EntropySrcState {
             err_code: ReadOnlyRegister::new(0),
             fw_conditioner_input: Vec::new(),
             fw_conditioner_output: VecDeque::new(),
+            fw_conditioner_hw_seed: None,
             fw_conditioner_operations: 0,
             corrupt_fw_conditioner_digest: false,
             health_tester: HealthTester::new(),
@@ -291,11 +295,17 @@ impl EntropySrcState {
                 if self.corrupt_fw_conditioner_digest {
                     digest[0] ^= 1;
                 }
-                self.fw_conditioner_output.extend(
-                    digest
-                        .chunks_exact(4)
-                        .map(|word| u32::from_le_bytes(word.try_into().unwrap())),
-                );
+                // As in RTL, ES_ROUTE selects firmware or the CSRNG
+                // hardware interface for every conditioned output.
+                if self.entropy_control & 0xf == MultiBitBool::True as u32 {
+                    self.fw_conditioner_output.extend(
+                        digest
+                            .chunks_exact(4)
+                            .map(|word| u32::from_le_bytes(word.try_into().unwrap())),
+                    );
+                } else {
+                    self.fw_conditioner_hw_seed = Some(digest.into());
+                }
             }
         }
         self.fw_ov_sha3_start = start;
@@ -568,6 +578,7 @@ impl EntropySrc {
         if data == MultiBitBool::False as u32 {
             self.state.fw_conditioner_input.clear();
             self.state.fw_conditioner_output.clear();
+            self.state.fw_conditioner_hw_seed = None;
             self.state.interrupt_state &= !1;
         }
         if self.state.firmware_override_insert() {
@@ -641,6 +652,7 @@ impl EntropySrc {
         state.alert_fail_counts = ReadOnlyRegister::new(0);
         state.fw_conditioner_input.clear();
         state.fw_conditioner_output.clear();
+        state.fw_conditioner_hw_seed = None;
         state.interrupt_state &= !1;
         state.startup_complete = false;
         state.boot_instantiate_complete = false;
@@ -724,6 +736,12 @@ impl EntropySrc {
     }
 
     pub(crate) fn take_seed(&mut self) -> Option<ConditionedSeed> {
+        if let Some(bytes) = self.state.fw_conditioner_hw_seed.take() {
+            return Some(ConditionedSeed {
+                bytes,
+                fips: ConfReadVal::from(self.state.conf).fips_flag() == MultiBitBool::True as u32,
+            });
+        }
         if self.state.firmware_override_insert()
             || self.state.entropy_control & 0xf == MultiBitBool::True as u32
         {
@@ -857,56 +875,62 @@ mod tests {
     }
 
     #[test]
-    fn test_firmware_override_conditioner_known_answer_and_cleanup() {
-        // Override mode must not consume the analog source or seed CSRNG.
-        let mut source = EntropySrc::new(Box::new(std::iter::empty()));
-        source.write(RvSize::Word, OFFSET_CONF, 0x699996).unwrap();
-        source.write(RvSize::Word, 0x28, 0x96).unwrap();
-        source.write(RvSize::Word, 0xa0, 0x66).unwrap();
-        source.write(RvSize::Word, MODULE_ENABLE, 6).unwrap();
-
-        // Flush an empty operation before the OpenTitan conditioner KAT.
-        source.write(RvSize::Word, 0xa4, 6).unwrap();
-        source.write(RvSize::Word, 0xa4, 9).unwrap();
-        for _ in 0..12 {
-            assert_ne!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
-            source.read(RvSize::Word, 0x2c).unwrap();
-            source.write(RvSize::Word, 0, 1).unwrap();
-        }
-        assert_eq!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
-
-        source.write(RvSize::Word, 0xa4, 6).unwrap();
-        for word in [
+    fn test_firmware_override_conditioner_known_answer_routing_and_cleanup() {
+        const MESSAGE: [u32; 12] = [
             0xa52a0da9, 0xcae141b2, 0x6d5bab9d, 0x2c3e5cc0, 0x225afc93, 0x5d31a610, 0x91b7f960,
             0x0d566bb3, 0xef35e170, 0x94ba7d8e, 0x534eb741, 0x6b60b0da,
-        ] {
-            source.write(RvSize::Word, 0xb4, word).unwrap();
-        }
-        source.write(RvSize::Word, 0xa4, 9).unwrap();
-        assert!(source.take_seed().is_none());
-        for expected in [
+        ];
+        const DIGEST: [u32; 12] = [
             0x1c88164a, 0x5ff456e1, 0x0845dbdf, 0xbe233f8e, 0x7a5a4c1b, 0x5d31356a, 0x751cc536,
             0x337375f2, 0x85a1ac19, 0x1333abd4, 0xf745fe0f, 0xc5bbf151,
-        ] {
-            assert_ne!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
-            assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), expected);
-            source.write(RvSize::Word, 0, 1).unwrap();
+        ];
+        // The same digest goes only to the destination ES_ROUTE selects.
+        for route_to_firmware in [true, false] {
+            // Override mode must not consume the analog source.
+            let mut source = EntropySrc::new(Box::new(std::iter::empty()));
+            source.write(RvSize::Word, OFFSET_CONF, 0x699996).unwrap();
+            let route = if route_to_firmware { 0x96 } else { 0x99 };
+            source.write(RvSize::Word, 0x28, route).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x66).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 6).unwrap();
+
+            source.write(RvSize::Word, 0xa4, 6).unwrap();
+            for word in MESSAGE {
+                source.write(RvSize::Word, 0xb4, word).unwrap();
+            }
+            source.write(RvSize::Word, 0xa4, 9).unwrap();
+
+            if route_to_firmware {
+                assert!(source.take_seed().is_none());
+                for expected in DIGEST {
+                    assert_ne!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
+                    assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), expected);
+                    source.write(RvSize::Word, 0, 1).unwrap();
+                }
+            } else {
+                let seed = source.take_seed().unwrap();
+                let expected: Vec<u8> = DIGEST.iter().flat_map(|w| w.to_le_bytes()).collect();
+                assert_eq!(seed.bytes.as_slice(), expected.as_slice());
+                assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), 0);
+                assert!(source.take_seed().is_none());
+            }
+            assert_eq!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
+
+            // Disabling discards a completed but unconsumed deterministic digest.
+            source.write(RvSize::Word, 0xa4, 6).unwrap();
+            source.write(RvSize::Word, 0xa4, 9).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 9).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x99).unwrap();
+            assert!(source.state.fw_conditioner_input.is_empty());
+            assert!(source.state.fw_conditioner_output.is_empty());
+            assert!(source.state.fw_conditioner_hw_seed.is_none());
+            assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), 0);
+            assert_eq!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
+
+            source.write(RvSize::Word, 0x14, 0).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x66).unwrap();
+            assert_eq!(source.read(RvSize::Word, 0xa0).unwrap(), 0x99);
         }
-        assert_eq!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
-
-        // Disabling also discards a completed but unread deterministic digest.
-        source.write(RvSize::Word, 0xa4, 6).unwrap();
-        source.write(RvSize::Word, 0xa4, 9).unwrap();
-        source.write(RvSize::Word, MODULE_ENABLE, 9).unwrap();
-        source.write(RvSize::Word, 0xa0, 0x99).unwrap();
-        assert!(source.state.fw_conditioner_input.is_empty());
-        assert!(source.state.fw_conditioner_output.is_empty());
-        assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), 0);
-        assert_eq!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
-
-        source.write(RvSize::Word, 0x14, 0).unwrap();
-        source.write(RvSize::Word, 0xa0, 0x66).unwrap();
-        assert_eq!(source.read(RvSize::Word, 0xa0).unwrap(), 0x99);
     }
 
     #[test]
@@ -928,10 +952,12 @@ mod tests {
         let mut source = EntropySrc::new(make_itrng_nibbles());
         source.state.fw_conditioner_input.push(1);
         source.state.fw_conditioner_output.push_back(1);
+        source.state.fw_conditioner_hw_seed = Some([1; 48]);
         source.state.interrupt_state |= 1;
         source.write(RvSize::Word, 0xd4, 1).unwrap();
         assert!(source.state.fw_conditioner_input.is_empty());
         assert!(source.state.fw_conditioner_output.is_empty());
+        assert!(source.state.fw_conditioner_hw_seed.is_none());
         assert_eq!(source.state.interrupt_state & 1, 0);
     }
 

@@ -31,6 +31,10 @@ pub(crate) fn conditioner_kat<M: MmioMut>(regs: &RegisterBlock<M>) -> CaliptraRe
         return Err(CaliptraError::DRIVER_ENTROPY_SRC_KAT_BAD_STATE);
     }
     wait_until(|| regs.regwen().read().regwen())?;
+    // Disabling a source mid-permutation leaves SHA3 state behind and can set
+    // the stale-seed flush flag, which drops the next digest. Zeroize clears
+    // both and keeps the configuration.
+    regs.ctrl().write(|w| w.zeroize(true));
     // Clear stale recoverable alerts from earlier operation (e.g.
     // postht_entropy_drop_alert on debug-unlocked update reset) before checking
     // for persistent or KAT-induced faults.
@@ -88,12 +92,6 @@ fn run_kat<M: MmioMut>(regs: &RegisterBlock<M>) -> CaliptraResult<()> {
         return Err(CaliptraError::DRIVER_ENTROPY_SRC_KAT_BAD_STATE);
     }
 
-    // Disabling ENTROPY_SRC does not clear an aborted SHA3 operation. Finish
-    // and drain an empty operation before testing the fixed message.
-    condition(regs, &[])?;
-    for _ in 0..DIGEST_WORDS {
-        let _ = read_word(regs)?;
-    }
     condition(regs, &KAT_MESSAGE)?;
     let mut difference = 0;
     for expected in KAT_DIGEST {
@@ -105,7 +103,10 @@ fn run_kat<M: MmioMut>(regs: &RegisterBlock<M>) -> CaliptraResult<()> {
     Ok(())
 }
 
-fn condition<M: MmioMut>(regs: &RegisterBlock<M>, message: &[u32]) -> CaliptraResult<()> {
+fn condition<M: MmioMut>(
+    regs: &RegisterBlock<M>,
+    message: &[u32; DIGEST_WORDS],
+) -> CaliptraResult<()> {
     regs.fw_ov_sha3_start()
         .write(|w| w.fw_ov_insert_start(MULTIBIT_TRUE));
     for word in message {
@@ -146,12 +147,20 @@ fn restore_configuration<M: MmioMut>(
     regs.entropy_control().write(|_| control.into());
     regs.interrupt_state()
         .write(|w| w.es_entropy_valid(true).es_observe_fifo_ready(true));
-    if regs.fw_ov_control().read().fw_ov_mode() != MULTIBIT_FALSE
-        || regs.fw_ov_control().read().fw_ov_entropy_insert() != MULTIBIT_FALSE
+    // REGWEN treats an invalid MODULE_ENABLE encoding as disabled, so require
+    // exact readback before allowing production configuration.
+    let override_control = regs.fw_ov_control().read();
+    if regs.module_enable().read().module_enable() != MULTIBIT_FALSE
+        || regs.fw_ov_sha3_start().read().fw_ov_insert_start() != MULTIBIT_FALSE
+        || override_control.fw_ov_mode() != MULTIBIT_FALSE
+        || override_control.fw_ov_entropy_insert() != MULTIBIT_FALSE
         || u32::from(regs.conf().read()) != conf
         || u32::from(regs.entropy_control().read()) != control
     {
         return Err(CaliptraError::DRIVER_ENTROPY_SRC_KAT_BAD_STATE);
+    }
+    if has_fault(regs) {
+        return Err(CaliptraError::DRIVER_ENTROPY_SRC_KAT_HW_FAULT);
     }
     Ok(())
 }
@@ -183,6 +192,13 @@ mod tests {
         output_stalled: bool,
         hardware_fault: bool,
         cleanup_stalled: bool,
+        /// RTL sha3_flush_q: drops the next digest until zeroize.
+        stale_flush: bool,
+        /// Store an invalid MODULE_ENABLE encoding when cleanup disables.
+        cleanup_invalid_enable: bool,
+        /// Raise a recoverable alert when cleanup disables.
+        cleanup_alert: bool,
+        zeroizes: Cell<usize>,
     }
 
     impl KatMmio {
@@ -206,6 +222,10 @@ mod tests {
                 output_stalled: false,
                 hardware_fault: false,
                 cleanup_stalled: false,
+                stale_flush: false,
+                cleanup_invalid_enable: false,
+                cleanup_alert: false,
+                zeroizes: Cell::new(0),
             }
         }
 
@@ -230,15 +250,16 @@ mod tests {
             let offset = src as usize - EntropySrcReg::PTR as usize;
             let value = match offset {
                 0 => u32::from(!self.output_stalled && self.output_word.get() < DIGEST_WORDS),
+                // Like RTL, invalid encodings count as disabled.
                 0x18 => u32::from(
-                    self.registers.borrow()[0x20 / 4] == MULTIBIT_FALSE
-                        && !(self.cleanup_stalled && self.operations.get() == 2),
+                    self.registers.borrow()[0x20 / 4] != MULTIBIT_TRUE
+                        && !(self.cleanup_stalled && self.operations.get() == 1),
                 ),
                 0x2c => {
                     let index = self.output_word.get();
                     self.output_word.set(index + 1);
                     self.reads.set(self.reads.get() + 1);
-                    if self.operations.get() == 2 {
+                    if self.operations.get() == 1 {
                         KAT_DIGEST[index] ^ u32::from(self.corrupt_word == Some(index))
                     } else {
                         0
@@ -259,17 +280,36 @@ mod tests {
             let mut registers = self.registers.borrow_mut();
             match offset {
                 0xa4 if value == MULTIBIT_TRUE => self.input_word.set(0),
-                0xa4 if registers[0xa4 / 4] == MULTIBIT_TRUE => {
-                    if self.operations.get() == 1 {
-                        assert_eq!(self.input_word.get(), KAT_MESSAGE.len());
-                    }
+                // Restore drops insert-start after disabling; no operation.
+                0xa4 if registers[0xa4 / 4] == MULTIBIT_TRUE
+                    && registers[0x20 / 4] == MULTIBIT_TRUE =>
+                {
+                    assert_eq!(self.input_word.get(), KAT_MESSAGE.len());
                     self.operations.set(self.operations.get() + 1);
+                    if self.stale_flush && self.zeroizes.get() == 0 {
+                        return;
+                    }
                     self.output_word.set(0);
                 }
                 0xb4 => {
-                    assert_eq!(self.operations.get(), 1);
+                    assert_eq!(self.operations.get(), 0);
                     assert_eq!(value, KAT_MESSAGE[self.input_word.get()]);
                     self.input_word.set(self.input_word.get() + 1);
+                }
+                0xd4 => {
+                    assert_eq!(value, 1);
+                    assert_eq!(registers[0x20 / 4], MULTIBIT_FALSE);
+                    self.zeroizes.set(self.zeroizes.get() + 1);
+                    return;
+                }
+                0x20 if value == MULTIBIT_FALSE && self.operations.get() > 0 => {
+                    if self.cleanup_alert {
+                        registers[0xc4 / 4] = 1;
+                    }
+                    if self.cleanup_invalid_enable {
+                        registers[0x20 / 4] = 0x5;
+                        return;
+                    }
                 }
                 _ => (),
             }
@@ -278,12 +318,34 @@ mod tests {
     }
 
     #[test]
-    fn conditioner_kat_flushes_then_checks_every_word_and_restores_configuration() {
-        let mmio = KatMmio::new();
-        assert_eq!(mmio.run(), Ok(()));
-        assert_eq!(mmio.operations.get(), 2);
-        assert_eq!(mmio.reads.get(), 2 * DIGEST_WORDS);
-        mmio.assert_restored();
+    fn conditioner_kat_zeroizes_then_checks_every_word_and_restores_configuration() {
+        // A stale flush left by an earlier disable must not drop the KAT digest.
+        for stale_flush in [false, true] {
+            let mmio = KatMmio {
+                stale_flush,
+                ..KatMmio::new()
+            };
+            assert_eq!(mmio.run(), Ok(()));
+            assert_eq!(mmio.zeroizes.get(), 1);
+            assert_eq!(mmio.operations.get(), 1);
+            assert_eq!(mmio.reads.get(), DIGEST_WORDS);
+            mmio.assert_restored();
+        }
+    }
+
+    #[test]
+    fn conditioner_kat_rejects_faulty_cleanup() {
+        for (cleanup_invalid_enable, cleanup_alert, error) in [
+            (true, false, CaliptraError::DRIVER_ENTROPY_SRC_KAT_BAD_STATE),
+            (false, true, CaliptraError::DRIVER_ENTROPY_SRC_KAT_HW_FAULT),
+        ] {
+            let mmio = KatMmio {
+                cleanup_invalid_enable,
+                cleanup_alert,
+                ..KatMmio::new()
+            };
+            assert_eq!(mmio.run(), Err(error));
+        }
     }
 
     #[test]
@@ -297,7 +359,7 @@ mod tests {
                 mmio.run(),
                 Err(CaliptraError::DRIVER_ENTROPY_SRC_KAT_MISMATCH)
             );
-            assert_eq!(mmio.reads.get(), 2 * DIGEST_WORDS);
+            assert_eq!(mmio.reads.get(), DIGEST_WORDS);
             mmio.assert_restored();
         }
     }

@@ -131,7 +131,7 @@ fn test_entropy_source_conditioner_kat_failure_is_fatal_in_rom() {
         );
         assert_eq!(
             hw.entropy_source_conditioner_operations(),
-            if secondary { [2, 2] } else { [2, 0] }
+            if secondary { [1, 1] } else { [1, 0] }
         );
         assert!(!hw.ready_for_fw());
         assert!(!hw.soc_ifc().cptra_flow_status().read().ready_for_runtime());
@@ -236,7 +236,7 @@ fn check_warm_reset_success(dual_itrng: bool) {
     )))]
     if dual_itrng {
         assert_eq!(hw.entropy_combiner_kat_starts(), 1);
-        assert_eq!(hw.entropy_source_conditioner_operations(), [2, 2]);
+        assert_eq!(hw.entropy_source_conditioner_operations(), [1, 1]);
     }
     hw.warm_reset_flow().unwrap();
     wait_for_runtime(&mut hw);
@@ -255,7 +255,7 @@ fn check_warm_reset_success(dual_itrng: bool) {
     )))]
     if dual_itrng {
         assert_eq!(hw.entropy_combiner_kat_starts(), 2);
-        assert_eq!(hw.entropy_source_conditioner_operations(), [4, 4]);
+        assert_eq!(hw.entropy_source_conditioner_operations(), [2, 2]);
     }
     if dual_itrng {
         hw.output().take(usize::MAX);
@@ -277,7 +277,7 @@ fn check_warm_reset_success(dual_itrng: bool) {
         )))]
         {
             assert_eq!(hw.entropy_combiner_kat_starts(), 2);
-            assert_eq!(hw.entropy_source_conditioner_operations(), [4, 4]);
+            assert_eq!(hw.entropy_source_conditioner_operations(), [2, 2]);
         }
         wait_for_runtime(&mut hw);
     }

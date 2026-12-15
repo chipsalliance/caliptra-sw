@@ -877,6 +877,14 @@ fn trng_nibbles() -> impl Iterator<Item = u8> + Clone {
         .cycle()
 }
 
+/// Extra good nibbles before a fault planted after the startup windows.
+///
+/// On RTL, ROM's conditioner KAT enables ENTROPY_SRC in firmware-override
+/// mode, which consumes some iTRNG nibbles before production startup. The
+/// emulator consumes none. Place faults this far into the first continuous
+/// window, so they land there for any KAT consumption up to this margin.
+const CONDITIONER_KAT_NIBBLE_MARGIN: usize = 256;
+
 // Helper function to run CSRNG test binaries with specific entropy nibbles.
 fn test_csrng_with_nibbles(
     fwid: &FwId<'static>,
@@ -1267,8 +1275,8 @@ fn test_csrng_runtime_health_failure() {
     )
     .unwrap();
 
-    // Provide just enough good entropy for startup health testing (two 4096-bit windows),
-    // then switch to bad entropy. The bad entropy (stuck at all 1s) will cause
+    // Provide enough good entropy for startup health testing (two 4096-bit
+    // windows plus the KAT margin), then switch to bad entropy. The bad entropy (stuck at all 1s) will cause
     // the repetition count test to fail during subsequent generate operations.
     //
     // Startup health testing: 2 windows x 1024 nibbles = 2048 nibbles
@@ -1279,7 +1287,7 @@ fn test_csrng_runtime_health_failure() {
 
     let itrng_nibbles = Box::new(
         trng_nibbles()
-            .take(STARTUP_NIBBLES)
+            .take(STARTUP_NIBBLES + CONDITIONER_KAT_NIBBLE_MARGIN)
             .chain(iter::repeat(0b1111)), // Stuck at all 1s - will fail repcnt
     );
 
@@ -1328,14 +1336,14 @@ fn test_csrng_alert_threshold() {
     const STARTUP_NIBBLES: usize = 1024 * 2;
     const REPCNT_THRESHOLD: u32 = 20;
 
-    // Two clean startup windows, then a single REPCNT/REPCNTS burst in
-    // continuous window 3 bounded by 0x0 breakers so adjacent nibbles cannot
+    // Two clean startup windows plus the KAT margin, then a single
+    // REPCNT/REPCNTS burst in continuous window 3 bounded by 0x0 breakers so adjacent nibbles cannot
     // extend the run in single-bit mode. The repeat counter starts at 1, so
     // `T - 1 + pulses` identical nibbles produce exactly `pulses` failure events.
     let stream = |pulses: usize| {
         Box::new(
             trng_nibbles()
-                .take(STARTUP_NIBBLES)
+                .take(STARTUP_NIBBLES + CONDITIONER_KAT_NIBBLE_MARGIN)
                 .chain(iter::once(0x0))
                 .chain(iter::repeat_n(0xF, REPCNT_THRESHOLD as usize - 1 + pulses))
                 .chain(iter::once(0x0))

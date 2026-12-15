@@ -220,7 +220,7 @@ impl ModelEmulated {
         self.cpu.bus.inner().bus.entropy_zeroize_counts()
     }
 
-    /// Completed firmware-override SHA3 operations on [ES0, ES1], including flushes.
+    /// Completed firmware-override SHA3 operations on [ES0, ES1].
     pub fn entropy_source_conditioner_operations(&self) -> [u64; 2] {
         self.cpu
             .bus

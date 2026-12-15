@@ -162,12 +162,16 @@ read-only until power-good reset.
   conditioner KAT on ES0 and, in dual-iTRNG mode, ES1. This tests each source's
   actual conditioner, independently of the CSRNG and entropy-combiner KATs.
   Firmware override injects a fixed 48-byte message and routes the digest only
-  to firmware. An empty operation first flushes any aborted conditioner state.
+  to firmware. `ENTROPY_SRC_CTRL.ZEROIZE` first clears any conditioner state
+  left by an earlier disable, including a pending stale-seed flush that would
+  drop the KAT digest.
   All FIFO and completion waits are bounded. A bad state, digest mismatch,
   timeout, or hardware fault fails initialization before production entropy
   generation.
 - The source is disabled and its pipeline drained before firmware override is
   cleared and the original configuration is restored, including on KAT failure.
+  ROM then requires `MODULE_ENABLE` and `FW_OV_SHA3_START` to read back exactly
+  as false and checks for faults again before production configuration.
   Deterministic test output is never used to seed CSRNG. Normal source
   configuration and startup health tests follow a successful KAT. Locked or
   already-enabled sources are not reopened by FMC, Runtime, or update reset
