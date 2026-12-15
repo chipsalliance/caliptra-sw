@@ -183,6 +183,25 @@ pub struct DmaWriteTransaction {
     pub aes_gcm: bool,
 }
 
+/// Poll an already-borrowed DMA register block until the engine is idle.
+/// Reports a DMA error once. On a DMA error that keeps the engine busy, this
+/// loops forever.
+#[inline(never)]
+fn wait_dma_idle(dma: &RegisterBlock<RealMmioMut>) {
+    let mut reported = false;
+    loop {
+        let status = dma.status0().read();
+        if status.error() && !reported {
+            reported = true;
+            let error_type = dma.intr_block_rf().error_internal_intr_r().read();
+            cprintln!("DMA error! ({:?})", u32::from(error_type));
+        }
+        if !status.busy() {
+            break;
+        }
+    }
+}
+
 /// Dma Widget
 /// Safety: only one instance of the DMA widget should be created.
 #[derive(Default)]
@@ -318,18 +337,8 @@ impl Dma {
     ///
     /// This function will block until the DMA transaction is completed successfully.
     /// On a DMA error, this will loop forever.
-    #[inline(never)]
     pub fn wait_for_dma_complete(&self) {
-        self.with_dma(|dma| loop {
-            let status = dma.status0().read();
-            if status.error() {
-                let error_type = dma.intr_block_rf().error_internal_intr_r().read();
-                cprintln!("DMA error! ({:?})", u32::from(error_type));
-            }
-            if !status.busy() {
-                break;
-            }
-        });
+        self.with_dma(|dma| wait_dma_idle(&dma));
     }
 
     /// Read data from the DMA FIFO
@@ -1344,7 +1353,7 @@ impl<'a> DmaRecovery<'a> {
                             .go(true)
                     });
                     dma.write_data().write(|_| *word);
-                    self.dma.wait_for_dma_complete();
+                    wait_dma_idle(&dma);
                 }
             });
             dword_offset += max_batch;
@@ -1392,7 +1401,7 @@ impl<'a> DmaRecovery<'a> {
                     });
                     while dma.status0().read().fifo_depth() == 0 {}
                     *item = dma.read_data().read();
-                    self.dma.wait_for_dma_complete();
+                    wait_dma_idle(&dma);
                 }
             });
             self.dma
@@ -1433,7 +1442,7 @@ impl<'a> DmaRecovery<'a> {
                         .wr_route(|_| WrRouteE::Disable)
                         .go(true)
                 });
-                self.dma.wait_for_dma_complete();
+                wait_dma_idle(&dma);
             }
         });
     }
