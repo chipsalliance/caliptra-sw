@@ -28,3 +28,12 @@ git submodule update --init --recursive hw/latest/caliptra-ss  # Needed the firs
 
 Cargo will compile the RTL into verilated C++, compile the generated C++ into a
 static library, and link to this library from the Rust crate.
+
+These environment variables change how the library is built:
+
+- `CALIPTRA_VERILATOR_TRACE=1`: add VCD trace support. This roughly doubles the
+  C++ build time and raises its peak memory use. Without it, asking for a VCD
+  trace returns `TraceError::NotSupported`.
+- `CALIPTRA_VERILATOR_THREADS=N`: evaluate the model with N threads
+  (default 1).
+- `CALIPTRA_VERILATOR_JOBS=N`: number of parallel C++ compile jobs.
