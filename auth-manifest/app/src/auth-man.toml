@@ -49,6 +49,7 @@ classification = 0
 digest = "99514329186b2f6ae4a1329e7ee6c610a729636335174ac6b740f9028396fcc803d0e93863a7c3d90f86beee782f4f3f"
 source = 2
 fw_id = 2
+mcu_runtime_svn = 0
 exec_bit = 0
 ignore_auth_check = true
 dma_single_dword_read = false

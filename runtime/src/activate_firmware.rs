@@ -17,7 +17,10 @@ use core::mem::offset_of;
 use crate::authorize_and_stash::{self, AuthorizeAndStashCmd};
 use crate::drivers::{CaliptraManagedDpeContext, McuFwStatus, McuResetReason};
 use crate::Drivers;
-use crate::{manifest::find_metadata_entry_by_type, mutrefbytes};
+use crate::{
+    manifest::{find_metadata_entry_by_type, verify_mcu_runtime_svn},
+    mutrefbytes,
+};
 use caliptra_api::mailbox::{ActivateFirmwareFlags, AuthorizeAndStashReq, ImageHashSource};
 use caliptra_auth_man_types::ImageMetadataFlags;
 use caliptra_common::mailbox_api::AuthManifestSource;
@@ -130,6 +133,7 @@ impl ActivateFirmwareCmd {
                 manifest_source,
             )
             .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
+            verify_mcu_runtime_svn(&drivers.soc_ifc, image_metadata)?;
             let exec_bit = ImageMetadataFlags(image_metadata.flags).exec_bit() as u8;
             // Check if exec_bit is valid
             // Note that bits 0 and 1 are reserved. Refer to
@@ -308,8 +312,7 @@ impl ActivateFirmwareCmd {
                 )
                 .map_err(|_| ())?;
 
-            // Update MCU RT DPE context with new measurement.
-            // SVN stays the same as the recovery boot value.
+            // Update MCU RT DPE context with the authorized measurement and signed SVN.
             let auth_and_stash_req = AuthorizeAndStashReq {
                 fw_id: ActivateFirmwareReq::MCU_IMAGE_ID.to_le_bytes(),
                 measurement: [0; 48],
@@ -326,9 +329,13 @@ impl ActivateFirmwareCmd {
                 .manifest1
                 .header
                 .pl0_pauser;
-            let (authorization_result, measurement) =
-                AuthorizeAndStashCmd::authorize_image(drivers, &auth_and_stash_req)
-                    .map_err(|_| ())?;
+            let mut measurement = [0u8; 48];
+            let (authorization_result, svn) = AuthorizeAndStashCmd::authorize_image(
+                drivers,
+                &auth_and_stash_req,
+                &mut measurement,
+            )
+            .map_err(|_| ())?;
 
             // Make sure the image was properly authorized.
             if authorization_result != authorize_and_stash::IMAGE_AUTHORIZED_VENDOR_OWNER
@@ -340,6 +347,7 @@ impl ActivateFirmwareCmd {
                 .update_caliptra_managed_measurement(
                     CaliptraManagedDpeContext::McuRt,
                     &measurement,
+                    Some(svn),
                     Some(pl0_pauser_locality),
                 )
                 .map_err(|_| ())?;

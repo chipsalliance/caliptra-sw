@@ -13,10 +13,12 @@ Abstract:
 --*/
 
 use anyhow::Context;
+use caliptra_api::mailbox::ActivateFirmwareReq;
 use caliptra_auth_man_gen::AuthManifestGeneratorKeyConfig;
 use caliptra_auth_man_types::ImageMetadataFlags;
 use caliptra_auth_man_types::{
     Addr64, AuthManifestImageMetadata, AuthManifestPrivKeysConfig, AuthManifestPubKeysConfig,
+    MCU_RUNTIME_SVN_MAX,
 };
 #[cfg(feature = "openssl")]
 use caliptra_image_crypto::OsslCrypto as Crypto;
@@ -52,6 +54,7 @@ pub struct ImageMetadataConfigFromFile {
     ignore_auth_check: bool,
     #[serde(default)]
     dma_single_dword_read: bool,
+    mcu_runtime_svn: Option<u32>,
     component_id: u32,
     image_load_address: u64,
     image_staging_address: u64,
@@ -151,6 +154,17 @@ pub(crate) fn image_metadata_config_from_file(
         flags.set_image_source(image.source);
         flags.set_dma_single_dword_read(image.dma_single_dword_read);
         flags.set_exec_bit(image.exec_bit);
+        if let Some(svn) = image.mcu_runtime_svn {
+            anyhow::ensure!(
+                image.fw_id == ActivateFirmwareReq::MCU_IMAGE_ID,
+                "mcu_runtime_svn is only valid for MCU runtime (fw_id = 2)"
+            );
+            anyhow::ensure!(
+                svn <= MCU_RUNTIME_SVN_MAX,
+                "mcu_runtime_svn must be in 0..={MCU_RUNTIME_SVN_MAX}"
+            );
+            flags.set_mcu_runtime_svn(svn);
+        }
 
         let image_metadata = AuthManifestImageMetadata {
             fw_id: image.fw_id,
@@ -193,6 +207,7 @@ mod tests {
 
     const EXAMPLE_CONFIG: &str = include_str!("auth-man.toml");
     const DWORD_FIELD: &str = "dma_single_dword_read = false";
+    const MCU_SVN_FIELD: &str = "mcu_runtime_svn = 0";
 
     fn assert_manifest_flags(input: &str, expected_dword_flags: &[bool]) {
         let config: AuthManifestConfigFromFile = toml::from_str(input).unwrap();
@@ -211,6 +226,7 @@ mod tests {
                     | (u32::from(input.ignore_auth_check) << 2)
                     | (u32::from(expected) << 3)
                     | (input.exec_bit << 8)
+                    | (input.mcu_runtime_svn.unwrap_or(0) << 16)
             );
         }
 
@@ -273,6 +289,47 @@ mod tests {
             let input =
                 EXAMPLE_CONFIG.replace(DWORD_FIELD, &format!("dma_single_dword_read = {value}"));
             assert!(toml::from_str::<AuthManifestConfigFromFile>(&input).is_err());
+        }
+    }
+
+    #[test]
+    fn test_mcu_runtime_svn_defaults_to_zero() {
+        let input = EXAMPLE_CONFIG.replace(MCU_SVN_FIELD, "");
+        assert_manifest_flags(&input, &[false, false, false]);
+    }
+
+    #[test]
+    fn test_mcu_runtime_svn_encoded_in_both_manifests() {
+        for svn in [0, 1, 127, 128] {
+            let input = EXAMPLE_CONFIG.replace(MCU_SVN_FIELD, &format!("mcu_runtime_svn = {svn}"));
+            assert_manifest_flags(&input, &[false, false, false]);
+        }
+    }
+
+    #[test]
+    fn test_mcu_runtime_svn_rejects_out_of_range_values() {
+        for svn in [129, 255, 256, u32::MAX] {
+            let input = EXAMPLE_CONFIG.replace(MCU_SVN_FIELD, &format!("mcu_runtime_svn = {svn}"));
+            let config: AuthManifestConfigFromFile = toml::from_str(&input).unwrap();
+            let err = image_metadata_config_from_file(&config.image_metadata_list).unwrap_err();
+            assert!(err
+                .to_string()
+                .contains("mcu_runtime_svn must be in 0..=128"));
+        }
+    }
+
+    #[test]
+    fn test_mcu_runtime_svn_rejects_non_mcu_entries() {
+        for fw_id in [1, 3] {
+            let input = EXAMPLE_CONFIG.replace(
+                &format!("fw_id = {fw_id}"),
+                &format!("fw_id = {fw_id}\nmcu_runtime_svn = 0"),
+            );
+            let config: AuthManifestConfigFromFile = toml::from_str(&input).unwrap();
+            let err = image_metadata_config_from_file(&config.image_metadata_list).unwrap_err();
+            assert!(err
+                .to_string()
+                .contains("mcu_runtime_svn is only valid for MCU runtime"));
         }
     }
 }

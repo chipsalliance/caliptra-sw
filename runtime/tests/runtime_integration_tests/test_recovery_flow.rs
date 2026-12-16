@@ -5,6 +5,7 @@
 use crate::common::{run_rt_test, run_rt_test_pqc, RuntimeTestArgs, PQC_KEY_TYPE};
 use crate::test_info::get_fwinfo_allow_attestation_disabled;
 use crate::test_set_auth_manifest::create_auth_manifest_with_metadata;
+use caliptra_api::SocManager;
 use caliptra_auth_man_gen::default_test_manifest::create_test_auth_manifest_with_config;
 use caliptra_auth_man_gen::{
     AuthManifestGenerator, AuthManifestGeneratorConfig, AuthManifestGeneratorKeyConfig,
@@ -21,7 +22,7 @@ use caliptra_drivers::DmaRecovery;
 #[cfg(not(feature = "fpga_subsystem"))]
 use caliptra_emu_bus::{Device, EventData};
 use caliptra_error::CaliptraError;
-use caliptra_hw_model::{DefaultHwModel, HwModel, InitParams};
+use caliptra_hw_model::{DefaultHwModel, DeviceLifecycle, HwModel, InitParams, SecurityState};
 use caliptra_image_crypto::OsslCrypto as Crypto;
 use caliptra_image_fake_keys::*;
 use caliptra_image_gen::from_hw_format;
@@ -558,15 +559,14 @@ fn assert_auth_failure_reported(model: &mut DefaultHwModel, image_idx: u32, reco
 
 #[cfg_attr(any(feature = "verilator", feature = "fpga_realtime"), ignore)]
 #[test]
-fn test_recovery_flow_with_svn() {
-    // Test that recovery boot passes the SoC manifest SVN to the MCU RT DPE context.
-    // The manifest is created with SVN=5, and fuses are configured to allow it.
+fn test_recovery_flow_with_independent_mcu_runtime_svn() {
     use crate::test_set_auth_manifest::create_auth_manifest_with_metadata_with_svn;
 
     let mcu_fw = vec![0x37u8; 256];
     const IMAGE_SOURCE_IN_REQUEST: u32 = 1;
     let mut flags = ImageMetadataFlags(0);
     flags.set_image_source(IMAGE_SOURCE_IN_REQUEST);
+    flags.set_mcu_runtime_svn(3);
     let crypto = Crypto::default();
     let digest = from_hw_format(&crypto.sha384_digest(&mcu_fw).unwrap());
     let metadata = vec![AuthManifestImageMetadata {
@@ -581,30 +581,93 @@ fn test_recovery_flow_with_svn() {
         5, // SVN = 5
     );
     let soc_manifest_bytes = soc_manifest.as_bytes();
-    let mut args = RuntimeTestArgs::default();
-    let rom = crate::common::rom_for_fw_integration_tests().unwrap();
-    args.init_params = Some(InitParams {
-        rom: &rom,
+    let args = RuntimeTestArgs {
         subsystem_mode: true,
+        security_state: Some(
+            *SecurityState::default()
+                .set_device_lifecycle(DeviceLifecycle::Manufacturing)
+                .set_debug_locked(true),
+        ),
+        soc_manifest: Some(soc_manifest_bytes),
+        mcu_fw_image: Some(&mcu_fw),
+        soc_manifest_svn: Some(5),
+        mcu_runtime_min_svn: Some(3),
+        soc_manifest_max_svn: Some(127),
+        key_type: Some(FwVerificationPqcKeyType::MLDSA),
         ..Default::default()
-    });
-    args.soc_manifest = Some(soc_manifest_bytes);
-    args.mcu_fw_image = Some(&mcu_fw);
-    args.soc_manifest_svn = Some(5);
-    args.soc_manifest_max_svn = Some(127);
-    args.key_type = Some(FwVerificationPqcKeyType::MLDSA);
+    };
     let mut model = run_rt_test(args);
-    model.step_until_boot_status(RT_READY_FOR_COMMANDS, true);
+    // Normal boot-status updates are suppressed while debug is locked.
+    assert!(model
+        .soc_ifc()
+        .cptra_flow_status()
+        .read()
+        .ready_for_runtime());
 
     let snapshots = dpe_tcb_snapshots(&mut model);
     let somv_tcb_info = find_tcb_snapshot(&snapshots, b"SOMV");
     assert_eq!(somv_tcb_info.svn, Some(5));
     assert_eq!(somv_tcb_info.digest, Some(somv_measurement(&soc_manifest)));
     let somo_tcb_info = find_tcb_snapshot(&snapshots, b"SOMO");
-    assert_eq!(somo_tcb_info.svn, Some(0));
+    assert_eq!(somo_tcb_info.svn, Some(5));
     assert_eq!(somo_tcb_info.digest, Some(somo_measurement(&soc_manifest)));
     let mcfw_tcb_info = find_tcb_snapshot(&snapshots, b"MCFW");
-    assert_eq!(mcfw_tcb_info.svn, Some(5));
+    assert_eq!(mcfw_tcb_info.svn, Some(3));
+    assert_eq!(mcfw_tcb_info.digest, Some(digest));
+}
+
+#[cfg_attr(
+    any(
+        feature = "verilator",
+        feature = "fpga_realtime",
+        feature = "fpga_subsystem"
+    ),
+    ignore
+)]
+#[test]
+fn test_recovery_flow_rejects_mcu_runtime_svn_below_floor() {
+    use crate::test_set_auth_manifest::create_auth_manifest_with_metadata_with_svn;
+
+    let mcu_fw = vec![0x37; 256];
+    let mut flags = ImageMetadataFlags(0);
+    flags.set_image_source(1);
+    flags.set_mcu_runtime_svn(7);
+    let manifest = create_auth_manifest_with_metadata_with_svn(
+        vec![AuthManifestImageMetadata {
+            fw_id: 2,
+            flags: flags.0,
+            digest: sha384_digest(&mcu_fw),
+            ..Default::default()
+        }],
+        FwVerificationPqcKeyType::MLDSA,
+        10,
+    );
+    for encrypted_boot in [false, true] {
+        let mut model = run_rt_test(RuntimeTestArgs {
+            subsystem_mode: true,
+            soc_manifest: Some(manifest.as_bytes()),
+            mcu_fw_image: Some(&mcu_fw),
+            soc_manifest_svn: Some(10),
+            mcu_runtime_min_svn: Some(8),
+            encrypted_boot,
+            successful_reach_rt: false,
+            ..RuntimeTestArgs::test_productions_args()
+        });
+        model.step_until_fatal_error(
+            CaliptraError::RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN.into(),
+            30_000_000,
+        );
+        assert_eq!(
+            model.soc_ifc().ss_generic_fw_exec_ctrl().at(0).read() & (1 << 2),
+            0
+        );
+        #[cfg(not(feature = "fpga_subsystem"))]
+        assert_auth_failure_reported(
+            &mut model,
+            SOC_MANIFEST_INDEX,
+            DmaRecovery::RECOVERY_REASON_MAIN_FIRMWARE_ANTI_ROLLBACK_FAILURE,
+        );
+    }
 }
 
 #[cfg_attr(
@@ -660,7 +723,7 @@ fn test_set_auth_manifest_updates_soc_manifest_dpe_contexts() {
         Some(somv_measurement(&soc_manifest_v5))
     );
     let initial_somo = find_tcb_snapshot(&initial_snapshots, b"SOMO");
-    assert_eq!(initial_somo.svn, Some(0));
+    assert_eq!(initial_somo.svn, Some(5));
     assert_eq!(
         initial_somo.digest,
         Some(somo_measurement(&soc_manifest_v5))
@@ -673,7 +736,7 @@ fn test_set_auth_manifest_updates_soc_manifest_dpe_contexts() {
     assert_eq!(same_somv.svn, Some(5));
     assert_eq!(same_somv.digest, initial_somv.digest);
     let same_somo = find_tcb_snapshot(&same_manifest_snapshots, b"SOMO");
-    assert_eq!(same_somo.svn, Some(0));
+    assert_eq!(same_somo.svn, Some(5));
     assert_eq!(same_somo.digest, initial_somo.digest);
     assert_eq!(quote_pcr31(&mut model), initial_pcr31);
 
@@ -682,14 +745,14 @@ fn test_set_auth_manifest_updates_soc_manifest_dpe_contexts() {
     set_auth_manifest(&mut model, &soc_manifest_v6);
     let updated_snapshots = dpe_tcb_snapshots(&mut model);
     let updated_somv = find_tcb_snapshot(&updated_snapshots, b"SOMV");
-    assert_eq!(updated_somv.svn, Some(5));
+    assert_eq!(updated_somv.svn, Some(6));
     assert_eq!(
         updated_somv.digest,
         Some(somv_measurement(&soc_manifest_v6))
     );
     assert_ne!(updated_somv.digest, initial_somv.digest);
     let updated_somo = find_tcb_snapshot(&updated_snapshots, b"SOMO");
-    assert_eq!(updated_somo.svn, Some(0));
+    assert_eq!(updated_somo.svn, Some(6));
     assert_eq!(
         updated_somo.digest,
         Some(somo_measurement(&soc_manifest_v6))
@@ -711,10 +774,10 @@ fn test_set_auth_manifest_updates_soc_manifest_dpe_contexts() {
     set_auth_manifest(&mut model, &soc_manifest_alt_owner);
     let owner_updated_snapshots = dpe_tcb_snapshots(&mut model);
     let owner_updated_somv = find_tcb_snapshot(&owner_updated_snapshots, b"SOMV");
-    assert_eq!(owner_updated_somv.svn, Some(5));
+    assert_eq!(owner_updated_somv.svn, Some(6));
     assert_eq!(owner_updated_somv.digest, updated_somv.digest);
     let owner_updated_somo = find_tcb_snapshot(&owner_updated_snapshots, b"SOMO");
-    assert_eq!(owner_updated_somo.svn, Some(0));
+    assert_eq!(owner_updated_somo.svn, Some(6));
     assert_eq!(
         owner_updated_somo.digest,
         Some(somo_measurement(&soc_manifest_alt_owner))

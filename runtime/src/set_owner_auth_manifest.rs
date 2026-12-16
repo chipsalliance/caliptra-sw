@@ -19,7 +19,7 @@ Abstract:
 
 use core::mem::size_of;
 
-use crate::manifest::sorted_metadata_lists_overlap;
+use crate::manifest::{sorted_metadata_lists_overlap, verify_mcu_runtime_svn_in_list};
 use crate::set_auth_manifest::SetAuthManifestCmd;
 use crate::Drivers;
 use caliptra_auth_man_types::{
@@ -261,6 +261,7 @@ impl SetOwnerAuthManifestCmd {
         preamble: &OwnerAuthManifestPreamble,
         persistent: &mut OwnerAuthManifestImageMetadataCollection,
         auth_metadata_persistent: &AuthManifestImageMetadataCollection,
+        soc_ifc: &SocIfc,
         sha2: &mut Sha2_512_384,
         ecc384: &mut Ecc384,
         sha256: &mut Sha256,
@@ -310,6 +311,7 @@ impl SetOwnerAuthManifestCmd {
             &mut imc_candidate.image_metadata_list[..imc_candidate.entry_count as usize];
         SetAuthManifestCmd::sort_and_check_duplicate_fwid(new_slice)
             .map_err(|_| CaliptraError::RUNTIME_OWNER_AUTH_MANIFEST_IMC_DUPLICATE_FW_ID)?;
+        verify_mcu_runtime_svn_in_list(soc_ifc, new_slice)?;
 
         let auth_slice = auth_metadata_persistent
             .image_metadata_list
@@ -445,6 +447,7 @@ impl SetOwnerAuthManifestCmd {
                 preamble,
                 owner_imc,
                 &persistent_data.fw.auth_manifest_image_metadata_col,
+                &drivers.soc_ifc,
                 &mut drivers.sha2_512_384,
                 &mut drivers.ecc384,
                 &mut drivers.sha256,

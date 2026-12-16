@@ -1237,6 +1237,62 @@ fn tag_and_get_default_tci(model: &mut DefaultHwModel) -> GetTaggedTciResp {
     GetTaggedTciResp::read_from_bytes(resp.as_slice()).unwrap()
 }
 
+#[test]
+fn test_authorize_and_stash_uses_signed_mcu_runtime_svn() {
+    for manifest_source in [AuthManifestSource::VendorOwner, AuthManifestSource::Owner] {
+        let mut flags = ImageMetadataFlags(0);
+        flags.set_image_source(ImageHashSource::InRequest as u32);
+        flags.set_mcu_runtime_svn(7);
+        let entry = AuthManifestImageMetadata {
+            fw_id: 2,
+            flags: flags.0,
+            digest: IMAGE_DIGEST1,
+            ..Default::default()
+        };
+        let mut model = match manifest_source {
+            AuthManifestSource::VendorOwner => {
+                set_auth_manifest(Some(create_auth_manifest_with_metadata(vec![entry])))
+            }
+            AuthManifestSource::Owner => {
+                let mut model =
+                    set_auth_manifest(Some(create_auth_manifest_with_metadata(vec![make_entry(
+                        3,
+                        IMAGE_DIGEST1,
+                    )])));
+                send_set_owner_auth_manifest(&mut model, &build_owner_manifest(vec![entry], 1));
+                model
+            }
+        };
+        let mut cmd = MailboxReq::AuthorizeAndStash(AuthorizeAndStashReq {
+            fw_id: FW_ID_2,
+            measurement: IMAGE_DIGEST1,
+            svn: u32::MAX,
+            source: ImageHashSource::InRequest as u32,
+            flags: manifest_source.flag_bits(),
+            ..Default::default()
+        });
+        cmd.populate_chksum().unwrap();
+        let resp = model
+            .mailbox_execute(
+                u32::from(CommandId::AUTHORIZE_AND_STASH),
+                cmd.as_bytes().unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        let resp = AuthorizeAndStashResp::read_from_bytes(&resp).unwrap();
+        assert_eq!(
+            resp.auth_req_result,
+            match manifest_source {
+                AuthManifestSource::VendorOwner => IMAGE_AUTHORIZED_VENDOR_OWNER,
+                AuthManifestSource::Owner => IMAGE_AUTHORIZED_OWNER_ONLY,
+            }
+        );
+        let tci = tag_and_get_default_tci(&mut model);
+        assert_eq!(tci.svn, 7);
+        assert_eq!(tci.tci_current, IMAGE_DIGEST1);
+    }
+}
+
 fn authorize_from_memory(
     single_dword_dma: bool,
     manifest_source: AuthManifestSource,

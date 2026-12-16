@@ -12,15 +12,15 @@ Abstract:
 
 --*/
 
-use crate::manifest::find_metadata_entry_by_type;
+use crate::manifest::{find_metadata_entry_by_type, verify_mcu_runtime_svn};
 use crate::stash_measurement::CaliptraManagedContextAccess;
 use crate::{mutrefbytes, Drivers, PauserPrivileges, StashMeasurementCmd};
 use caliptra_auth_man_types::ImageMetadataFlags;
 use caliptra_cfi_derive::cfi_impl_fn;
 use caliptra_cfi_lib::{cfi_assert, cfi_assert_bool, cfi_launder};
 use caliptra_common::mailbox_api::{
-    AuthAndStashFlags, AuthManifestSource, AuthorizeAndStashReq, AuthorizeAndStashResp,
-    ImageHashSource, MailboxRespHeader,
+    ActivateFirmwareReq, AuthAndStashFlags, AuthManifestSource, AuthorizeAndStashReq,
+    AuthorizeAndStashResp, ImageHashSource, MailboxRespHeader,
 };
 use caliptra_dpe::error::DpeErrorCode;
 use caliptra_drivers::{cprintln, AesDmaMode, DmaRecovery};
@@ -84,7 +84,8 @@ impl AuthorizeAndStashCmd {
         cmd: &AuthorizeAndStashReq,
         locality: u32,
     ) -> CaliptraResult<u32> {
-        let (auth_result, stash_measurement) = Self::authorize_image(drivers, cmd)?;
+        let mut stash_measurement = [0u8; 48];
+        let (auth_result, svn) = Self::authorize_image(drivers, cmd, &mut stash_measurement)?;
 
         // Stash the measurement if the image is authorized (vendor+owner
         // or owner-only).
@@ -97,7 +98,7 @@ impl AuthorizeAndStashCmd {
                 drivers,
                 &cmd.fw_id,
                 &stash_measurement,
-                cmd.svn,
+                svn,
                 drivers.caller_privilege_level(),
                 locality,
                 // Only reachable once `authorize_image` matched this image
@@ -122,7 +123,8 @@ impl AuthorizeAndStashCmd {
     pub(crate) fn authorize_image(
         drivers: &mut Drivers,
         cmd: &AuthorizeAndStashReq,
-    ) -> CaliptraResult<(u32, [u8; 48])> {
+        stash_measurement: &mut [u8; 48],
+    ) -> CaliptraResult<(u32, u32)> {
         let source = ImageHashSource::from(cmd.source);
         if source == ImageHashSource::Invalid {
             Err(CaliptraError::RUNTIME_AUTH_AND_STASH_UNSUPPORTED_IMAGE_SOURCE)?;
@@ -140,7 +142,7 @@ impl AuthorizeAndStashCmd {
             &persistent_data.fw.owner_auth_manifest_image_metadata_col;
 
         let cmd_fw_id = u32::from_le_bytes(cmd.fw_id);
-        let mut stash_measurement = cmd.measurement;
+        *stash_measurement = cmd.measurement;
         let manifest_source = AuthManifestSource::from_flags(cmd.flags)
             .map_err(|_| CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
         let metadata_entry = find_metadata_entry_by_type(
@@ -150,15 +152,21 @@ impl AuthorizeAndStashCmd {
             manifest_source,
         );
         let Some(metadata_entry) = metadata_entry else {
-            return Ok((IMAGE_NOT_AUTHORIZED, stash_measurement));
+            return Ok((IMAGE_NOT_AUTHORIZED, cmd.svn));
         };
+        verify_mcu_runtime_svn(&drivers.soc_ifc, metadata_entry)?;
         let success_code = match manifest_source {
             AuthManifestSource::VendorOwner => IMAGE_AUTHORIZED_VENDOR_OWNER,
             AuthManifestSource::Owner => IMAGE_AUTHORIZED_OWNER_ONLY,
         };
 
-        // If 'ignore_auth_check' is set, then skip the image digest comparison and authorize the image.
         let metadata_flags = ImageMetadataFlags(metadata_entry.flags);
+        let svn = if cmd_fw_id == ActivateFirmwareReq::MCU_IMAGE_ID {
+            metadata_flags.mcu_runtime_svn()
+        } else {
+            cmd.svn
+        };
+        // If 'ignore_auth_check' is set, then skip the image digest comparison and authorize the image.
         let auth_result = if metadata_flags.ignore_auth_check() {
             cfi_assert!(cfi_launder(metadata_flags.ignore_auth_check()));
             success_code
@@ -227,7 +235,7 @@ impl AuthorizeAndStashCmd {
                 );
             }
             if cfi_launder(metadata_entry.digest) == measurement {
-                stash_measurement = measurement;
+                *stash_measurement = measurement;
                 caliptra_cfi_lib::cfi_assert_eq_12_words(
                     &Array4x12::from(metadata_entry.digest).0,
                     &Array4x12::from(measurement).0,
@@ -240,6 +248,6 @@ impl AuthorizeAndStashCmd {
             IMAGE_NOT_AUTHORIZED
         };
 
-        Ok((auth_result, stash_measurement))
+        Ok((auth_result, svn))
     }
 }

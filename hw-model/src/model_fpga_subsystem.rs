@@ -63,10 +63,19 @@ use otp_ctrl_mmap as otp;
 // counter, three 4-byte component SVN counters, and the 4-byte FE state.
 const OTP_OWNER_SOC_MANIFEST_MIN_SVN_OFFSET: usize = otp::VENDOR_TEST_OFFSET + 48;
 
-fn seed_manifest_svn_floors(otp_data: &mut [u8], soc_svn: u32, owner_svn: u32) -> Result<()> {
+fn seed_manifest_svn_floors(
+    otp_data: &mut [u8],
+    soc_svn: u32,
+    mcu_svn: u32,
+    owner_svn: u32,
+) -> Result<()> {
     anyhow::ensure!(
         soc_svn <= 128,
         "SoC manifest SVN exceeds the 128-bit OTP field"
+    );
+    anyhow::ensure!(
+        mcu_svn <= 128,
+        "MCU runtime SVN exceeds the 128-bit OTP field"
     );
     anyhow::ensure!(
         owner_svn <= 64,
@@ -75,6 +84,10 @@ fn seed_manifest_svn_floors(otp_data: &mut [u8], soc_svn: u32, owner_svn: u32) -
     let soc_bitmap = 1u128.checked_shl(soc_svn).map_or(u128::MAX, |bit| bit - 1);
     let offset = otp::CPTRA_CORE_SOC_MANIFEST_SVN_OFFSET;
     otp_data[offset..offset + 16].copy_from_slice(&soc_bitmap.to_le_bytes());
+
+    let mcu_bitmap = 1u128.checked_shl(mcu_svn).map_or(u128::MAX, |bit| bit - 1);
+    let offset = otp::MCU_RUNTIME_SVN_OFFSET;
+    otp_data[offset..offset + 16].copy_from_slice(&mcu_bitmap.to_le_bytes());
 
     // Keep an explicitly preloaded owner floor when no override is requested.
     if owner_svn != 0 {
@@ -88,29 +101,38 @@ fn seed_manifest_svn_floors(otp_data: &mut [u8], soc_svn: u32, owner_svn: u32) -
 #[test]
 fn test_seed_manifest_svn_floors() {
     let soc = otp::CPTRA_CORE_SOC_MANIFEST_SVN_OFFSET;
+    let mcu = otp::MCU_RUNTIME_SVN_OFFSET;
     let owner = OTP_OWNER_SOC_MANIFEST_MIN_SVN_OFFSET;
-    assert_eq!((soc, owner), (0x3d8, 0x420));
+    assert_eq!((soc, mcu, owner), (0x3d8, 0x3b8, 0x420));
 
     let unchanged = [0xa5; OTP_SIZE];
     let mut image = unchanged;
-    assert!(seed_manifest_svn_floors(&mut image, 129, 1).is_err());
-    assert!(seed_manifest_svn_floors(&mut image, 1, 65).is_err());
+    assert!(seed_manifest_svn_floors(&mut image, 129, 1, 1).is_err());
+    assert!(seed_manifest_svn_floors(&mut image, 1, 129, 1).is_err());
+    assert!(seed_manifest_svn_floors(&mut image, 1, 1, 65).is_err());
     assert_eq!(image, unchanged);
 
-    seed_manifest_svn_floors(&mut image, 0, 0).unwrap();
+    seed_manifest_svn_floors(&mut image, 0, 0, 0).unwrap();
     assert_eq!(image[soc..soc + 16], [0; 16]);
+    assert_eq!(image[mcu..mcu + 16], [0; 16]);
     assert_eq!(image[owner..owner + 8], [0xa5; 8]);
 
-    for (soc_svn, owner_svn) in [(3, 8), (8, 3), (128, 64)] {
-        seed_manifest_svn_floors(&mut image, soc_svn, owner_svn).unwrap();
+    for (soc_svn, mcu_svn, owner_svn) in [(3, 5, 8), (8, 53, 3), (128, 128, 64)] {
+        seed_manifest_svn_floors(&mut image, soc_svn, mcu_svn, owner_svn).unwrap();
         let soc_bitmap = u128::from_le_bytes(image[soc..soc + 16].try_into().unwrap());
+        let mcu_bitmap = u128::from_le_bytes(image[mcu..mcu + 16].try_into().unwrap());
         let owner_bitmap = u64::from_le_bytes(image[owner..owner + 8].try_into().unwrap());
         assert_eq!(
-            (soc_bitmap.count_ones(), owner_bitmap.count_ones()),
-            (soc_svn, owner_svn)
+            (
+                soc_bitmap.count_ones(),
+                mcu_bitmap.count_ones(),
+                owner_bitmap.count_ones(),
+            ),
+            (soc_svn, mcu_svn, owner_svn)
         );
     }
     image[soc..soc + 16].copy_from_slice(&unchanged[soc..soc + 16]);
+    image[mcu..mcu + 16].copy_from_slice(&unchanged[mcu..mcu + 16]);
     image[owner..owner + 8].copy_from_slice(&unchanged[owner..owner + 8]);
     assert_eq!(image, unchanged);
 }
@@ -2164,9 +2186,9 @@ impl ModelFpgaSubsystem {
                 ..otp::CPTRA_CORE_RUNTIME_SVN_OFFSET + fw_svn.len()]
                 .copy_from_slice(fw_svn);
 
-            // MCU ROM converts the OTP counters to the numeric SoC/owner floors.
-            let [soc_svn, _, owner_svn, _] = self.fuses.soc_manifest_svn;
-            seed_manifest_svn_floors(&mut otp_data, soc_svn, owner_svn)?;
+            // MCU ROM converts the OTP counters to the numeric SoC/MCU/owner floors.
+            let [soc_svn, mcu_svn, owner_svn, _] = self.fuses.soc_manifest_svn;
+            seed_manifest_svn_floors(&mut otp_data, soc_svn, mcu_svn, owner_svn)?;
 
             println!("Provisioning CPTRA_SS_LOCK_HEK_PROD_0 partition.");
             let hek_seed_bytes = self.fuses.hek_seed.as_bytes();

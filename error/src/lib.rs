@@ -2136,6 +2136,16 @@ impl CaliptraError {
             0x000E00BE,
             "Runtime Error: Soft anti-rollback SVN is disabled"
         ),
+        (
+            RUNTIME_MCU_RUNTIME_SVN_GREATER_THAN_MAX,
+            0x000E00BF,
+            "Runtime Error: MCU runtime SVN greater than maximum"
+        ),
+        (
+            RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN,
+            0x000E00C0,
+            "Runtime Error: MCU runtime SVN less than fused minimum"
+        ),
         // FMC Errors
         (FMC_GLOBAL_NMI, 0x000F0001, "FMC Error: Global NMI"),
         (

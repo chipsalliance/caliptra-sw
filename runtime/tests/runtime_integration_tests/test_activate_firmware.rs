@@ -10,7 +10,8 @@ use caliptra_auth_man_types::{AuthManifestImageMetadata, AuthorizationManifest};
 use caliptra_common::checksum::calc_checksum;
 use caliptra_common::mailbox_api::{
     AuthManifestSource, AuthorizeAndStashReq, AuthorizeAndStashResp, CommandId, GetTaggedTciReq,
-    GetTaggedTciResp, ImageHashSource, MailboxReq, MailboxReqHeader, TagTciReq,
+    GetTaggedTciResp, ImageHashSource, MailboxReq, MailboxReqHeader, QuotePcrsEcc384Req,
+    QuotePcrsEcc384Resp, TagTciReq,
 };
 use caliptra_hw_model::{DefaultHwModel, HwModel, InitParams, ModelError};
 use caliptra_kat::CaliptraError;
@@ -54,6 +55,25 @@ pub const SOC_STAGING_OFFSET: usize = 0x500;
 pub const MCU_FW_SIZE: usize = 0x200;
 pub const SOC_FW_SIZE: usize = 256;
 const MCU_TCI_TAG: u32 = u32::from_be_bytes(*b"MCFW");
+const PCR_ID_STASH_MEASUREMENT: usize = 31;
+
+fn quote_stash_pcr(model: &mut DefaultHwModel) -> [u8; 48] {
+    let mut cmd = MailboxReq::QuotePcrsEcc384(QuotePcrsEcc384Req {
+        hdr: MailboxReqHeader { chksum: 0 },
+        nonce: [0xf5; 32],
+    });
+    cmd.populate_chksum().unwrap();
+
+    let resp = model
+        .mailbox_execute(
+            u32::from(CommandId::QUOTE_PCRS_ECC384),
+            cmd.as_bytes().unwrap(),
+        )
+        .unwrap()
+        .expect("We should have received a response");
+    let resp = QuotePcrsEcc384Resp::read_from_bytes(resp.as_slice()).unwrap();
+    resp.pcrs[PCR_ID_STASH_MEASUREMENT]
+}
 
 /// Create a valid RISC-V firmware image that won't crash with an illegal
 /// instruction exception on real FPGA hardware. Uses `0x37` repeated, which
@@ -379,6 +399,93 @@ fn test_activate_mcu_fw_success() {
             updated_mcu_tci.tci_cumulative,
             initial_mcu_tci.tci_cumulative
         );
+    }
+}
+
+#[cfg_attr(
+    any(
+        feature = "verilator",
+        feature = "fpga_realtime",
+        feature = "fpga_subsystem"
+    ),
+    ignore
+)]
+#[test]
+fn test_activate_mcu_runtime_svn_updates_dpe() {
+    for manifest_source in [AuthManifestSource::VendorOwner, AuthManifestSource::Owner] {
+        let mut image = Image {
+            fw_id: MCU_FW_ID_1,
+            staging_offset: MCU_STAGING_OFFSET,
+            load_offset: MCU_LOAD_OFFSET,
+            exec_bit: 2,
+            contents: mcu_test_firmware(),
+        };
+        let mut model = load_and_authorize_fw(std::slice::from_ref(&image));
+        let initial_tci = tag_and_get_mcu_tci(&mut model);
+        assert_eq!(initial_tci.svn, 0);
+        let staging_address = model.staging_physical_address().unwrap();
+        if manifest_source == AuthManifestSource::Owner {
+            send_set_auth_manifest(
+                &mut model,
+                &create_auth_manifest_with_metadata(vec![AuthManifestImageMetadata {
+                    fw_id: SOC_FW_ID_1,
+                    ..Default::default()
+                }]),
+            );
+        }
+
+        for (svn, contents_changed) in [(7, false), (9, true)] {
+            if contents_changed {
+                image.contents[0] ^= 1;
+            }
+            let mut metadata = image.metadata(staging_address);
+            let mut flags = ImageMetadataFlags(metadata.flags);
+            flags.set_mcu_runtime_svn(svn);
+            metadata.flags = flags.0;
+            let previous_tci = get_mcu_tci(&mut model);
+            let previous_pcr31 = quote_stash_pcr(&mut model);
+            match manifest_source {
+                AuthManifestSource::VendorOwner => send_set_auth_manifest(
+                    &mut model,
+                    &create_auth_manifest_with_metadata(vec![metadata]),
+                ),
+                AuthManifestSource::Owner => {
+                    send_set_owner_auth_manifest(
+                        &mut model,
+                        &build_owner_manifest(vec![metadata], 1),
+                    );
+                }
+            }
+            assert_eq!(get_mcu_tci(&mut model).svn, previous_tci.svn);
+            model
+                .write_payload_to_ss_staging_area(&image.contents, image.staging_offset)
+                .unwrap();
+            let mut cmd = MailboxReq::ActivateFirmware(ActivateFirmwareReq {
+                fw_id_count: 1,
+                mcu_fw_image_size: image.contents.len() as u32,
+                fw_ids: {
+                    let mut ids = [0; ActivateFirmwareReq::MAX_FW_ID_COUNT];
+                    ids[0] = MCU_FW_ID_1;
+                    ids
+                },
+                flags: manifest_source.flag_bits(),
+                ..Default::default()
+            });
+            cmd.populate_chksum().unwrap();
+            assert_mcu_activation_succeeds(&mut model, cmd.as_bytes().unwrap(), &image);
+
+            let tci = get_mcu_tci(&mut model);
+            assert_eq!(tci.svn, svn);
+            assert_eq!(tci.tci_current, metadata.digest);
+            assert_eq!(
+                tci.tci_cumulative != previous_tci.tci_cumulative,
+                contents_changed
+            );
+            assert_eq!(
+                quote_stash_pcr(&mut model) != previous_pcr31,
+                contents_changed
+            );
+        }
     }
 }
 

@@ -1626,7 +1626,7 @@ After a successful `SET_AUTH_MANIFEST`, Runtime sets `FW_INFO.debug_policy[1]` f
 
 ### VERIFY_AUTH_MANIFEST
 
-This command verifies the integrity and authenticity of the provided image manifest, including the `DEBUG_IMAGE` policy described above and the optional device UEID. Unlike `SET_AUTH_MANIFEST`, it performs validation only and does not persist the manifest in DCCM or modify `FW_INFO.debug_policy`. It also rejects a `fw_id` collision with the currently installed owner-only manifest.
+This command verifies the integrity and authenticity of the provided image manifest, including the `DEBUG_IMAGE` policy described above, the optional device UEID, and the [MCU runtime SVN](../auth-manifest/README.md#mcu-runtime-svn-caliptra-22). Unlike `SET_AUTH_MANIFEST`, it performs validation only and does not persist the manifest in DCCM or modify `FW_INFO.debug_policy`. It also rejects a `fw_id` collision with the currently installed owner-only manifest.
 
 Command Code: `0x4154_564D` ("ATVM")
 
@@ -1644,6 +1644,7 @@ Verification chain:
 1. The manifest's `owner_pub_keys` are signed by the firmware-image owner key (latched from FMC at boot via `manifest1.preamble.owner_pub_keys`). This signature also covers the policy fields `version`, `svn`, `flags`, and `owner_pub_keys`.
 2. The manifest's IMC is signed by the manifest's own `owner_pub_keys`, which were just verified to chain to the firmware-image owner key.
 3. The manifest's `svn` is checked against numeric `FUSE_SOC_MANIFEST_SVN[2]`. The check is skipped when the lifecycle is `Unprovisioned` or anti-rollback is disabled.
+4. If the IMC includes an MCU runtime entry (`fw_id = 2`), its signed [MCU runtime SVN](../auth-manifest/README.md#mcu-runtime-svn-caliptra-22) is checked against the `0..=128` range and numeric `FUSE_SOC_MANIFEST_SVN[1]`.
 
 #### Owner Authorization Manifest Minimum SVN
 
@@ -1654,7 +1655,8 @@ from its monotonic storage and programs the resulting integer into word `[2]`.
 `CPTRA_FUSE_WR_DONE` then locks it until a power cycle. The old strap field is ignored.
 
 Physical OTP allocation and encoding remain platform-defined. The corresponding
-MCU OTP conversion and MCU-runtime word `[1]` enforcement are separate work.
+MCU OTP conversion is the responsibility of platform firmware. Word `[1]` is
+the independent [MCU runtime minimum](../auth-manifest/README.md#mcu-runtime-svn-caliptra-22).
 
 The maximum IMC capacity is 32 entries. Every active `fw_id` must be unique within this manifest and must not appear in the installed vendor + owner manifest. A collision rejects the command without replacing either active collection. Each successful call replaces the existing owner-only collection.
 
@@ -1682,7 +1684,7 @@ The response is a `MailboxRespHeader` (no payload).
 
 ### VERIFY_OWNER_AUTH_MANIFEST
 
-This command verifies the integrity, authenticity, policy fields, SVN, and firmware-ID collisions of an Owner Authorization Manifest. Unlike `SET_OWNER_AUTH_MANIFEST`, it does not replace the active owner-only metadata collection or update the owner manifest digest or current SVN.
+This command verifies the integrity, authenticity, policy fields, manifest SVN, [MCU runtime SVN](../auth-manifest/README.md#mcu-runtime-svn-caliptra-22) (when `fw_id = 2` is present), and firmware-ID collisions of an Owner Authorization Manifest. Unlike `SET_OWNER_AUTH_MANIFEST`, it does not replace the active owner-only metadata collection or update the owner manifest digest or current SVN.
 
 Command Code: `0x4F41_564D` ("OAVM")
 
@@ -1706,7 +1708,7 @@ Command Code: `0x4154_5348` ("ATSH")
 | fw_id       | u8[4]    | Firmware id of the image, in little-endian format |
 | measurement | u8[48]   | Digest of the image requested for authorization. The `source` field needs to be set to '1` for InRequest, otherwise<br />this field is ignored. |
 | context     | u8[48]   | Context field for `svn`; e.g., a hash of the public key that authenticated the SVN. |
-| svn         | u32      | The version of the image |
+| svn         | u32      | SVN passed to DPE for non-MCU images. For MCU runtime (`fw_id = 2`), Runtime uses the authenticated IME `flags[23:16]` instead. |
 | flags       | u32      | See `AUTHORIZE_AND_STASH_FLAGS` below. |
 | source      | u32      | This field identifies the source of the digest to be used to compare with the SoC's<br />SHA digest in the SoC Manifest<br /><br />Values<br />1 - InRequest - Use the hash in the 'measurement' field of this command<br /><br />2 - LoadAddress - The image located in the `ImageLoadAddress` will be streamed to the SHA Accelerator to <br />               retrieve the digest that will be used for authorization.<br />3 - ImageStagingAddress - The image located in the `StagingAddress` will be streamed to the SHA Accelerator to<br />               retrieve the digest that will be used for authorization |
 | image_size   | u32      | The size of the image to hash. Only valid if source is `ImageLoadAddress` or `StagingAddress` |
@@ -1723,6 +1725,11 @@ Command Code: `0x4154_5348` ("ATSH")
 | chksum          | u32      | Checksum over other output arguments, computed by Caliptra. Little endian. |
 | fips_status     | u32      | Indicates if the command is FIPS approved or an error.                     |
 | auth_req_result | u32      |IMAGE_AUTHORIZED_VENDOR_OWNER (0xDEADC0DE, alias of legacy `AUTHORIZE_IMAGE`/`IMAGE_AUTHORIZED`), IMAGE_AUTHORIZED_OWNER_ONLY (0xC0DEDEAD), IMAGE_NOT_AUTHORIZED (0x21523F21) or IMAGE_HASH_MISMATCH (0x8BFB95CB). The success value identifies the selected collection that produced the match. |
+
+For MCU runtime, authorization also enforces the
+[independent SVN policy](../auth-manifest/README.md#mcu-runtime-svn-caliptra-22)
+against numeric `FUSE_SOC_MANIFEST_SVN[1]`, for either manifest source.
+`SKIP_STASH` and the IME's `ignore_auth_check` do not bypass this check.
 
 ### GET_IMAGE_INFO
 
@@ -1866,6 +1873,12 @@ Command Code: `0x4143_5446` ("ACTF")
 
 Unknown flag bits are rejected with `RUNTIME_MAILBOX_INVALID_PARAMS`.
 
+Before requesting an MCU reset or changing execution-control bits, Runtime
+checks the selected MCU entry's [signed SVN](../auth-manifest/README.md#mcu-runtime-svn-caliptra-22).
+A value above 128 fails with `RUNTIME_MCU_RUNTIME_SVN_GREATER_THAN_MAX`;
+a value below the enforced minimum fails with
+`RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN`. This also applies to `INITIAL_ACTIVATE`.
+
 For MCU hitless updates (`INITIAL_ACTIVATE` clear), the MCU entry in the
 selected authorization manifest must set `image_load_address` to the full
 64-bit MCU SRAM address, `MCI_BASE + 0x00c00000`. The entire source and
@@ -1885,8 +1898,9 @@ Runtime copies `mcu_image_size` bytes from `image_staging_address` to that
 MCU SRAM destination, then authorizes the image at `image_load_address`.
 Requiring these destination addresses to match binds the post-copy digest
 check to the installed firmware. After successful authorization, Runtime
-updates the MCU firmware DPE measurement and enables execution. SoC-only
-activation does not impose these MCU address and size requirements.
+updates the MCU firmware DPE SVN (and updates the DPE measurement, cumulative
+journey, and PCR31 when the measurement changes), and enables execution.
+SoC-only activation does not impose these MCU address and size requirements.
 
 `INITIAL_ACTIVATE` is used exclusively by MCU ROM at the tail of the
 `EncryptedFirmware` boot flow. MCU ROM has already loaded firmware into MCU

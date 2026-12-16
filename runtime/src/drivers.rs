@@ -496,7 +496,7 @@ impl Drivers {
         &mut self,
         caliptra_managed_context: CaliptraManagedDpeContext,
         measurement: &[u8; 48],
-        svn: u32,
+        svn: Option<u32>,
         locality: u32,
         create_if_missing: bool,
     ) -> CaliptraResult<()> {
@@ -507,6 +507,7 @@ impl Drivers {
             return self.update_caliptra_managed_measurement(
                 caliptra_managed_context,
                 measurement,
+                svn,
                 Some(locality),
             );
         }
@@ -531,7 +532,7 @@ impl Drivers {
             flags,
             tci_type: caliptra_managed_context.tci_type(),
             target_locality: locality,
-            svn,
+            svn: svn.unwrap_or(0),
         };
         let cmd = &Command::from(&cmd);
         let mut resp_buf_storage = [0u32; size_of::<DeriveContextResp>() / 4];
@@ -583,21 +584,23 @@ impl Drivers {
         &mut self,
         caliptra_managed_context: CaliptraManagedDpeContext,
         measurement: &[u8; 48],
+        svn: Option<u32>,
         locality: Option<u32>,
     ) -> CaliptraResult<()> {
         let tci_type = caliptra_managed_context.tci_type();
         let (idx, prev_journey) = {
-            let persistent_data = self.persistent_data.get();
             let Some(idx) = self.get_caliptra_managed_dpe_context_index(caliptra_managed_context)
             else {
                 return Ok(());
             };
-            let ctx = persistent_data
+            let ctx = self
+                .persistent_data
+                .get_mut()
                 .fw
                 .dpe
                 .state
                 .contexts
-                .get(idx)
+                .get_mut(idx)
                 .ok_or(CaliptraError::RUNTIME_DPE_CONTEXT_NOT_FOUND)?;
             if ctx.state == ContextState::Inactive
                 || ctx.context_type != ContextType::Normal
@@ -607,6 +610,9 @@ impl Drivers {
                 return Err(CaliptraError::RUNTIME_DPE_CONTEXT_NOT_FOUND);
             }
             if ctx.tci.tci_current.0 == *measurement {
+                if let Some(svn) = svn {
+                    ctx.tci.svn = svn;
+                }
                 return Ok(());
             }
             (idx, ctx.tci.tci_cumulative.0)
@@ -630,6 +636,9 @@ impl Drivers {
             .ok_or(CaliptraError::RUNTIME_DPE_CONTEXT_NOT_FOUND)?;
         context.tci.tci_current = TciMeasurement(*measurement);
         context.tci.tci_cumulative = TciMeasurement(new_journey);
+        if let Some(svn) = svn {
+            context.tci.svn = svn;
+        }
         self.pcr_bank.extend_pcr(
             PCR_ID_STASH_MEASUREMENT,
             &mut self.sha2_512_384,
@@ -732,6 +741,7 @@ impl Drivers {
         drivers.update_caliptra_managed_measurement(
             CaliptraManagedDpeContext::Cciv,
             &initialization_values_hash,
+            None,
             None,
         )
     }

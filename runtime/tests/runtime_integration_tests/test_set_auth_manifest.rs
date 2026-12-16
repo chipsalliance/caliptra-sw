@@ -1507,3 +1507,169 @@ fn test_set_auth_manifest_svn_gt_128() {
         Some(CaliptraError::IMAGE_VERIFIER_ERR_FIRMWARE_SVN_GREATER_THAN_MAX_SUPPORTED),
     );
 }
+
+fn mcu_runtime_svn_manifest(svn: u32) -> AuthorizationManifest {
+    let mut flags = ImageMetadataFlags(0);
+    flags.set_image_source(ImageHashSource::InRequest as u32);
+    flags.set_mcu_runtime_svn(svn);
+    create_auth_manifest_with_metadata_with_svn(
+        vec![AuthManifestImageMetadata {
+            fw_id: 2,
+            flags: flags.0,
+            digest: IMAGE_DIGEST1,
+            ..Default::default()
+        }],
+        FwVerificationPqcKeyType::MLDSA,
+        10,
+    )
+}
+
+#[cfg(not(feature = "fpga_subsystem"))]
+fn assert_retained_mcu_runtime_svn(model: &mut DefaultHwModel, expected_svn: Option<u32>) {
+    let mut cmd = MailboxReq::GetImageInfo(GetImageInfoReq {
+        hdr: MailboxReqHeader { chksum: 0 },
+        fw_id: 2u32.to_le_bytes(),
+        flags: AuthManifestSource::VendorOwner.flag_bits(),
+    });
+    cmd.populate_chksum().unwrap();
+    let result = model.mailbox_execute(
+        u32::from(CommandId::GET_IMAGE_INFO),
+        cmd.as_bytes().unwrap(),
+    );
+    match expected_svn {
+        Some(expected) => {
+            let resp_bytes = result
+                .unwrap()
+                .expect("GET_IMAGE_INFO should return installed MCU runtime entry");
+            let resp = <caliptra_common::mailbox_api::GetImageInfoResp as zerocopy::FromBytes>::ref_from_bytes(
+                &resp_bytes,
+            )
+            .expect("valid GetImageInfoResp");
+            assert_eq!(ImageMetadataFlags(resp.flags).mcu_runtime_svn(), expected);
+        }
+        None => {
+            assert_error(
+                model,
+                CaliptraError::RUNTIME_IMAGE_METADATA_NOT_FOUND,
+                result.unwrap_err(),
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(not(feature = "fpga_subsystem"))]
+fn test_set_auth_manifest_mcu_runtime_svn_floor_and_range() {
+    let below = Some(CaliptraError::RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN);
+    let above = Some(CaliptraError::RUNTIME_MCU_RUNTIME_SVN_GREATER_THAN_MAX);
+    for (minimum, cases) in [
+        (0, vec![(0, None)]),
+        (
+            8,
+            vec![
+                (8, None),
+                (0, below),
+                (7, below),
+                (128, None),
+                (129, above),
+                (255, above),
+            ],
+        ),
+        (128, vec![(128, None)]),
+        (129, vec![(128, below)]),
+    ] {
+        let mut model = run_rt_test_pqc(
+            RuntimeTestArgs {
+                soc_manifest_svn: Some(10),
+                soc_manifest_max_svn: Some(10),
+                mcu_runtime_min_svn: Some(minimum),
+                owner_manifest_min_svn: Some(42),
+                ..RuntimeTestArgs::test_productions_args()
+            },
+            FwVerificationPqcKeyType::MLDSA,
+        );
+        let mut accepted_manifest_svn = 0;
+        let mut accepted_mcu_svn = None;
+        for (svn, expected_err) in cases {
+            let manifest = mcu_runtime_svn_manifest(svn);
+            model_manifest_command_execute(
+                &mut model,
+                manifest,
+                CommandId::VERIFY_AUTH_MANIFEST,
+                expected_err,
+            );
+            assert_eq!(
+                get_fwinfo(&mut model).soc_manifest_current_svn,
+                accepted_manifest_svn
+            );
+            assert_retained_mcu_runtime_svn(&mut model, accepted_mcu_svn);
+            model_set_manifest_command_execute(&mut model, manifest, expected_err);
+            if expected_err.is_none() {
+                accepted_manifest_svn = 10;
+                accepted_mcu_svn = Some(svn);
+            }
+            assert_eq!(
+                get_fwinfo(&mut model).soc_manifest_current_svn,
+                accepted_manifest_svn
+            );
+            assert_retained_mcu_runtime_svn(&mut model, accepted_mcu_svn);
+            assert_eq!(
+                model.soc_ifc().fuse_soc_manifest_svn().at(1).read(),
+                minimum
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(not(feature = "fpga_subsystem"))]
+fn test_set_auth_manifest_mcu_runtime_svn_rollback_bypass_policy() {
+    for (lifecycle, anti_rollback_disable, enforce_floor) in [
+        (DeviceLifecycle::Unprovisioned, false, false),
+        (DeviceLifecycle::Manufacturing, false, true),
+        (DeviceLifecycle::Manufacturing, true, false),
+    ] {
+        let mut model = run_rt_test_pqc(
+            RuntimeTestArgs {
+                security_state: Some(*SecurityState::default().set_device_lifecycle(lifecycle)),
+                mcu_runtime_min_svn: Some(8),
+                anti_rollback_disable,
+                ..Default::default()
+            },
+            FwVerificationPqcKeyType::MLDSA,
+        );
+        if enforce_floor {
+            model_set_manifest_command_execute(
+                &mut model,
+                mcu_runtime_svn_manifest(7),
+                Some(CaliptraError::RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN),
+            );
+            model_set_manifest_command_execute(&mut model, mcu_runtime_svn_manifest(8), None);
+        } else {
+            model_set_manifest_command_execute(&mut model, mcu_runtime_svn_manifest(0), None);
+        }
+        model_set_manifest_command_execute(
+            &mut model,
+            mcu_runtime_svn_manifest(129),
+            Some(CaliptraError::RUNTIME_MCU_RUNTIME_SVN_GREATER_THAN_MAX),
+        );
+    }
+}
+
+#[test]
+fn test_set_auth_manifest_mcu_runtime_svn_is_signed() {
+    let mut manifest = mcu_runtime_svn_manifest(8);
+    manifest.image_metadata_col.image_metadata_list[0].flags ^= 1 << 16;
+    let mut model = run_rt_test_pqc(RuntimeTestArgs::default(), FwVerificationPqcKeyType::MLDSA);
+    for command in [
+        CommandId::VERIFY_AUTH_MANIFEST,
+        CommandId::SET_AUTH_MANIFEST,
+    ] {
+        model_manifest_command_execute(
+            &mut model,
+            manifest,
+            command,
+            Some(CaliptraError::RUNTIME_AUTH_MANIFEST_VENDOR_ECC_SIGNATURE_INVALID),
+        );
+    }
+}
