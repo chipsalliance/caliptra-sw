@@ -57,7 +57,7 @@ The serialized IME layout follows `AuthManifestImageMetadata` in
 | **Firmware ID (`fw_id`)** | 4           | Platform-wide identifier for a firmware image. It must be unique across the active vendor + owner and owner-only Image Metadata Collections. |
 | **Component ID (`component_id`)** | 4   | Identifies the image component to be loaded. This corresponds to the `ComponentIdentifier` field defined in the DMTF PLDM Firmware Update Specification (DSP0267). |
 | **Classification (`classification`)** | 4 | Component classification value associated with the image. |
-| **Flags (`flags`)**     | 4            | Image-specific flags.<br/>**Bits 1:0:** Image source.<br/>**Bit 2:** If set, the image digest will **not** be verified; otherwise, the metadata image digest will be compared against the calculated digest of the image.<br/>**Bit 3:** If set, Runtime streams the image into SHA-384 using one four-byte DMA command per word instead of burst reads. The image address and size must be four-byte aligned.<br/>**Bits 8–14:** Firmware execution control bit mapped to this image.<br/>Other bits: reserved. |
+| **Flags (`flags`)**     | 4            | Image-specific flags.<br/>**Bits 1:0:** Image source.<br/>**Bit 2:** If set, the image digest will **not** be verified; otherwise, the metadata image digest will be compared against the calculated digest of the image.<br/>**Bit 3:** If set, Runtime streams the image into SHA-384 using one four-byte DMA command per word instead of burst reads. The image address and size must be four-byte aligned.<br/>**Bits 8–14:** Firmware execution control bit mapped to this image.<br/>**Bits 23:16:** MCU runtime SVN for `fw_id = 2` (Caliptra 2.2); reserved for other images.<br/>Other bits: reserved. |
 | **Image Load Address Low (`image_load_address.lo`)** | 4 | Low 4 bytes of the 64-bit AXI address where the image will be loaded for verification and execution. |
 | **Image Load Address High (`image_load_address.hi`)** | 4 | High 4 bytes of the 64-bit AXI address where the image will be loaded for verification and execution. |
 | **Image Staging Address Low (`image_staging_address.lo`)** | 4 | Low 4 bytes of the 64-bit AXI address where the image will be temporarily written during firmware update download and verification. |
@@ -79,6 +79,41 @@ MCU SRAM capacity before requesting an MCU reset or copying the image.
 This applies to both vendor + owner and owner-only manifests; encrypted-boot
 `INITIAL_ACTIVATE` does not use these hitless-update checks.
 See [ACTIVATE_FIRMWARE](../runtime/README.md#activate_firmware).
+
+#### **MCU Runtime SVN (Caliptra 2.2)**
+
+The MCU runtime entry (`fw_id = 2`) stores an independent 8-bit SVN in IME
+`flags[23:16]`, with valid values from `0` through `128`. A value of `0`
+represents MCU runtime SVN `0` and does not inherit the SoC manifest header's
+`svn`, so manifests that leave this field at `0` will be rejected once the
+fused MCU runtime SVN floor is non-zero.
+
+The authorization manifest tool (`caliptra-auth-manifest-app` in
+`auth-manifest/app`) accepts an optional `mcu_runtime_svn` field in the TOML
+configuration for the `fw_id = 2` entry, defaulting to `0` if omitted. The
+tool rejects this field on other firmware IDs and rejects values outside
+`0..=128`. Callers generating manifests programmatically can set this field
+using `ImageMetadataFlags::set_mcu_runtime_svn`.
+
+`FUSE_SOC_MANIFEST_SVN[1]` holds the numeric MCU runtime SVN floor, programmed
+by MCU ROM before asserting `CPTRA_FUSE_WR_DONE`. This floor is independent of
+the SoC and owner manifest SVN floors, and the SoC manifest maximum SVN does
+not apply to the MCU runtime SVN.
+
+Runtime validates the `fw_id = 2` entry's SVN against the `0..=128` range and
+the `FUSE_SOC_MANIFEST_SVN[1]` floor during `VERIFY_AUTH_MANIFEST`,
+`SET_AUTH_MANIFEST`, `VERIFY_OWNER_AUTH_MANIFEST`, `SET_OWNER_AUTH_MANIFEST`,
+`AUTHORIZE_AND_STASH`, and `ACTIVATE_FIRMWARE` (including `INITIAL_ACTIVATE`).
+A failing manifest is rejected without replacing active metadata. The floor
+check is skipped in the `Unprovisioned` lifecycle or when anti-rollback is
+disabled, while the `0..=128` range always applies. Neither `ignore_auth_check`
+nor `SKIP_STASH` bypasses these checks.
+
+After image authorization and SVN validation succeed, recovery boot and hitless
+activation record the IME `flags[23:16]` value as the current MCU runtime SVN in
+the MCU runtime DPE context (cumulative journey measurement and PCR31 are only
+extended when the authorized MCU runtime measurement changes). Installing a
+manifest alone does not change the running MCU's DPE SVN.
 
 #### **Optional Device UEID Entry**
 

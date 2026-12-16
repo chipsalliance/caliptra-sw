@@ -26,6 +26,8 @@ use zeroize::Zeroize;
 pub const AUTH_MANIFEST_MARKER: u32 = 0x324D_5441;
 pub const AUTH_MANIFEST_IMAGE_METADATA_MAX_COUNT: usize = 80;
 pub const AUTH_MANIFEST_PREAMBLE_SIZE: usize = 24292;
+/// Maximum SVN represented by the 128-bit MCU runtime OTP counter.
+pub const MCU_RUNTIME_SVN_MAX: u32 = 128;
 /// Size of the message signed by `AuthManifestPreamble::owner_pub_keys_signatures`:
 /// `version`, `svn`, `flags`, `owner_pub_keys`.
 pub const AUTH_MANIFEST_OWNER_SIGNED_DATA_SIZE: usize = {
@@ -214,6 +216,7 @@ bitfield! {
     pub ignore_auth_check, set_ignore_auth_check: 2;
     pub dma_single_dword_read, set_dma_single_dword_read: 3;
     pub exec_bit, set_exec_bit: 14,8;
+    pub mcu_runtime_svn, set_mcu_runtime_svn: 23,16;
 }
 
 #[repr(C)]

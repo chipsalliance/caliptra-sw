@@ -445,6 +445,7 @@ name = "caliptra-auth-manifest-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "caliptra-api",
  "caliptra-auth-man-gen",
  "caliptra-auth-man-types",
  "caliptra-drivers",

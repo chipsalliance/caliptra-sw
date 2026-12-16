@@ -15,7 +15,11 @@ Abstract:
 use core::cmp::min;
 use core::mem::size_of;
 
-use crate::{drivers::CaliptraManagedDpeContext, manifest::sorted_metadata_lists_overlap, Drivers};
+use crate::{
+    drivers::CaliptraManagedDpeContext,
+    manifest::{sorted_metadata_lists_overlap, verify_mcu_runtime_svn_in_list},
+    Drivers,
+};
 use caliptra_auth_man_types::{
     AuthManifestFlags, AuthManifestImageMetadata, AuthManifestImageMetadataCollection,
     AuthManifestPreamble, OwnerAuthManifestImageMetadataCollection,
@@ -139,14 +143,14 @@ impl SetAuthManifestCmd {
         drivers.create_or_update_caliptra_managed_measurement(
             CaliptraManagedDpeContext::Somv,
             &vendor_measurement,
-            auth_manifest_preamble.svn,
+            Some(auth_manifest_preamble.svn),
             pl0_pauser_locality,
             create_if_missing,
         )?;
         drivers.create_or_update_caliptra_managed_measurement(
             CaliptraManagedDpeContext::Somo,
             &owner_measurement,
-            0,
+            Some(auth_manifest_preamble.svn),
             pl0_pauser_locality,
             create_if_missing,
         )
@@ -679,6 +683,7 @@ impl SetAuthManifestCmd {
         metadata_persistent: &mut AuthManifestImageMetadataCollection,
         owner_metadata_persistent: &OwnerAuthManifestImageMetadataCollection,
         device_ueid: &[u8; AUTH_MANIFEST_UEID_LEN],
+        soc_ifc: &SocIfc,
         sha2: &mut Sha2_512_384,
         ecc384: &mut Ecc384,
         sha256: &mut Sha256,
@@ -756,6 +761,7 @@ impl SetAuthManifestCmd {
 
         Self::sort_and_check_duplicate_fwid(slice)?;
         Self::verify_ueid(slice, device_ueid)?;
+        verify_mcu_runtime_svn_in_list(soc_ifc, slice)?;
 
         let owner_slice = owner_metadata_persistent
             .image_metadata_list
@@ -944,6 +950,7 @@ impl SetAuthManifestCmd {
                     &mut persistent_data.fw.auth_manifest_image_metadata_col,
                     &persistent_data.fw.owner_auth_manifest_image_metadata_col,
                     &device_ueid,
+                    &drivers.soc_ifc,
                     &mut drivers.sha2_512_384,
                     &mut drivers.ecc384,
                     &mut drivers.sha256,
@@ -962,9 +969,6 @@ impl SetAuthManifestCmd {
                 persistent_data.fw.auth_manifest_svn = auth_manifest_preamble.svn;
                 persistent_data.fw.dpe.soc_manifest_svn = auth_manifest_preamble.svn;
             }
-            // Store the SoC manifest SVN for use as the MCU RT current_svn
-            // when creating the MCU RT DPE context during recovery boot or
-            // hitless update.
             Self::update_soc_manifest_dpe_contexts(drivers, auth_manifest_preamble, update_mode)?;
 
             drivers.persistent_data.get_mut().fw.auth_manifest_is_debug = U8Bool::new(

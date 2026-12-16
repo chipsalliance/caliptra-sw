@@ -9,7 +9,9 @@ use caliptra_api::mailbox::{
     OCP_LOCK_WRAPPED_KEY_MAX_METADATA_LEN,
 };
 use caliptra_builder::{
-    firmware::{APP_WITH_UART_OCP_LOCK_FPGA, FMC_FPGA_WITH_UART},
+    firmware::{
+        APP_WITH_UART_OCP_LOCK, APP_WITH_UART_OCP_LOCK_FPGA, FMC_FPGA_WITH_UART, FMC_WITH_UART,
+    },
     ImageOptions,
 };
 use caliptra_error::CaliptraError;
@@ -731,9 +733,19 @@ fn test_derive_mek_missing_hek() {
 }
 
 fn update_fw(model: &mut DefaultHwModel) {
+    let fmc_fwid = if cfg!(feature = "fpga_realtime") {
+        &FMC_FPGA_WITH_UART
+    } else {
+        &FMC_WITH_UART
+    };
+    let rt_fwid = if cfg!(feature = "fpga_realtime") {
+        &APP_WITH_UART_OCP_LOCK_FPGA
+    } else {
+        &APP_WITH_UART_OCP_LOCK
+    };
     let image = caliptra_builder::build_and_sign_image(
-        &FMC_FPGA_WITH_UART,
-        &APP_WITH_UART_OCP_LOCK_FPGA,
+        fmc_fwid,
+        rt_fwid,
         ImageOptions {
             pqc_key_type: FwVerificationPqcKeyType::LMS,
             ..Default::default()

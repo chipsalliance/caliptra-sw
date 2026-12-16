@@ -293,6 +293,12 @@ impl FuseBank<'_> {
         soc_ifc_regs.fuse_soc_manifest_svn().at(0).read()
     }
 
+    /// Get the numeric MCU runtime minimum SVN from fuse word one.
+    pub fn mcu_runtime_fuse_svn(&self) -> u32 {
+        let soc_ifc_regs = self.soc_ifc.regs();
+        soc_ifc_regs.fuse_soc_manifest_svn().at(1).read()
+    }
+
     /// Get the SoC manifest bounds in the ROM's one-byte measurement format.
     pub fn soc_manifest_svn_measurement(&self) -> CaliptraResult<(u8, u8)> {
         let min_svn = u8::try_from(self.soc_manifest_fuse_svn())

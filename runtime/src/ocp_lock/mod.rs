@@ -1495,29 +1495,46 @@ impl OcpLockContext {
 type Millisecond = u32;
 type Picosecond = u64;
 
+#[inline(never)]
 fn timeout_to_mtime(command_timeout: Millisecond, clock_period: Picosecond) -> u64 {
     // MAX_TIMEOUT is one hour. The actual value is TBD
     const MAX_TIMEOUT: Millisecond = 60 * 60 * 1000;
     const ONE_MS_IN_PS: Picosecond = 1_000_000_000u64;
+    const PS_BITS: u32 = 52;
+    const _: () = assert!((MAX_TIMEOUT as u64) * ONE_MS_IN_PS < (1u64 << PS_BITS));
 
-    fn ms_to_ps(time_in_ms: Millisecond) -> Picosecond {
-        (time_in_ms as u64) * ONE_MS_IN_PS
+    let ps = (command_timeout.min(MAX_TIMEOUT) as u64) * ONE_MS_IN_PS;
+    if ps == 0 {
+        return 0;
     }
-
-    fn walltime_to_mtime(walltime: Millisecond, period: Picosecond) -> Picosecond {
-        ms_to_ps(walltime).div_ceil(period)
-    }
-
-    let bounded_command_timeout: Millisecond = command_timeout.min(MAX_TIMEOUT);
 
     // To avoid division by 0, 0 will be replaced by 2500.
     // 2500 is computed from Caliptra's validated frequency 400MHz.
-    let period = match clock_period {
-        0 => 2500u64,
-        non_zero => non_zero,
+    let period = if clock_period == 0 {
+        2500u64
+    } else {
+        clock_period
     };
 
-    walltime_to_mtime(bounded_command_timeout, period)
+    if period >= ps {
+        return 1;
+    }
+
+    // Compute `ps.div_ceil(period) == (ps - 1) / period + 1` via restoring
+    // division so rv32imc firmware avoids pulling in `u64_div_rem` (~1 KiB).
+    let mut num = (ps - 1) << (u64::BITS - PS_BITS);
+    let mut q = 0u64;
+    let mut r = 0u64;
+    for _ in 0..PS_BITS {
+        r = (r << 1) | (num >> 63);
+        num <<= 1;
+        q <<= 1;
+        if r >= period {
+            r -= period;
+            q |= 1;
+        }
+    }
+    q + 1
 }
 
 /// Check if the given key is a valid key for AES-XTS-{128, 256}
@@ -1573,5 +1590,42 @@ pub fn command_handler(
         CommandId::OCP_LOCK_LOAD_MEK => LoadMekCmd::execute(drivers, cmd_bytes, resp),
         CommandId::OCP_LOCK_LOAD_KAT_MEK => LoadKatMekCmd::execute(drivers, cmd_bytes, resp),
         _ => Err(CaliptraError::RUNTIME_UNIMPLEMENTED_COMMAND),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_timeout_to_mtime_matches_div_ceil() {
+        const MAX_TIMEOUT: u32 = 60 * 60 * 1000;
+        const ONE_MS_IN_PS: u64 = 1_000_000_000;
+        let timeouts = [0, 1, 2, 10, 1000, MAX_TIMEOUT - 1, MAX_TIMEOUT, u32::MAX];
+        let periods = [
+            0,
+            1,
+            2,
+            3,
+            2500,
+            3333,
+            999_999_999,
+            1_000_000_000,
+            1_000_000_001,
+            u32::MAX as u64,
+            u64::MAX,
+        ];
+        for timeout in timeouts {
+            for period in periods {
+                let effective_period = if period == 0 { 2500 } else { period };
+                let expected =
+                    ((timeout.min(MAX_TIMEOUT) as u64) * ONE_MS_IN_PS).div_ceil(effective_period);
+                assert_eq!(
+                    timeout_to_mtime(timeout, period),
+                    expected,
+                    "timeout={timeout}, period={period}"
+                );
+            }
+        }
     }
 }

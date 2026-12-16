@@ -482,6 +482,55 @@ fn test_set_owner_auth_manifest_numeric_svn_floors_are_independent() {
 }
 
 #[test]
+#[cfg(not(feature = "fpga_subsystem"))]
+fn test_set_owner_auth_manifest_mcu_runtime_svn() {
+    let mut model = run_rt_test(RuntimeTestArgs {
+        soc_manifest_svn: Some(10),
+        soc_manifest_max_svn: Some(10),
+        mcu_runtime_min_svn: Some(8),
+        owner_manifest_min_svn: Some(4),
+        ..RuntimeTestArgs::test_productions_args()
+    });
+    model.step_until_ready_for_runtime();
+    let manifest = |svn| {
+        let mut entry = make_entry(2, OWNER_ONLY_DIGEST);
+        let mut flags = ImageMetadataFlags(entry.flags);
+        flags.set_mcu_runtime_svn(svn);
+        entry.flags = flags.0;
+        build_owner_manifest(vec![entry], 4)
+    };
+    send_set_owner_auth_manifest(&mut model, &manifest(8));
+
+    for (svn, error) in [
+        (0, CaliptraError::RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN),
+        (7, CaliptraError::RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN),
+        (129, CaliptraError::RUNTIME_MCU_RUNTIME_SVN_GREATER_THAN_MAX),
+    ] {
+        for result in [
+            verify_owner_auth_manifest(&mut model, &manifest(svn)),
+            set_owner_auth_manifest(&mut model, &manifest(svn)),
+        ] {
+            assert_eq!(result, Err(ModelError::MailboxCmdFailed(error.into())));
+        }
+        assert_eq!(
+            ImageMetadataFlags(get_image_info(&mut model, 2).flags).mcu_runtime_svn(),
+            8
+        );
+    }
+
+    verify_owner_auth_manifest(&mut model, &manifest(128)).unwrap();
+    assert_eq!(
+        ImageMetadataFlags(get_image_info(&mut model, 2).flags).mcu_runtime_svn(),
+        8
+    );
+    send_set_owner_auth_manifest(&mut model, &manifest(128));
+    assert_eq!(
+        ImageMetadataFlags(get_image_info(&mut model, 2).flags).mcu_runtime_svn(),
+        128
+    );
+}
+
+#[test]
 fn test_set_owner_auth_manifest_rejects_vendor_owner_fw_id() {
     let mut model = set_auth_manifest(None);
 

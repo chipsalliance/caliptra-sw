@@ -13,10 +13,60 @@ Abstract:
 --*/
 
 use caliptra_auth_man_types::{
-    AuthManifestImageMetadata, AuthManifestImageMetadataCollection,
-    OwnerAuthManifestImageMetadataCollection, AUTH_MANIFEST_UEID_FW_ID,
+    AuthManifestImageMetadata, AuthManifestImageMetadataCollection, ImageMetadataFlags,
+    OwnerAuthManifestImageMetadataCollection, AUTH_MANIFEST_UEID_FW_ID, MCU_RUNTIME_SVN_MAX,
 };
-use caliptra_common::mailbox_api::AuthManifestSource;
+use caliptra_cfi_derive::cfi_mod_fn;
+use caliptra_cfi_lib::{
+    cfi_assert, cfi_assert_bool, cfi_assert_eq, cfi_assert_ge, cfi_assert_le, cfi_launder,
+};
+use caliptra_common::mailbox_api::{ActivateFirmwareReq, AuthManifestSource};
+use caliptra_drivers::{CaliptraError, CaliptraResult, Lifecycle, SocIfc};
+
+#[cfg_attr(feature = "cfi", cfi_mod_fn)]
+#[inline(never)]
+pub(crate) fn verify_mcu_runtime_svn(
+    soc_ifc: &SocIfc,
+    metadata: &AuthManifestImageMetadata,
+) -> CaliptraResult<()> {
+    if metadata.fw_id != ActivateFirmwareReq::MCU_IMAGE_ID {
+        return Ok(());
+    }
+
+    let svn = ImageMetadataFlags(metadata.flags).mcu_runtime_svn();
+    if cfi_launder(svn) > MCU_RUNTIME_SVN_MAX {
+        return Err(CaliptraError::RUNTIME_MCU_RUNTIME_SVN_GREATER_THAN_MAX);
+    }
+    cfi_assert_le(svn, MCU_RUNTIME_SVN_MAX);
+
+    if cfi_launder(soc_ifc.lifecycle() as u32) == Lifecycle::Unprovisioned as u32 {
+        cfi_assert_eq(soc_ifc.lifecycle() as u32, Lifecycle::Unprovisioned as u32);
+        return Ok(());
+    }
+    if cfi_launder(soc_ifc.fuse_bank().anti_rollback_disable()) {
+        cfi_assert!(soc_ifc.fuse_bank().anti_rollback_disable());
+        return Ok(());
+    }
+
+    if cfi_launder(svn) < soc_ifc.fuse_bank().mcu_runtime_fuse_svn() {
+        return Err(CaliptraError::RUNTIME_MCU_RUNTIME_SVN_LESS_THAN_MIN);
+    }
+    cfi_assert_ge(svn, soc_ifc.fuse_bank().mcu_runtime_fuse_svn());
+    Ok(())
+}
+
+#[inline(never)]
+pub(crate) fn verify_mcu_runtime_svn_in_list(
+    soc_ifc: &SocIfc,
+    slice: &[AuthManifestImageMetadata],
+) -> CaliptraResult<()> {
+    for metadata in slice {
+        if metadata.fw_id == ActivateFirmwareReq::MCU_IMAGE_ID {
+            return verify_mcu_runtime_svn(soc_ifc, metadata);
+        }
+    }
+    Ok(())
+}
 
 /// Search for an active metadata entry in the sorted `AuthManifestImageMetadataCollection` that matches the firmware ID.
 ///

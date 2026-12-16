@@ -7,7 +7,10 @@ use caliptra_api::mailbox::{
     OcpLockGenerateMekResp, OcpLockInitializeMekSecretReq, OcpLockLoadMekReq, OcpLockLoadMekResp,
     WrappedKey,
 };
-use caliptra_builder::{firmware::APP_WITH_UART_OCP_LOCK_FPGA, ImageOptions};
+use caliptra_builder::{
+    firmware::{APP_WITH_UART_OCP_LOCK, APP_WITH_UART_OCP_LOCK_FPGA},
+    ImageOptions,
+};
 use caliptra_error::CaliptraError;
 use caliptra_hw_model::{DefaultHwModel, HwModel, ModelError};
 use caliptra_image_types::FwVerificationPqcKeyType;
@@ -91,9 +94,14 @@ fn validate_success_response(
 }
 
 fn update_reset(model: &mut DefaultHwModel) {
+    let rt_fwid = if cfg!(feature = "fpga_realtime") {
+        &APP_WITH_UART_OCP_LOCK_FPGA
+    } else {
+        &APP_WITH_UART_OCP_LOCK
+    };
     update_fw(
         model,
-        &APP_WITH_UART_OCP_LOCK_FPGA,
+        rt_fwid,
         ImageOptions {
             pqc_key_type: FwVerificationPqcKeyType::LMS,
             ..Default::default()
