@@ -16,7 +16,10 @@ Abstract:
 use crate::cprintln;
 #[cfg(feature = "runtime")]
 use crate::mailbox_api::FePartitionStatus;
-use caliptra_drivers::{AxiAddr, CaliptraError, CaliptraResult, Dma, DmaOtpCtrl, SocIfc, Trng};
+use caliptra_drivers::{
+    Array4x16, AxiAddr, CaliptraError, CaliptraResult, Dma, DmaOtpCtrl, SocIfc, Trng,
+};
+use zeroize::{Zeroize, Zeroizing};
 
 /// UDS/FE Programming Flow
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,6 +52,30 @@ const DIRECT_ACCESS_RDATA_0_OFFSET: u64 = 0x10;
 const DIRECT_ACCESS_RDATA_1_OFFSET: u64 = 0x14;
 #[cfg(feature = "runtime")]
 const SECRET_DIGEST_READ_LOCK_OFFSET: u64 = 0xec;
+
+struct ProgrammingSeed<'a> {
+    words: &'a mut Array4x16,
+}
+
+impl Zeroize for ProgrammingSeed<'_> {
+    fn zeroize(&mut self) {
+        self.words.zeroize();
+    }
+}
+
+impl<'a> ProgrammingSeed<'a> {
+    fn stage(
+        words: &'a mut Array4x16,
+        generated: &mut CaliptraResult<Array4x16>,
+    ) -> CaliptraResult<Zeroizing<Self>> {
+        let mut seed = Zeroizing::new(Self { words });
+        let generated_seed = generated.as_mut().map_err(|err| *err)?;
+        // Copy into the guarded storage in place and wipe the TRNG return buffer.
+        seed.words.0.copy_from_slice(&generated_seed.0);
+        generated_seed.zeroize();
+        Ok(seed)
+    }
+}
 
 #[derive(Default)]
 struct SeedConfig {
@@ -325,8 +352,9 @@ impl UdsFeProgrammingFlow {
         }
 
         let result = {
-            // Generate a 512-bit random value.
-            let seed: [u32; 16] = trng.generate16()?.into();
+            let mut seed_words = Array4x16::default();
+            let mut generated = trng.generate16();
+            let seed = ProgrammingSeed::stage(&mut seed_words, &mut generated)?;
             let config = self.init_otp_config(soc_ifc);
             let otp_ctrl = DmaOtpCtrl::new(AxiAddr::from(config.fuse_controller_base_addr), dma);
 
@@ -337,7 +365,7 @@ impl UdsFeProgrammingFlow {
                     (status & (1 << config.dai_idle_bit_num)) != 0
                 };
 
-                let seed = &seed[..self.seed_length_words()]; // Get random bytes of desired size
+                let seed = &seed.words.0[..self.seed_length_words()];
                 let chunk_size = if config.uds_fuse_row_granularity_64 {
                     2
                 } else {
@@ -521,5 +549,50 @@ impl UdsFeProgrammingFlow {
         cprintln!("[{}] -- Zeroization completed", self.prefix());
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_seed_cleanup(
+        flow: UdsFeProgrammingFlow,
+        expected_words: usize,
+        programming_result: CaliptraResult<()>,
+    ) {
+        let input = core::array::from_fn(|i| (i + 1) as u32);
+        let mut generated = Ok(Array4x16::new(input));
+        let mut storage = Array4x16::default();
+
+        let result = (|| {
+            let seed = ProgrammingSeed::stage(&mut storage, &mut generated)?;
+            assert_eq!(generated.as_ref().unwrap().0, [0; 16]);
+            assert_eq!(seed.words.0, input);
+            assert_eq!(
+                &seed.words.0[..flow.seed_length_words()],
+                &input[..expected_words]
+            );
+            programming_result?;
+            Ok(())
+        })();
+
+        assert_eq!(result, programming_result);
+        assert_eq!(storage.0, [0; 16]);
+    }
+
+    #[test]
+    fn seed_cleanup_on_success() {
+        check_seed_cleanup(UdsFeProgrammingFlow::Uds, 16, Ok(()));
+        check_seed_cleanup(UdsFeProgrammingFlow::Fe { partition: 0 }, 2, Ok(()));
+    }
+
+    #[test]
+    fn seed_cleanup_on_programming_error() {
+        check_seed_cleanup(
+            UdsFeProgrammingFlow::Fe { partition: 0 },
+            2,
+            Err(CaliptraError::DRIVER_DMA_TRANSACTION_ERROR),
+        );
     }
 }
