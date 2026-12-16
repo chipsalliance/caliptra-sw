@@ -29,7 +29,7 @@ use dpe::{
     },
     context::ContextHandle,
     error::DpeErrorCode,
-    response::{CertifyKeyResp, Response, SignResp},
+    response::{CertifyKeyResp, Response, ResponseHdr, SignResp},
     tci::TciMeasurement,
     TCI_SIZE,
 };
@@ -46,7 +46,7 @@ use openssl::{
 };
 use sha2::{Digest, Sha384};
 use x509_parser::{nom::Parser, prelude::*};
-use zerocopy::{FromBytes, IntoBytes};
+use zerocopy::{FromBytes, IntoBytes, TryFromBytes};
 
 const PROFILE: CaliptraDpeProfile = CaliptraDpeProfile::Ecc384;
 
@@ -554,6 +554,152 @@ fn test_certify_key_with_max_contexts() {
     }
 }
 
+/// Sends a legacy (DPE 1.2 / no SVN field) DeriveContext command through INVOKE_DPE and returns
+/// the raw DPE response bytes.
+fn execute_derive_context_v1(
+    model: &mut caliptra_hw_model::DefaultHwModel,
+    cmd: &DeriveContextCmdV1,
+) -> Vec<u8> {
+    let mut cmd_data = [0u8; InvokeDpeReq::DATA_MAX_SIZE];
+    let cmd_hdr = CommandHdr::new(PROFILE.into(), Command::DERIVE_CONTEXT);
+    let cmd_hdr_buf = cmd_hdr.as_bytes();
+    cmd_data[..cmd_hdr_buf.len()].copy_from_slice(cmd_hdr_buf);
+    let dpe_cmd_buf = cmd.as_bytes();
+    cmd_data[cmd_hdr_buf.len()..cmd_hdr_buf.len() + dpe_cmd_buf.len()].copy_from_slice(dpe_cmd_buf);
+    let mut mbox_cmd = MailboxReq::InvokeDpeCommand(InvokeDpeReq {
+        hdr: MailboxReqHeader { chksum: 0 },
+        data: cmd_data,
+        data_size: (cmd_hdr_buf.len() + dpe_cmd_buf.len()) as u32,
+    });
+    mbox_cmd.populate_chksum().unwrap();
+
+    let resp = model
+        .mailbox_execute(
+            u32::from(CommandId::INVOKE_DPE),
+            mbox_cmd.as_bytes().unwrap(),
+        )
+        .unwrap()
+        .expect("We should have received a response");
+
+    assert!(resp.len() <= std::mem::size_of::<InvokeDpeResp>());
+    let mut resp_hdr = InvokeDpeResp::default();
+    resp_hdr.as_mut_bytes()[..resp.len()].copy_from_slice(&resp);
+
+    assert!(caliptra_common::checksum::verify_checksum(
+        resp_hdr.hdr.chksum,
+        0x0,
+        &resp[core::mem::size_of_val(&resp_hdr.hdr.chksum)..],
+    ));
+
+    resp_hdr.data[..resp_hdr.data_size as usize].to_vec()
+}
+
+fn assert_dpe_status(resp_bytes: &[u8], expected: DpeErrorCode) {
+    let (hdr, _) = ResponseHdr::try_read_from_prefix(resp_bytes).unwrap();
+    assert_eq!(hdr.status, expected.get_error_code());
+}
+
+/// Returns the public key derived from the default context. Used to detect measurement changes.
+fn default_context_pubkey(model: &mut caliptra_hw_model::DefaultHwModel) -> [u8; 48] {
+    let certify_key_cmd = CertifyKeyP384Cmd {
+        handle: ContextHandle::default(),
+        label: TEST_LABEL,
+        flags: CertifyKeyFlags::empty(),
+        format: CertifyKeyCommand::FORMAT_CSR,
+    };
+    let resp = execute_dpe_cmd(
+        PROFILE,
+        model,
+        &mut Command::from(&certify_key_cmd),
+        DpeResult::Success,
+    );
+    let Some(Response::CertifyKey(CertifyKeyResp::P384(resp))) = resp else {
+        panic!("Wrong response type!");
+    };
+    resp.header.derived_pubkey_x
+}
+
+/// Creates a new default child context the way a legacy (DPE 1.2) caller would, i.e. without
+/// ALLOW_RECURSIVE, which did not exist in DPE 1.2.
+fn derive_default_child_v1(model: &mut caliptra_hw_model::DefaultHwModel) {
+    let derive_ctx_cmd = DeriveContextCmdV1 {
+        handle: ContextHandleV1::default(),
+        data: [1; TCI_SIZE],
+        flags: DeriveContextFlagsV1::MAKE_DEFAULT,
+        tci_type: u32::from_be_bytes(*b"SOCR"),
+        target_locality: 0,
+    };
+    let resp = execute_derive_context_v1(model, &derive_ctx_cmd);
+    assert_dpe_status(&resp, DpeErrorCode::NoError);
+}
+
+/// Recursively extends the default context with a legacy (DPE 1.2) DeriveContext command.
+fn recursive_extend_default_v1(model: &mut caliptra_hw_model::DefaultHwModel) {
+    let derive_ctx_cmd = DeriveContextCmdV1 {
+        handle: ContextHandleV1::default(),
+        data: [2; TCI_SIZE],
+        flags: DeriveContextFlagsV1::RECURSIVE,
+        tci_type: u32::from_be_bytes(*b"SOCR"),
+        target_locality: 0,
+    };
+    let resp = execute_derive_context_v1(model, &derive_ctx_cmd);
+    assert_dpe_status(&resp, DpeErrorCode::NoError);
+}
+
+/// Legacy callers (DPE 1.2) have no ALLOW_RECURSIVE flag, so contexts they create must still
+/// accept RECURSIVE updates. See https://github.com/chipsalliance/caliptra-sw/issues/4585.
+#[test]
+fn test_invoke_dpe_derive_context_v1_recursive() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+
+    model.step_until(|m| {
+        m.soc_ifc().cptra_boot_status().read() == u32::from(RtBootStatus::RtReadyForCommands)
+    });
+
+    derive_default_child_v1(&mut model);
+    let pubkey_before = default_context_pubkey(&mut model);
+
+    recursive_extend_default_v1(&mut model);
+    let pubkey_after = default_context_pubkey(&mut model);
+
+    assert_ne!(pubkey_before, pubkey_after);
+}
+
+/// Same as `test_invoke_dpe_derive_context_v1_recursive`, but the recursive update happens after
+/// an update reset, matching SoC ROMs that re-measure on update reset.
+#[test]
+fn test_invoke_dpe_derive_context_v1_recursive_after_update_reset() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+
+    model.step_until(|m| {
+        m.soc_ifc().cptra_boot_status().read() == u32::from(RtBootStatus::RtReadyForCommands)
+    });
+
+    derive_default_child_v1(&mut model);
+    let pubkey_before = default_context_pubkey(&mut model);
+
+    // trigger update reset to same firmware
+    let updated_fw_image = caliptra_builder::build_and_sign_image(
+        &FMC_WITH_UART,
+        &APP_WITH_UART,
+        ImageOptions::default(),
+    )
+    .unwrap()
+    .to_bytes()
+    .unwrap();
+    model
+        .mailbox_execute(u32::from(CommandId::FIRMWARE_LOAD), &updated_fw_image)
+        .unwrap();
+    model.step_until(|m| {
+        m.soc_ifc().cptra_boot_status().read() == u32::from(RtBootStatus::RtReadyForCommands)
+    });
+
+    recursive_extend_default_v1(&mut model);
+    let pubkey_after = default_context_pubkey(&mut model);
+
+    assert_ne!(pubkey_before, pubkey_after);
+}
+
 #[test]
 fn test_invoke_dpe_derive_context_without_svn() {
     let mut model = run_rt_test(RuntimeTestArgs::default());
@@ -570,39 +716,8 @@ fn test_invoke_dpe_derive_context_without_svn() {
         target_locality: 0,
     };
 
-    let mut cmd_data = [0u8; InvokeDpeReq::DATA_MAX_SIZE];
-    let cmd_hdr = CommandHdr::new(PROFILE.into(), Command::DERIVE_CONTEXT);
-    let cmd_hdr_buf = cmd_hdr.as_bytes();
-    cmd_data[..cmd_hdr_buf.len()].copy_from_slice(cmd_hdr_buf);
-    let dpe_cmd_buf = derive_ctx_cmd.as_bytes();
-    // Strip the last 4 bytes (svn u32 field) to simulate caller without SVN
-    let dpe_cmd_buf_no_svn = &dpe_cmd_buf[..dpe_cmd_buf.len()];
-    cmd_data[cmd_hdr_buf.len()..cmd_hdr_buf.len() + dpe_cmd_buf_no_svn.len()]
-        .copy_from_slice(dpe_cmd_buf_no_svn);
-    let mut mbox_cmd = MailboxReq::InvokeDpeCommand(InvokeDpeReq {
-        hdr: MailboxReqHeader { chksum: 0 },
-        data: cmd_data,
-        data_size: (cmd_hdr_buf.len() + dpe_cmd_buf_no_svn.len()) as u32,
-    });
-    mbox_cmd.populate_chksum().unwrap();
-
-    let resp = model.mailbox_execute(
-        u32::from(CommandId::INVOKE_DPE),
-        mbox_cmd.as_bytes().unwrap(),
-    );
-    let resp = resp.unwrap().expect("We should have received a response");
-
-    assert!(resp.len() <= std::mem::size_of::<InvokeDpeResp>());
-    let mut resp_hdr = InvokeDpeResp::default();
-    resp_hdr.as_mut_bytes()[..resp.len()].copy_from_slice(&resp);
-
-    assert!(caliptra_common::checksum::verify_checksum(
-        resp_hdr.hdr.chksum,
-        0x0,
-        &resp[core::mem::size_of_val(&resp_hdr.hdr.chksum)..],
-    ));
-
-    let resp_bytes = &resp_hdr.data[..resp_hdr.data_size as usize];
+    let resp_bytes = execute_derive_context_v1(&mut model, &derive_ctx_cmd);
+    let resp_bytes = resp_bytes.as_slice();
     let v2_cmd = DeriveContextCmd {
         handle: ContextHandle(derive_ctx_cmd.handle.0),
         data: TciMeasurement(derive_ctx_cmd.data),
