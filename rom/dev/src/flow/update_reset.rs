@@ -39,6 +39,15 @@ use caliptra_image_types::ImageManifest;
 use caliptra_image_verify::{ImageVerificationInfo, ImageVerifier};
 use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
+/// Runtime copy source, validated before ICCM or persistent boot state is changed.
+#[derive(Clone, Copy)]
+enum RuntimeSource {
+    /// Byte range of the Runtime within mailbox SRAM.
+    Mbox { source: *const u8, len: usize },
+    /// AXI address of the word-rounded Runtime span in the staging area.
+    Axi(AxiAddr),
+}
+
 #[derive(Default)]
 pub struct UpdateResetFlow {}
 
@@ -182,21 +191,44 @@ impl UpdateResetFlow {
                 Self::verify_image(&mut venv, &manifest, img_bundle_sz)
             });
             let info = okref(&info)?;
-            if let Some(addr) = staging_addr {
-                // Check the word-rounded DMA span before changing persistent boot state.
-                let copy_size = u64::from(manifest.runtime.size).div_ceil(4) * 4;
-                AxiAddr::from(addr).checked_offset(manifest.runtime.offset as u64, copy_size)?;
-            }
+            // Resolve every fallible part of the Runtime copy now, so a bad source is a
+            // non-fatal rejection that leaves the prior update-reset status in place.
+            let runtime_source = Self::runtime_source(
+                &manifest,
+                &recv_txn,
+                env.soc_ifc.subsystem_mode(),
+                staging_addr,
+            )?;
             report_boot_status(UpdateResetImageVerificationComplete.into());
 
-            // Point of no return: persistent boot state and ICCM are mutated below.
-            // Record UpdateResetStarted in DataVault so an interrupted warm reset is
-            // rejected, and treat any failure here as fatal rather than falling back
-            // to the previous runtime with partially updated state.
+            // Point of no return: ICCM and persistent boot state are mutated below.
+            // UpdateResetStarted is recorded immediately before the first ICCM write so a
+            // warm reset during or after the copy is rejected. Nothing between the marker
+            // write and the copy can fail, so the prior marker never needs restoring; any
+            // later failure is fatal because the previous runtime may be overwritten.
+            //
+            // Order: replace the image and verify the loaded ICCM contents first, then
+            // commit DataVault/key-ladder and PCR state that describe the new image.
             let mut commit = || -> CaliptraResult<()> {
-                let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
-                data_vault.set_rom_update_reset_status(UpdateResetStarted.into());
-                Self::populate_data_vault(data_vault, info, &mut env.hmac, &mut env.trng)?;
+                cprintln!(
+                    "[update-reset] Img verified w/ Vendor ECC Key Index {}",
+                    info.vendor_ecc_pub_key_idx
+                );
+
+                env.persistent_data
+                    .get_mut()
+                    .rom
+                    .data_vault
+                    .set_rom_update_reset_status(UpdateResetStarted.into());
+                Self::load_image(&manifest, &env.dma, runtime_source);
+                crate::flow::loaded_image::verify_runtime(&manifest, &mut env.sha2_512_384)?;
+
+                Self::populate_data_vault(
+                    &mut env.persistent_data.get_mut().rom.data_vault,
+                    info,
+                    &mut env.hmac,
+                    &mut env.trng,
+                )?;
 
                 // Extend PCR0 and PCR1
                 pcr::extend_pcrs(
@@ -207,20 +239,7 @@ impl UpdateResetFlow {
                 )?;
                 report_boot_status(UpdateResetExtendPcrComplete.into());
 
-                cprintln!(
-                    "[update-reset] Img verified w/ Vendor ECC Key Index {}",
-                    info.vendor_ecc_pub_key_idx
-                );
-
-                Self::load_image(
-                    &manifest,
-                    &mut recv_txn,
-                    &mut env.soc_ifc,
-                    &mut env.dma,
-                    staging_addr,
-                )?;
-                crate::flow::loaded_image::verify_runtime(&manifest, &mut env.sha2_512_384)?;
-                // Complete only after the loaded ICCM contents have been verified.
+                // Complete only after the loaded image is verified and state is committed.
                 recv_txn.complete(true)?;
                 Ok(())
             };
@@ -373,103 +392,85 @@ impl UpdateResetFlow {
         Ok(info)
     }
 
-    /// Load the image to ICCM & DCCM
+    /// Validate and resolve the Runtime copy source.
+    ///
+    /// Must be called before ICCM or persistent boot state is changed: it performs every
+    /// check the copy depends on, so `load_image` itself cannot fail.
     ///
     /// # Arguments
     ///
-    /// * `manifest` - Manifest
-    /// * `txn`      - Mailbox Receive Transaction
-    /// * `soc_ifc`  - SoC Interface
-    /// * `dma`      - DMA engine
+    /// * `manifest`       - Manifest
+    /// * `txn`            - Mailbox Receive Transaction
+    /// * `subsystem_mode` - Whether the image is staged in the AXI address space
+    /// * `staging_addr`   - AXI staging address of the image bundle (subsystem mode)
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
-    fn load_image(
+    fn runtime_source(
         manifest: &ImageManifest,
-        txn: &mut MailboxRecvTxn,
-        soc_ifc: &mut caliptra_drivers::SocIfc,
-        dma: &mut Dma,
+        txn: &MailboxRecvTxn,
+        subsystem_mode: bool,
         staging_addr: Option<u64>,
-    ) -> CaliptraResult<()> {
-        if soc_ifc.subsystem_mode() {
+    ) -> CaliptraResult<RuntimeSource> {
+        if subsystem_mode {
             let addr =
                 staging_addr.ok_or(CaliptraError::ROM_UPDATE_RESET_FLOW_IMAGE_NOT_IN_MCU_SRAM)?;
-            Self::load_image_from_mcu(manifest, dma, addr)?;
+            // The DMA copies whole words, so check the word-rounded span.
+            let copy_size = u64::from(manifest.runtime.size).div_ceil(4) * 4;
+            let source =
+                AxiAddr::from(addr).checked_offset(manifest.runtime.offset as u64, copy_size)?;
+            Ok(RuntimeSource::Axi(source))
         } else {
-            Self::load_image_from_mbox(manifest, txn)?;
+            let start = manifest.runtime.offset as usize;
+            let end = start
+                .checked_add(manifest.runtime.size as usize)
+                .ok_or(CaliptraError::ROM_UPDATE_RESET_FLOW_MAILBOX_ACCESS_FAILURE)?;
+            let source = txn
+                .raw_mailbox_contents()
+                .get(start..end)
+                .ok_or(CaliptraError::ROM_UPDATE_RESET_FLOW_MAILBOX_ACCESS_FAILURE)?;
+            Ok(RuntimeSource::Mbox {
+                source: source.as_ptr(),
+                len: source.len(),
+            })
         }
-        Ok(())
     }
 
-    /// Load the image from mailbox SRAM to ICCM
+    /// Load the Runtime image into ICCM from a source validated by `runtime_source`.
     ///
     /// # Arguments
     ///
     /// * `manifest` - Manifest
-    /// * `txn`      - Mailbox Receive Transaction
+    /// * `dma`      - DMA engine
+    /// * `source`   - Validated Runtime copy source
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
-    fn load_image_from_mbox(
-        manifest: &ImageManifest,
-        txn: &mut MailboxRecvTxn,
-    ) -> CaliptraResult<()> {
+    fn load_image(manifest: &ImageManifest, dma: &Dma, source: RuntimeSource) {
         cprintln!(
             "[update-reset] Loading Runtime at addr 0x{:08x} len {}",
             manifest.runtime.load_addr,
             manifest.runtime.size
         );
 
-        let mbox_sram = txn.raw_mailbox_contents();
         let runtime_dest = unsafe {
             let addr = (manifest.runtime.load_addr) as *mut u8;
             core::slice::from_raw_parts_mut(addr, manifest.runtime.size as usize)
         };
-        let start = manifest.runtime.offset as usize;
-        let end = start + runtime_dest.len();
-        if start > end || mbox_sram.len() < end {
-            Err(CaliptraError::ROM_UPDATE_RESET_FLOW_MAILBOX_ACCESS_FAILURE)?;
+        match source {
+            RuntimeSource::Mbox { source, len } => {
+                // The mailbox pointer remains valid while the receive transaction is active.
+                // runtime_source validates the source range and the manifest validates the
+                // non-overlapping ICCM destination.
+                unsafe { core::ptr::copy_nonoverlapping(source, runtime_dest.as_mut_ptr(), len) };
+            }
+            RuntimeSource::Axi(source_addr) => {
+                let runtime_size_words = runtime_dest.len().div_ceil(4);
+                let runtime_words = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        runtime_dest.as_mut_ptr() as *mut u32,
+                        runtime_size_words,
+                    )
+                };
+                dma.read_buffer(source_addr, runtime_words);
+            }
         }
-        runtime_dest.copy_from_slice(&mbox_sram[start..end]);
-
-        Ok(())
-    }
-
-    /// Load the image from MCU SRAM to ICCM using DMA
-    ///
-    /// # Arguments
-    ///
-    /// * `manifest` - Manifest
-    /// * `soc_ifc`  - SoC Interface
-    /// * `dma`      - DMA engine
-    #[cfg_attr(feature = "cfi", cfi_impl_fn)]
-    fn load_image_from_mcu(
-        manifest: &ImageManifest,
-        dma: &mut Dma,
-        staging_addr: u64,
-    ) -> CaliptraResult<()> {
-        cprintln!(
-            "[update-reset] Loading Runtime at addr 0x{:08x} len {} from staging 0x{:016x}",
-            manifest.runtime.load_addr,
-            manifest.runtime.size,
-            staging_addr
-        );
-
-        // Load Runtime from staging area
-        let runtime_dest = unsafe {
-            let addr = (manifest.runtime.load_addr) as *mut u8;
-            core::slice::from_raw_parts_mut(addr, manifest.runtime.size as usize)
-        };
-        let runtime_size_words = runtime_dest.len().div_ceil(4);
-        let runtime_words = unsafe {
-            core::slice::from_raw_parts_mut(
-                runtime_dest.as_mut_ptr() as *mut u32,
-                runtime_size_words,
-            )
-        };
-        let source_addr = AxiAddr::from(staging_addr).checked_offset(
-            manifest.runtime.offset as u64,
-            core::mem::size_of_val(runtime_words) as u64,
-        )?;
-        dma.read_buffer(source_addr, runtime_words);
-
-        Ok(())
     }
 
     /// Load the manifest
