@@ -220,6 +220,11 @@ pub struct SubsystemInitParams<'a> {
 
     // Target stage through which the harness provisions OTP.
     pub target_provisioning_stage: ProvisioningStage,
+
+    // Leave the subsystem in reset when `new_unbooted` returns, so that the caller can change
+    // the OTP memory before the first boot. The caller releases the reset with
+    // `ModelFpgaSubsystem::set_subsystem_reset(false)`. Only the subsystem FPGA model uses this.
+    pub hold_in_reset: bool,
 }
 
 impl Default for SubsystemInitParams<'_> {
@@ -235,6 +240,7 @@ impl Default for SubsystemInitParams<'_> {
             lc_state: None,
             use_strap_secrets: false,
             target_provisioning_stage: Default::default(),
+            hold_in_reset: false,
         }
     }
 }
