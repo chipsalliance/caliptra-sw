@@ -35,5 +35,6 @@ These environment variables change how the library is built:
   C++ build time and raises its peak memory use. Without it, asking for a VCD
   trace returns `TraceError::NotSupported`.
 - `CALIPTRA_VERILATOR_THREADS=N`: evaluate the model with N threads
-  (default 1).
+  (default 1). With Verilator 5.006, a 4-thread build ran out of memory on the
+  CI Verilator runner with 4 compile jobs. Verilator 5.032 builds it.
 - `CALIPTRA_VERILATOR_JOBS=N`: number of parallel C++ compile jobs.
