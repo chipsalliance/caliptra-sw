@@ -279,10 +279,17 @@ fn clear_tags_for_inactive_contexts(
 }
 
 fn derive_context_cmd_v1_to_v2(cmd: &DeriveContextCmdV1) -> DeriveContextCmd {
+    // Legacy (pre-ALLOW_RECURSIVE) callers expect every new context to accept
+    // RECURSIVE updates. Grant ALLOW_RECURSIVE to new contexts, but not to
+    // RECURSIVE commands themselves since DPE rejects the two flags together.
+    let mut flags = DeriveContextFlags(cmd.flags.bits());
+    if !flags.is_recursive() {
+        flags |= DeriveContextFlags::ALLOW_RECURSIVE;
+    }
     DeriveContextCmd {
         handle: ContextHandle(cmd.handle.0),
         data: TciMeasurement(cmd.data),
-        flags: DeriveContextFlags(cmd.flags.bits()),
+        flags,
         tci_type: cmd.tci_type,
         target_locality: cmd.target_locality,
         svn: 0,
