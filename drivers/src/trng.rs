@@ -121,6 +121,8 @@ impl Trng {
         }
     }
 
+    // Keep the buffer wrappers out of line; inlining them at each caller overflows the FW image.
+    #[inline(never)]
     pub fn generate(&mut self) -> CaliptraResult<Array4x12> {
         let mut result = Array4x12::default();
         self.generate12_into(&mut result.0)?;
@@ -178,13 +180,11 @@ impl Trng {
         }
     }
 
+    #[inline(never)]
     pub fn generate16(&mut self) -> CaliptraResult<Array4x16> {
-        let a = self.generate()?;
-        let b = self.generate()?;
-        let mut result = [0u32; 16];
-        result[..12].copy_from_slice(&a.0);
-        result[12..].copy_from_slice(&b.0[..4]);
-        Ok(Array4x16::from(result))
+        let mut result = Array4x16::default();
+        self.generate16_into(&mut result)?;
+        Ok(result)
     }
 
     /// Generate 16 words into `out`, clearing the entire output on error.
