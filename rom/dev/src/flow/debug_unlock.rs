@@ -238,10 +238,16 @@ fn handle_auth_debug_unlock_token(
         };
 
         if CommandId::from(txn.cmd()) != CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_TOKEN {
+            // The transaction is left pending; the fatal error handler
+            // aborts it.
             Err(CaliptraError::SS_DBG_UNLOCK_PROD_INVALID_TOKEN_MBOX_CMD)?;
         }
 
         let mut txn = txn.start_txn();
+        // From here on a status is always written to the mailbox: either the
+        // response below, or CmdFailure when `txn` is dropped on an early
+        // return.
+        response_sent = true;
 
         // Get command bytes and verify checksum
         let cmd_bytes = FirmwareProcessor::get_and_verify_cmd_bytes(&txn)?;
@@ -268,13 +274,8 @@ fn handle_auth_debug_unlock_token(
             )
         });
 
-        // Send response
-        if txn
-            .send_response(MailboxRespHeader::default().as_bytes())
-            .is_ok()
-        {
-            response_sent = true;
-        }
+        // Send response. On failure, dropping `txn` reports CmdFailure.
+        let _ = txn.send_response(MailboxRespHeader::default().as_bytes());
         result
     })();
     (result, response_sent)
@@ -288,7 +289,7 @@ fn handle_production(env: &mut RomEnv) -> CaliptraResult<()> {
 
     let mut unlock_status = cfi_launder(PROD_DBG_UNLOCK_INVALID);
     let (result, response_sent) = match handle_auth_debug_unlock_request(env) {
-        (Ok((request, challenge)), request_response_sent) => {
+        (Ok((request, challenge)), _) => {
             let (token_result, token_response_sent) =
                 handle_auth_debug_unlock_token(env, &request, &challenge);
             let mapped = match token_result {
@@ -299,7 +300,10 @@ fn handle_production(env: &mut RomEnv) -> CaliptraResult<()> {
                 }
                 Err(err) => Err(err),
             };
-            (mapped, request_response_sent || token_response_sent)
+            // Only the token transaction can still be pending here. If it
+            // was never started (unexpected command ID), waiting for the
+            // mailbox to go idle would hang until the watchdog fires.
+            (mapped, token_response_sent)
         }
         (Err(err), response_sent) => (Err(err), response_sent),
     };
