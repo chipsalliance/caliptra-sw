@@ -22,8 +22,12 @@ memoffset.workspace = true
 ufmt.workspace = true
 zerocopy.workspace = true
 zeroize.workspace = true
-riscv.workspace = true
 caliptra-x509 = { workspace = true, default-features = false }
+
+# riscv 0.13 does not build for wasm32: it defines 64-bit register fields on
+# every architecture other than riscv32.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+riscv.workspace = true
 
 [features]
 default = ["std", "cfi"]

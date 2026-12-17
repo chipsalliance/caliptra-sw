@@ -181,7 +181,6 @@ der = { version = "0.7.10", features = ["derive", "alloc"] }
 deser-hjson = "2.2.6"
 elf = "0.7.2"
 fips204 = "0.4.6"
-fslock = "0.2.1"
 gdbstub = "0.6.3"
 gdbstub_arch = "0.2.4"
 getrandom = "0.2"
