@@ -41,9 +41,9 @@ use zerocopy::{FromBytes, FromZeros, IntoBytes};
 
 /// Runtime copy source, validated before ICCM or persistent boot state is changed.
 #[derive(Clone, Copy)]
-enum RuntimeSource {
+enum RuntimeSource<'a> {
     /// Byte range of the Runtime within mailbox SRAM.
-    Mbox { source: *const u8, len: usize },
+    Mbox(&'a [u8]),
     /// AXI address of the word-rounded Runtime span in the staging area.
     Axi(AxiAddr),
 }
@@ -209,7 +209,7 @@ impl UpdateResetFlow {
             //
             // Order: replace the image and verify the loaded ICCM contents first, then
             // commit DataVault/key-ladder and PCR state that describe the new image.
-            let mut commit = || -> CaliptraResult<()> {
+            let commit_result = (|| -> CaliptraResult<()> {
                 cprintln!(
                     "[update-reset] Img verified w/ Vendor ECC Key Index {}",
                     info.vendor_ecc_pub_key_idx
@@ -238,12 +238,14 @@ impl UpdateResetFlow {
                     &mut env.sha2_512_384,
                 )?;
                 report_boot_status(UpdateResetExtendPcrComplete.into());
-
-                // Complete only after the loaded image is verified and state is committed.
-                recv_txn.complete(true)?;
                 Ok(())
-            };
-            if let Err(err) = commit() {
+            })();
+            if let Err(err) = commit_result {
+                handle_fatal_error(err.into());
+            }
+
+            // Complete only after the loaded image is verified and state is committed.
+            if let Err(err) = recv_txn.complete(true) {
                 handle_fatal_error(err.into());
             }
             Ok(())
@@ -404,12 +406,12 @@ impl UpdateResetFlow {
     /// * `subsystem_mode` - Whether the image is staged in the AXI address space
     /// * `staging_addr`   - AXI staging address of the image bundle (subsystem mode)
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
-    fn runtime_source(
+    fn runtime_source<'a>(
         manifest: &ImageManifest,
-        txn: &MailboxRecvTxn,
+        txn: &'a MailboxRecvTxn,
         subsystem_mode: bool,
         staging_addr: Option<u64>,
-    ) -> CaliptraResult<RuntimeSource> {
+    ) -> CaliptraResult<RuntimeSource<'a>> {
         if subsystem_mode {
             let addr =
                 staging_addr.ok_or(CaliptraError::ROM_UPDATE_RESET_FLOW_IMAGE_NOT_IN_MCU_SRAM)?;
@@ -427,10 +429,7 @@ impl UpdateResetFlow {
                 .raw_mailbox_contents()
                 .get(start..end)
                 .ok_or(CaliptraError::ROM_UPDATE_RESET_FLOW_MAILBOX_ACCESS_FAILURE)?;
-            Ok(RuntimeSource::Mbox {
-                source: source.as_ptr(),
-                len: source.len(),
-            })
+            Ok(RuntimeSource::Mbox(source))
         }
     }
 
@@ -442,30 +441,34 @@ impl UpdateResetFlow {
     /// * `dma`      - DMA engine
     /// * `source`   - Validated Runtime copy source
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
-    fn load_image(manifest: &ImageManifest, dma: &Dma, source: RuntimeSource) {
+    fn load_image(manifest: &ImageManifest, dma: &Dma, source: RuntimeSource<'_>) {
         cprintln!(
             "[update-reset] Loading Runtime at addr 0x{:08x} len {}",
             manifest.runtime.load_addr,
             manifest.runtime.size
         );
 
-        let runtime_dest = unsafe {
-            let addr = (manifest.runtime.load_addr) as *mut u8;
-            core::slice::from_raw_parts_mut(addr, manifest.runtime.size as usize)
-        };
         match source {
-            RuntimeSource::Mbox { source, len } => {
-                // The mailbox pointer remains valid while the receive transaction is active.
-                // runtime_source validates the source range and the manifest validates the
-                // non-overlapping ICCM destination.
-                unsafe { core::ptr::copy_nonoverlapping(source, runtime_dest.as_mut_ptr(), len) };
+            RuntimeSource::Mbox(source) => {
+                let runtime_dest = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        manifest.runtime.load_addr as *mut u8,
+                        source.len(),
+                    )
+                };
+                runtime_dest.copy_from_slice(source);
             }
             RuntimeSource::Axi(source_addr) => {
-                let runtime_size_words = runtime_dest.len().div_ceil(4);
+                let runtime_dest = unsafe {
+                    core::slice::from_raw_parts_mut(
+                        manifest.runtime.load_addr as *mut u8,
+                        manifest.runtime.size as usize,
+                    )
+                };
                 let runtime_words = unsafe {
                     core::slice::from_raw_parts_mut(
                         runtime_dest.as_mut_ptr() as *mut u32,
-                        runtime_size_words,
+                        runtime_dest.len().div_ceil(4),
                     )
                 };
                 dma.read_buffer(source_addr, runtime_words);

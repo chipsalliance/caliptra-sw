@@ -210,16 +210,21 @@ impl Csrng {
     /// }
     /// ```
     pub fn generate12(&mut self) -> CaliptraResult<[u32; 12]> {
-        let token = self.manage_entropy_src_and_reseed()?;
-        let result = self.do_generate::<12>(token, 12 / WORDS_PER_BLOCK)?;
-        #[cfg(feature = "fips-test-hooks")]
-        let result = unsafe {
-            crate::FipsTestHook::corrupt_data_if_hook_set(
-                crate::FipsTestHook::CSRNG_CORRUPT_OUTPUT,
-                &result,
-            )
-        };
+        let mut result = [0; 12];
+        self.generate12_into(&mut result)?;
         Ok(result)
+    }
+
+    pub(crate) fn generate12_into(&mut self, out: &mut [u32; 12]) -> CaliptraResult<()> {
+        let token = self.manage_entropy_src_and_reseed()?;
+        self.do_generate_slice(token, out, 12 / WORDS_PER_BLOCK)?;
+        #[cfg(feature = "fips-test-hooks")]
+        if unsafe {
+            crate::FipsTestHook::hook_cmd_is_set(crate::FipsTestHook::CSRNG_CORRUPT_OUTPUT)
+        } {
+            out[0] ^= u32::from_ne_bytes([0xff, 0, 0, 0]);
+        }
+        Ok(())
     }
 
     fn check_combiner(&mut self) -> CaliptraResult<()> {

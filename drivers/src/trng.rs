@@ -1,9 +1,8 @@
 // Licensed under the Apache-2.0 license
 
-use core::array;
-
 use caliptra_error::{CaliptraError, CaliptraResult};
 use caliptra_registers::{csrng::CsrngReg, soc_ifc::SocIfcReg, soc_ifc_trng::SocIfcTrngReg};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     trng_ext::TrngExt, Array4x12, Array4x16, Csrng, EntropyRegs, MfgFlags, PersistentDataAccessor,
@@ -123,13 +122,19 @@ impl Trng {
     }
 
     pub fn generate(&mut self) -> CaliptraResult<Array4x12> {
+        let mut result = Array4x12::default();
+        self.generate12_into(&mut result.0)?;
+        Ok(result)
+    }
+
+    fn generate12_into(&mut self, out: &mut [u32; 12]) -> CaliptraResult<()> {
         extern "C" {
             fn cfi_panic_handler(code: u32) -> !;
         }
 
         match self {
-            Self::Internal(csrng) => Ok(csrng.generate12()?.into()),
-            Self::External(trng_ext) => trng_ext.generate(),
+            Self::Internal(csrng) => csrng.generate12_into(out),
+            Self::External(trng_ext) => trng_ext.generate12_into(out),
             Self::MfgMode() => {
                 unsafe {
                     let soc_ifc = SocIfcReg::new();
@@ -139,7 +144,8 @@ impl Trng {
                         )
                     }
                 }
-                Ok(array::from_fn(|_| 0xdeadbeef_u32).into())
+                out.fill(0xdeadbeef);
+                Ok(())
             }
             _ => unsafe {
                 cfi_panic_handler(CaliptraError::ROM_CFI_PANIC_UNEXPECTED_MATCH_BRANCH.into())
@@ -181,6 +187,11 @@ impl Trng {
         Ok(Array4x16::from(result))
     }
 
+    /// Generate 16 words into `out`, clearing the entire output on error.
+    pub fn generate16_into(&mut self, out: &mut Array4x16) -> CaliptraResult<()> {
+        fill_words16(out, |block| self.generate12_into(block))
+    }
+
     pub fn generate8(&mut self) -> CaliptraResult<crate::Array4x8> {
         let a = self.generate()?;
         let mut result = [0u32; 8];
@@ -205,6 +216,65 @@ impl Trng {
     pub fn disable_entropy_source(&mut self) {
         if let Self::Internal(csrng) = self {
             csrng.disable_entropy_source()
+        }
+    }
+}
+
+fn fill_words16(
+    out: &mut Array4x16,
+    mut generate12: impl FnMut(&mut [u32; 12]) -> CaliptraResult<()>,
+) -> CaliptraResult<()> {
+    let result = (|| {
+        let [first @ .., _, _, _, _] = &mut out.0;
+        generate12(first)?;
+        // Keep both requests at 12 words even though the second contributes only four.
+        let mut block = Zeroizing::new([0; 12]);
+        generate12(&mut block)?;
+        out.0[12..].copy_from_slice(&block[..4]);
+        Ok(())
+    })();
+    if result.is_err() {
+        out.zeroize();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generate16_into_preserves_word_order() {
+        let mut out = Array4x16::default();
+        let mut next = 1;
+        fill_words16(&mut out, |block| {
+            for word in block {
+                *word = next;
+                next += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(out.0, core::array::from_fn(|i| (i + 1) as u32));
+    }
+
+    #[test]
+    fn generate16_into_clears_output_on_partial_failure() {
+        let error = CaliptraError::DRIVER_CSRNG_GENERATE;
+        for fail_on in 1..=2 {
+            let mut out = Array4x16::new([0xdeadbeef; 16]);
+            let mut request = 0;
+            let result = fill_words16(&mut out, |block| {
+                request += 1;
+                if request == fail_on {
+                    block[0] = 1;
+                    return Err(error);
+                }
+                block.fill(2);
+                Ok(())
+            });
+            assert_eq!(result, Err(error));
+            assert_eq!(out.0, [0; 16]);
         }
     }
 }

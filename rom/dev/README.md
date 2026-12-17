@@ -1349,6 +1349,13 @@ ROM commits update-reset state only after the replacement Runtime has been loade
 
 Any failure in steps 2-3 is fatal, because the previous Runtime in ICCM may already have been overwritten. A warm reset after step 2 begins is rejected because the update-reset status is `UpdateResetStarted`.
 
+Boot-status ordering is unchanged: `UpdateResetPopulateDataVaultComplete`,
+`UpdateResetExtendKeyLadderComplete`, and `UpdateResetExtendPcrComplete` are
+still reported before `UpdateResetLoadImageComplete`. The replacement Runtime
+has already been copied into ICCM and verified before any of those three
+statuses, so not yet seeing `UpdateResetLoadImageComplete` does not mean the
+previous Runtime is still in ICCM.
+
 `INTERNAL_CSR_HMAC_KEY_LOCK` (Caliptra 2.2+) is not cleared by an Update Reset, so the CSR HMAC key stays unavailable throughout. ROM still sets the lock again before handing off to FMC, which has no effect.
 
 ## Unknown/spurious reset flow
