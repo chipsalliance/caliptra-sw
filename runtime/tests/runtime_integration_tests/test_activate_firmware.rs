@@ -589,6 +589,55 @@ fn test_invalid_exec_bit_in_manifest() {
     assert!(send_activate_firmware_cmd(&mut model, activate_cmd, false).is_err());
 }
 
+fn activate_single_image_with_exec_bits(fw_id: u32, mcu_exec_bit: u8, soc_exec_bit: u8) -> bool {
+    let mcu_image = Image {
+        fw_id: MCU_FW_ID_1,
+        staging_offset: MCU_STAGING_OFFSET,
+        load_offset: MCU_LOAD_OFFSET,
+        contents: mcu_test_firmware(),
+        exec_bit: mcu_exec_bit,
+    };
+
+    let soc_image = Image {
+        fw_id: SOC_FW_ID_1,
+        staging_offset: SOC_STAGING_OFFSET,
+        load_offset: SOC_LOAD_OFFSET,
+        contents: [0xAAu8; SOC_FW_SIZE].to_vec(),
+        exec_bit: soc_exec_bit,
+    };
+
+    let mut model = load_and_authorize_fw(&[mcu_image, soc_image]);
+
+    let mut activate_cmd = MailboxReq::ActivateFirmware(ActivateFirmwareReq {
+        hdr: MailboxReqHeader { chksum: 0 },
+        fw_id_count: 1,
+        mcu_fw_image_size: MCU_FW_SIZE as u32,
+        fw_ids: {
+            let mut arr = [0u32; 128];
+            arr[0] = fw_id;
+            arr
+        },
+        flags: 0,
+    });
+    activate_cmd.populate_chksum().unwrap();
+
+    send_activate_firmware_cmd(&mut model, activate_cmd, false).is_ok()
+}
+
+/// FW_EXEC_CTRL[2] is wired to MCU reset release, so the MCU image must use it.
+#[cfg_attr(feature = "fpga_realtime", ignore)]
+#[test]
+fn test_mcu_image_wrong_exec_bit() {
+    assert!(!activate_single_image_with_exec_bits(MCU_FW_ID_1, 3, 4));
+}
+
+/// No image other than MCU may claim FW_EXEC_CTRL[2].
+#[cfg_attr(feature = "fpga_realtime", ignore)]
+#[test]
+fn test_soc_image_mcu_exec_bit() {
+    assert!(!activate_single_image_with_exec_bits(SOC_FW_ID_1, 2, 2));
+}
+
 /// Backward-compat: clients that pre-date the `flags` field send a request
 /// truncated to `size_of::<ActivateFirmwareReq>() - 4` bytes (no `flags`
 /// trailer). The runtime must treat the missing field as zero and proceed
