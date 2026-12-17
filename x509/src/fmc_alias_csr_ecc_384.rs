@@ -65,7 +65,7 @@ mod tests {
             })
             .unwrap();
 
-        assert_ne!(csr.tbs(), FmcAliasCsrTbsEcc384::TBS_TEMPLATE);
+        assert_ne!(csr.tbs(), FmcAliasCsrTbsEcc384::template());
         assert_eq!(
             &csr.tbs()[FmcAliasCsrTbsEcc384::PUBLIC_KEY_OFFSET
                 ..FmcAliasCsrTbsEcc384::PUBLIC_KEY_OFFSET + FmcAliasCsrTbsEcc384::PUBLIC_KEY_LEN],

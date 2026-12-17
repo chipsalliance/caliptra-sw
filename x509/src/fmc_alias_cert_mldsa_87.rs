@@ -94,7 +94,7 @@ mod tests {
             })
             .unwrap();
 
-        assert_ne!(cert.tbs(), FmcAliasCertTbsMlDsa87::TBS_TEMPLATE);
+        assert_ne!(cert.tbs(), FmcAliasCertTbsMlDsa87::template());
         assert_eq!(
             &cert.tbs()[FmcAliasCertTbsMlDsa87::PUBLIC_KEY_OFFSET
                 ..FmcAliasCertTbsMlDsa87::PUBLIC_KEY_OFFSET

@@ -64,7 +64,7 @@ pub mod ml_kem_ecc_348 {
                 })
                 .unwrap();
 
-            assert_ne!(cert.tbs(), OcpLockMlKemCertTbsEcc384::TBS_TEMPLATE);
+            assert_ne!(cert.tbs(), OcpLockMlKemCertTbsEcc384::template());
             assert_eq!(
                 &cert.tbs()[OcpLockMlKemCertTbsEcc384::PUBLIC_KEY_OFFSET
                     ..OcpLockMlKemCertTbsEcc384::PUBLIC_KEY_OFFSET
@@ -202,7 +202,7 @@ pub mod ml_kem_mldsa_87 {
                 })
                 .unwrap();
 
-            assert_ne!(cert.tbs(), OcpLockMlKemCertTbsMlDsa87::TBS_TEMPLATE);
+            assert_ne!(cert.tbs(), OcpLockMlKemCertTbsMlDsa87::template());
             assert_eq!(
                 &cert.tbs()[OcpLockMlKemCertTbsMlDsa87::PUBLIC_KEY_OFFSET
                     ..OcpLockMlKemCertTbsMlDsa87::PUBLIC_KEY_OFFSET
@@ -334,7 +334,7 @@ pub mod ecdh_384_ecc_348 {
                 })
                 .unwrap();
 
-            assert_ne!(cert.tbs(), OcpLockEcdh384CertTbsEcc384::TBS_TEMPLATE);
+            assert_ne!(cert.tbs(), OcpLockEcdh384CertTbsEcc384::template());
             assert_eq!(
                 &cert.tbs()[OcpLockEcdh384CertTbsEcc384::PUBLIC_KEY_OFFSET
                     ..OcpLockEcdh384CertTbsEcc384::PUBLIC_KEY_OFFSET
@@ -472,7 +472,7 @@ pub mod ecdh_384_mldsa_87 {
                 })
                 .unwrap();
 
-            assert_ne!(cert.tbs(), OcpLockEcdh384CertTbsMlDsa87::TBS_TEMPLATE);
+            assert_ne!(cert.tbs(), OcpLockEcdh384CertTbsMlDsa87::template());
             assert_eq!(
                 &cert.tbs()[OcpLockEcdh384CertTbsMlDsa87::PUBLIC_KEY_OFFSET
                     ..OcpLockEcdh384CertTbsMlDsa87::PUBLIC_KEY_OFFSET
@@ -604,7 +604,7 @@ pub mod hybrid_ecc_384 {
                 })
                 .unwrap();
 
-            assert_ne!(cert.tbs(), OcpLockHybridCertTbsEcc384::TBS_TEMPLATE);
+            assert_ne!(cert.tbs(), OcpLockHybridCertTbsEcc384::template());
             assert_eq!(
                 &cert.tbs()[OcpLockHybridCertTbsEcc384::PUBLIC_KEY_OFFSET
                     ..OcpLockHybridCertTbsEcc384::PUBLIC_KEY_OFFSET
@@ -716,7 +716,7 @@ pub mod hybrid_mldsa_87 {
                 })
                 .unwrap();
 
-            assert_ne!(cert.tbs(), OcpLockHybridCertTbsMlDsa87::TBS_TEMPLATE);
+            assert_ne!(cert.tbs(), OcpLockHybridCertTbsMlDsa87::template());
             assert_eq!(
                 &cert.tbs()[OcpLockHybridCertTbsMlDsa87::PUBLIC_KEY_OFFSET
                     ..OcpLockHybridCertTbsMlDsa87::PUBLIC_KEY_OFFSET
