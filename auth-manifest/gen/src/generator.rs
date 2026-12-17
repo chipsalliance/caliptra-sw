@@ -63,15 +63,24 @@ impl<Crypto: ImageGeneratorCrypto> AuthManifestGenerator<Crypto> {
             .flags
             .contains(AuthManifestFlags::UEID_BOUND_PREAMBLE)
         {
-            Some(
-                config
-                    .image_metadata_list
-                    .iter()
-                    .find_map(AuthManifestImageMetadata::ueid)
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("UEID_BOUND_PREAMBLE requires a UEID image metadata entry")
-                    })?,
-            )
+            let entry = config
+                .image_metadata_list
+                .iter()
+                .find(|metadata| metadata.fw_id == AUTH_MANIFEST_UEID_FW_ID)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("UEID_BOUND_PREAMBLE requires a UEID image metadata entry")
+                })?;
+            // Runtime rejects non-zero padding, so fail here rather than
+            // sign a manifest that can never verify.
+            if entry.digest[AUTH_MANIFEST_UEID_LEN..]
+                .iter()
+                .any(|&b| b != 0)
+            {
+                return Err(anyhow::anyhow!(
+                    "UEID image metadata entry has non-zero digest padding"
+                ));
+            }
+            entry.ueid()
         } else {
             None
         };

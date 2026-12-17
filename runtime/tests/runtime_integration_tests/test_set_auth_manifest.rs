@@ -437,13 +437,14 @@ fn test_ueid_bound_manifest_matching_ueid() {
             FwInfoResp::UEID_BOUND_PREAMBLE_ACTIVE
         );
 
-        // A normal manifest clears the bit.
+        // An unbound manifest clears the bit, even with a matching UEID entry.
         model_set_manifest_command_execute(
             &mut model,
-            create_auth_manifest(&AuthManifestBuilderCfg {
+            create_ueid_bound_manifest(
+                &DEVICE_UEID,
+                AuthManifestFlags::VENDOR_SIGNATURE_REQUIRED,
                 pqc_key_type,
-                ..Default::default()
-            }),
+            ),
             None,
         );
         assert_eq!(get_fwinfo(&mut model).debug_policy, 0);
@@ -615,6 +616,28 @@ fn test_ueid_bound_preamble_not_transferable() {
             &mut model,
             manifest,
             Some(CaliptraError::RUNTIME_AUTH_MANIFEST_VENDOR_ECC_SIGNATURE_INVALID),
+        );
+    }
+}
+
+/// Valid vendor signatures, but owner signatures for another device: the
+/// owner preamble signature is independently bound to the UEID.
+#[test]
+fn test_ueid_bound_preamble_owner_signature_not_transferable() {
+    for pqc_key_type in PQC_KEY_TYPE {
+        let mut model = run_rt_test_with_device_ueid(pqc_key_type);
+        let other_device = create_ueid_bound_manifest(
+            &[0xA5; AUTH_MANIFEST_UEID_LEN],
+            UEID_BOUND_FLAGS,
+            pqc_key_type,
+        );
+        let mut manifest = create_ueid_bound_manifest(&DEVICE_UEID, UEID_BOUND_FLAGS, pqc_key_type);
+        manifest.preamble.owner_pub_keys_signatures =
+            other_device.preamble.owner_pub_keys_signatures;
+        model_set_manifest_command_execute(
+            &mut model,
+            manifest,
+            Some(CaliptraError::RUNTIME_AUTH_MANIFEST_OWNER_ECC_SIGNATURE_INVALID),
         );
     }
 }
