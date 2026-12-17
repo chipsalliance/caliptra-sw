@@ -183,6 +183,25 @@ pub struct DmaWriteTransaction {
     pub aes_gcm: bool,
 }
 
+/// Poll an already-borrowed DMA register block until the engine is idle.
+/// Reports a DMA error once. On a DMA error that keeps the engine busy, this
+/// loops forever.
+#[inline(never)]
+fn wait_dma_idle(dma: &RegisterBlock<RealMmioMut>) {
+    let mut reported = false;
+    loop {
+        let status = dma.status0().read();
+        if status.error() && !reported {
+            reported = true;
+            let error_type = dma.intr_block_rf().error_internal_intr_r().read();
+            cprintln!("DMA error! ({:?})", u32::from(error_type));
+        }
+        if !status.busy() {
+            break;
+        }
+    }
+}
+
 /// Dma Widget
 /// Safety: only one instance of the DMA widget should be created.
 #[derive(Default)]
@@ -319,13 +338,7 @@ impl Dma {
     /// This function will block until the DMA transaction is completed successfully.
     /// On a DMA error, this will loop forever.
     pub fn wait_for_dma_complete(&self) {
-        self.with_dma(|dma| {
-            if dma.status0().read().error() {
-                let error_type = dma.intr_block_rf().error_internal_intr_r().read();
-                cprintln!("DMA error! ({:?})", u32::from(error_type));
-            }
-            while dma.status0().read().busy() {}
-        });
+        self.with_dma(|dma| wait_dma_idle(&dma));
     }
 
     /// Read data from the DMA FIFO
@@ -1287,20 +1300,6 @@ impl<'a> DmaRecovery<'a> {
         Ok(())
     }
 
-    #[cfg(any(feature = "fpga_realtime", feature = "fpga_subsystem"))]
-    fn wait_dma_idle(dma: &RegisterBlock<RealMmioMut>) {
-        loop {
-            let status = dma.status0().read();
-            if status.error() {
-                let error_type = dma.intr_block_rf().error_internal_intr_r().read();
-                cprintln!("DMA error! ({:?})", u32::from(error_type));
-            }
-            if !status.busy() {
-                break;
-            }
-        }
-    }
-
     /// FPGA hardware burst path for DMA reads where both source and destination
     /// use incrementing AXI addresses (`!fixed_addr` and `AxiWr(_, false)`).
     ///
@@ -1359,7 +1358,7 @@ impl<'a> DmaRecovery<'a> {
                             .go(true)
                     });
                     dma.write_data().write(|_| *word);
-                    Self::wait_dma_idle(&dma);
+                    wait_dma_idle(&dma);
                 }
             });
             dword_offset += max_batch;
@@ -1407,7 +1406,7 @@ impl<'a> DmaRecovery<'a> {
                     });
                     while dma.status0().read().fifo_depth() == 0 {}
                     *item = dma.read_data().read();
-                    Self::wait_dma_idle(&dma);
+                    wait_dma_idle(&dma);
                 }
             });
             self.dma
@@ -1448,7 +1447,7 @@ impl<'a> DmaRecovery<'a> {
                         .wr_route(|_| WrRouteE::Disable)
                         .go(true)
                 });
-                Self::wait_dma_idle(&dma);
+                wait_dma_idle(&dma);
             }
         });
     }

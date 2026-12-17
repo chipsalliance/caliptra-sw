@@ -10,7 +10,7 @@ use caliptra_registers::entropy_src::regs::{
     RepcntThresholdReadVal, RepcntsThresholdReadVal,
 };
 use sha3::{Digest, Sha3_384};
-use std::{cell::RefCell, mem, rc::Rc};
+use std::{cell::RefCell, collections::VecDeque, mem, rc::Rc};
 
 mod health_test;
 use health_test::HealthTester;
@@ -109,6 +109,9 @@ struct ClockedProgress {
 
 #[derive(Bus)]
 struct EntropySrcState {
+    #[register(offset = 0x00, read_fn = interrupt_state_read, write_fn = interrupt_state_write)]
+    interrupt_state: u32,
+
     // ME_REGWEN: Module enable register write enable (W0C - write-0-clear)
     // When cleared (false), MODULE_ENABLE becomes read-only
     #[register(offset = 0x10, write_fn = me_regwen_write)]
@@ -119,6 +122,9 @@ struct EntropySrcState {
     #[register(offset = 0x14, write_fn = sw_regupd_write)]
     sw_regupd: u32,
 
+    #[register(offset = 0x18, read_fn = regwen_read)]
+    regwen: ReadOnlyRegister<u32>,
+
     #[register(offset = 0x20)]
     module_enable: u32,
 
@@ -128,6 +134,9 @@ struct EntropySrcState {
     // ES_TYPE (conditioning bypass) is stored but not modeled.
     #[register(offset = 0x28, write_fn = entropy_control_write)]
     entropy_control: u32,
+
+    #[register(offset = 0x2c, read_fn = entropy_data_read)]
+    entropy_data: ReadOnlyRegister<u32>,
 
     #[register(offset = 0x30, write_fn = health_test_windows_write)]
     health_test_windows: u32,
@@ -160,9 +169,38 @@ struct EntropySrcState {
     #[register(offset = 0x98, read_fn = alert_fail_counts_read)]
     alert_fail_counts: ReadOnlyRegister<u32>,
 
+    #[register(offset = 0xa0, write_fn = fw_ov_control_write)]
+    fw_ov_control: u32,
+
+    #[register(offset = 0xa4, write_fn = fw_ov_sha3_start_write)]
+    fw_ov_sha3_start: u32,
+
+    #[register(offset = 0xa8)]
+    fw_ov_wr_fifo_full: ReadOnlyRegister<u32>,
+
+    #[register(offset = 0xb4, write_fn = fw_ov_wr_data_write)]
+    fw_ov_wr_data: u32,
+
     #[register(offset = 0xc4, write_fn = recov_alert_sts_write)]
     recov_alert_sts: u32,
 
+    #[register(offset = 0xc8)]
+    err_code: ReadOnlyRegister<u32>,
+
+    fw_conditioner_input: Vec<u8>,
+    /// Firmware-inserted digest routed to ENTROPY_DATA.
+    fw_conditioner_output: VecDeque<u32>,
+    /// Firmware-inserted digest routed to the CSRNG hardware interface.
+    fw_conditioner_hw_seed: Option<Seed>,
+    /// A hardware-mode disable aborted conditioning and left absorbed input in
+    /// the SHA3 core, so the next operation's digest is wrong. On the core FPGA
+    /// (RTL 3b1c6546) a debug-unlocked update reset KAT without zeroize failed
+    /// with a digest mismatch. Completing any operation or ZEROIZE clears it.
+    /// RTL leaves state only when the disable lands mid-seed; the model assumes
+    /// the worst case, and clears it on hardware-mode re-enable.
+    aborted_conditioning: bool,
+    fw_conditioner_operations: u64,
+    corrupt_fw_conditioner_digest: bool,
     health_tester: HealthTester,
     boot_instantiate_complete: bool,
     /// The startup health tests have passed since the last enable or zeroize.
@@ -173,11 +211,14 @@ struct EntropySrcState {
 impl Default for EntropySrcState {
     fn default() -> Self {
         Self {
+            interrupt_state: 0,
             me_regwen: 1, // Reset value: enabled (writable)
             sw_regupd: 1, // Reset value: enabled (writable)
+            regwen: ReadOnlyRegister::new(1),
             module_enable: 0x9,
             conf: 0x999999,
             entropy_control: 0x99,
+            entropy_data: ReadOnlyRegister::new(0),
             health_test_windows: 0x1800200,
             repcnt_threshold: 0xffff,
             repcnts_threshold: 0xffff,
@@ -188,7 +229,18 @@ impl Default for EntropySrcState {
             alert_threshold: 0xfffd0002,
             alert_summary_fail_counts: ReadOnlyRegister::new(0),
             alert_fail_counts: ReadOnlyRegister::new(0),
+            fw_ov_control: 0x99,
+            fw_ov_sha3_start: 0x9,
+            fw_ov_wr_fifo_full: ReadOnlyRegister::new(0),
+            fw_ov_wr_data: 0,
             recov_alert_sts: 0,
+            err_code: ReadOnlyRegister::new(0),
+            fw_conditioner_input: Vec::new(),
+            fw_conditioner_output: VecDeque::new(),
+            fw_conditioner_hw_seed: None,
+            aborted_conditioning: false,
+            fw_conditioner_operations: 0,
+            corrupt_fw_conditioner_digest: false,
             health_tester: HealthTester::new(),
             boot_instantiate_complete: false,
             startup_complete: false,
@@ -198,6 +250,91 @@ impl Default for EntropySrcState {
 }
 
 impl EntropySrcState {
+    fn firmware_override_insert(&self) -> bool {
+        self.fw_ov_control & 0xff == 0x66
+    }
+
+    fn interrupt_state_read(&mut self, _: RvSize) -> Result<RvData, BusError> {
+        if !self.fw_conditioner_output.is_empty() {
+            self.interrupt_state |= 1;
+        }
+        Ok(self.interrupt_state)
+    }
+
+    fn interrupt_state_write(&mut self, _: RvSize, data: RvData) -> Result<(), BusError> {
+        self.interrupt_state &= !data;
+        Ok(())
+    }
+
+    fn regwen_read(&mut self, _: RvSize) -> Result<RvData, BusError> {
+        Ok(u32::from(
+            self.sw_regupd != 0 && self.module_enable == MultiBitBool::False as u32,
+        ))
+    }
+
+    fn entropy_data_read(&mut self, _: RvSize) -> Result<RvData, BusError> {
+        if self.module_enable == MultiBitBool::True as u32
+            && self.entropy_control & 0xf == MultiBitBool::True as u32
+            && ConfReadVal::from(self.conf).entropy_data_reg_enable() == MultiBitBool::True as u32
+        {
+            Ok(self.fw_conditioner_output.pop_front().unwrap_or(0))
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn fw_ov_control_write(&mut self, _: RvSize, data: RvData) -> Result<(), BusError> {
+        if self.sw_regupd != 0 && self.module_enable == MultiBitBool::False as u32 {
+            self.fw_ov_control = data & 0xff;
+        }
+        Ok(())
+    }
+
+    fn fw_ov_sha3_start_write(&mut self, _: RvSize, data: RvData) -> Result<(), BusError> {
+        let start = data & 0xf;
+        if self.module_enable == MultiBitBool::True as u32 && self.firmware_override_insert() {
+            if start == MultiBitBool::True as u32 {
+                self.fw_conditioner_input.clear();
+            } else if start == MultiBitBool::False as u32
+                && self.fw_ov_sha3_start == MultiBitBool::True as u32
+            {
+                self.fw_conditioner_operations += 1;
+                let mut hasher = Sha3_384::new();
+                if mem::take(&mut self.aborted_conditioning) {
+                    hasher.update(b"aborted hardware-mode input");
+                }
+                hasher.update(mem::take(&mut self.fw_conditioner_input));
+                let mut digest = hasher.finalize();
+                if self.corrupt_fw_conditioner_digest {
+                    digest[0] ^= 1;
+                }
+                // As in RTL, ES_ROUTE selects firmware or the CSRNG
+                // hardware interface for every conditioned output.
+                if self.entropy_control & 0xf == MultiBitBool::True as u32 {
+                    self.fw_conditioner_output.extend(
+                        digest
+                            .chunks_exact(4)
+                            .map(|word| u32::from_le_bytes(word.try_into().unwrap())),
+                    );
+                } else {
+                    self.fw_conditioner_hw_seed = Some(digest.into());
+                }
+            }
+        }
+        self.fw_ov_sha3_start = start;
+        Ok(())
+    }
+
+    fn fw_ov_wr_data_write(&mut self, _: RvSize, data: RvData) -> Result<(), BusError> {
+        if self.module_enable == MultiBitBool::True as u32
+            && self.firmware_override_insert()
+            && self.fw_ov_sha3_start == MultiBitBool::True as u32
+        {
+            self.fw_conditioner_input.extend(data.to_le_bytes());
+        }
+        Ok(())
+    }
+
     /// ME_REGWEN write handler - W0C (write-0-clear) behavior.
     /// When cleared to 0, MODULE_ENABLE becomes read-only.
     fn me_regwen_write(&mut self, _: RvSize, data: RvData) -> Result<(), BusError> {
@@ -401,7 +538,12 @@ impl Bus for EntropySrc {
 
     fn warm_reset(&mut self) {
         // Reset configuration and health tests, not the input iterator or clock.
+        let operations = self.state.fw_conditioner_operations;
+        let corrupt = self.state.corrupt_fw_conditioner_digest;
         self.state = EntropySrcState::default();
+        // Test instrumentation, like the combiner KAT counter, spans resets.
+        self.state.fw_conditioner_operations = operations;
+        self.state.corrupt_fw_conditioner_digest = corrupt;
     }
 }
 
@@ -427,6 +569,14 @@ impl EntropySrc {
         self.state.sw_regupd == 0
     }
 
+    pub(crate) fn conditioner_operations(&self) -> u64 {
+        self.state.fw_conditioner_operations
+    }
+
+    pub(crate) fn inject_conditioner_error(&mut self) {
+        self.state.corrupt_fw_conditioner_digest = true;
+    }
+
     pub(crate) fn complete_boot_instantiate(&mut self) {
         self.state.boot_instantiate_complete = true;
     }
@@ -438,6 +588,23 @@ impl EntropySrc {
         }
         let was_enabled = self.state.module_enable == MultiBitBool::True as u32;
         let now_enabled = data == MultiBitBool::True as u32;
+        if data == MultiBitBool::False as u32 {
+            self.state.fw_conditioner_input.clear();
+            self.state.fw_conditioner_output.clear();
+            self.state.fw_conditioner_hw_seed = None;
+            self.state.interrupt_state &= !1;
+        }
+        if !self.state.firmware_override_insert() {
+            if was_enabled && data == MultiBitBool::False as u32 {
+                self.state.aborted_conditioning = true;
+            } else if now_enabled {
+                self.state.aborted_conditioning = false;
+            }
+        }
+        if self.state.firmware_override_insert() {
+            self.state.module_enable = data;
+            return Ok(());
+        }
         match &self.sampling {
             SamplingMode::Clocked(clock) => {
                 let progress = &mut self.state.clocked;
@@ -503,6 +670,11 @@ impl EntropySrc {
         state.health_tester.clear_progress();
         state.alert_summary_fail_counts = ReadOnlyRegister::new(0);
         state.alert_fail_counts = ReadOnlyRegister::new(0);
+        state.fw_conditioner_input.clear();
+        state.fw_conditioner_output.clear();
+        state.fw_conditioner_hw_seed = None;
+        state.aborted_conditioning = false;
+        state.interrupt_state &= !1;
         state.startup_complete = false;
         state.boot_instantiate_complete = false;
         match &self.sampling {
@@ -585,6 +757,17 @@ impl EntropySrc {
     }
 
     pub(crate) fn take_seed(&mut self) -> Option<ConditionedSeed> {
+        if let Some(bytes) = self.state.fw_conditioner_hw_seed.take() {
+            return Some(ConditionedSeed {
+                bytes,
+                fips: ConfReadVal::from(self.state.conf).fips_flag() == MultiBitBool::True as u32,
+            });
+        }
+        if self.state.firmware_override_insert()
+            || self.state.entropy_control & 0xf == MultiBitBool::True as u32
+        {
+            return None;
+        }
         match &self.sampling {
             SamplingMode::Synchronous => Some(ConditionedSeed {
                 bytes: self.condition_synchronously()?,
@@ -710,6 +893,143 @@ mod tests {
 
     fn make_itrng_nibbles() -> Box<dyn Iterator<Item = u8>> {
         Box::new(std::iter::repeat_with(|| 0xAu8))
+    }
+
+    #[test]
+    fn test_firmware_override_conditioner_known_answer_routing_and_cleanup() {
+        const MESSAGE: [u32; 12] = [
+            0xa52a0da9, 0xcae141b2, 0x6d5bab9d, 0x2c3e5cc0, 0x225afc93, 0x5d31a610, 0x91b7f960,
+            0x0d566bb3, 0xef35e170, 0x94ba7d8e, 0x534eb741, 0x6b60b0da,
+        ];
+        const DIGEST: [u32; 12] = [
+            0x1c88164a, 0x5ff456e1, 0x0845dbdf, 0xbe233f8e, 0x7a5a4c1b, 0x5d31356a, 0x751cc536,
+            0x337375f2, 0x85a1ac19, 0x1333abd4, 0xf745fe0f, 0xc5bbf151,
+        ];
+        // The same digest goes only to the destination ES_ROUTE selects.
+        for route_to_firmware in [true, false] {
+            // Override mode must not consume the analog source.
+            let mut source = EntropySrc::new(Box::new(std::iter::empty()));
+            source.write(RvSize::Word, OFFSET_CONF, 0x699996).unwrap();
+            let route = if route_to_firmware { 0x96 } else { 0x99 };
+            source.write(RvSize::Word, 0x28, route).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x66).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 6).unwrap();
+
+            source.write(RvSize::Word, 0xa4, 6).unwrap();
+            for word in MESSAGE {
+                source.write(RvSize::Word, 0xb4, word).unwrap();
+            }
+            source.write(RvSize::Word, 0xa4, 9).unwrap();
+
+            if route_to_firmware {
+                assert!(source.take_seed().is_none());
+                for expected in DIGEST {
+                    assert_ne!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
+                    assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), expected);
+                    source.write(RvSize::Word, 0, 1).unwrap();
+                }
+            } else {
+                let seed = source.take_seed().unwrap();
+                let expected: Vec<u8> = DIGEST.iter().flat_map(|w| w.to_le_bytes()).collect();
+                assert_eq!(seed.bytes.as_slice(), expected.as_slice());
+                assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), 0);
+                assert!(source.take_seed().is_none());
+            }
+            assert_eq!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
+
+            // Disabling discards a completed but unconsumed deterministic digest.
+            source.write(RvSize::Word, 0xa4, 6).unwrap();
+            source.write(RvSize::Word, 0xa4, 9).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 9).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x99).unwrap();
+            assert!(source.state.fw_conditioner_input.is_empty());
+            assert!(source.state.fw_conditioner_output.is_empty());
+            assert!(source.state.fw_conditioner_hw_seed.is_none());
+            assert_eq!(source.read(RvSize::Word, 0x2c).unwrap(), 0);
+            assert_eq!(source.read(RvSize::Word, 0).unwrap() & 1, 0);
+
+            source.write(RvSize::Word, 0x14, 0).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x66).unwrap();
+            assert_eq!(source.read(RvSize::Word, 0xa0).unwrap(), 0x99);
+        }
+    }
+
+    #[test]
+    fn test_hardware_mode_disable_corrupts_next_digest_until_zeroize() {
+        const KAT_MESSAGE: [u32; 12] = [
+            0xa52a0da9, 0xcae141b2, 0x6d5bab9d, 0x2c3e5cc0, 0x225afc93, 0x5d31a610, 0x91b7f960,
+            0x0d566bb3, 0xef35e170, 0x94ba7d8e, 0x534eb741, 0x6b60b0da,
+        ];
+        const KAT_DIGEST: [u32; 12] = [
+            0x1c88164a, 0x5ff456e1, 0x0845dbdf, 0xbe233f8e, 0x7a5a4c1b, 0x5d31356a, 0x751cc536,
+            0x337375f2, 0x85a1ac19, 0x1333abd4, 0xf745fe0f, 0xc5bbf151,
+        ];
+        let disable_in_hardware_mode = |source: &mut EntropySrc| {
+            source.write(RvSize::Word, 0xa0, 0x99).unwrap();
+            source.write(RvSize::Word, OFFSET_CONF, 0x699996).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 6).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 9).unwrap();
+        };
+        // Run the KAT in firmware-override mode, routed to firmware, then disable.
+        let kat_digest = |source: &mut EntropySrc| {
+            source.write(RvSize::Word, 0x28, 0x96).unwrap();
+            source.write(RvSize::Word, 0xa0, 0x66).unwrap();
+            source.write(RvSize::Word, MODULE_ENABLE, 6).unwrap();
+            source.write(RvSize::Word, 0xa4, 6).unwrap();
+            for word in KAT_MESSAGE {
+                source.write(RvSize::Word, 0xb4, word).unwrap();
+            }
+            source.write(RvSize::Word, 0xa4, 9).unwrap();
+            let mut words = Vec::new();
+            while source.read(RvSize::Word, 0).unwrap() & 1 != 0 {
+                words.push(source.read(RvSize::Word, 0x2c).unwrap());
+                source.write(RvSize::Word, 0, 1).unwrap();
+            }
+            source.write(RvSize::Word, MODULE_ENABLE, 9).unwrap();
+            words
+        };
+        let mut source = EntropySrc::new(make_itrng_nibbles());
+
+        // The aborted operation corrupts one digest, which also flushes it.
+        disable_in_hardware_mode(&mut source);
+        let digest = kat_digest(&mut source);
+        assert_eq!(digest.len(), KAT_DIGEST.len());
+        assert_ne!(digest, KAT_DIGEST);
+        assert_eq!(kat_digest(&mut source), KAT_DIGEST);
+
+        disable_in_hardware_mode(&mut source);
+        source
+            .write(RvSize::Word, ENTROPY_SRC_CTRL, CTRL_ZEROIZE)
+            .unwrap();
+        assert_eq!(kat_digest(&mut source), KAT_DIGEST);
+    }
+
+    #[test]
+    fn test_warm_reset_clears_firmware_conditioner_state() {
+        let mut source = EntropySrc::new(make_itrng_nibbles());
+        source.state.fw_ov_control = 0x66;
+        source.state.fw_ov_sha3_start = 6;
+        source.state.fw_conditioner_input.push(1);
+        source.state.fw_conditioner_output.push_back(1);
+        source.warm_reset();
+        assert_eq!(source.state.fw_ov_control, 0x99);
+        assert_eq!(source.state.fw_ov_sha3_start, 9);
+        assert!(source.state.fw_conditioner_input.is_empty());
+        assert!(source.state.fw_conditioner_output.is_empty());
+    }
+
+    #[test]
+    fn test_zeroize_clears_firmware_conditioner_state() {
+        let mut source = EntropySrc::new(make_itrng_nibbles());
+        source.state.fw_conditioner_input.push(1);
+        source.state.fw_conditioner_output.push_back(1);
+        source.state.fw_conditioner_hw_seed = Some([1; 48]);
+        source.state.interrupt_state |= 1;
+        source.write(RvSize::Word, 0xd4, 1).unwrap();
+        assert!(source.state.fw_conditioner_input.is_empty());
+        assert!(source.state.fw_conditioner_output.is_empty());
+        assert!(source.state.fw_conditioner_hw_seed.is_none());
+        assert_eq!(source.state.interrupt_state & 1, 0);
     }
 
     #[test]

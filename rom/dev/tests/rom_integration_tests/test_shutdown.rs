@@ -76,5 +76,6 @@ fn test_shutdown_cmd_dual_itrng_zeroizes_all_sources() {
         hw.soc_ifc().cptra_fw_error_fatal().read(),
         u32::from(CaliptraError::RUNTIME_SHUTDOWN)
     );
-    assert_eq!(hw.entropy_zeroize_counts(), (1, 1, 1));
+    // Each source is also zeroized once by ROM's conditioner KAT.
+    assert_eq!(hw.entropy_zeroize_counts(), (2, 2, 1));
 }

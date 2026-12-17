@@ -877,6 +877,14 @@ fn trng_nibbles() -> impl Iterator<Item = u8> + Clone {
         .cycle()
 }
 
+/// Extra good nibbles before a fault planted after the startup windows.
+///
+/// On RTL, ROM's conditioner KAT enables ENTROPY_SRC in firmware-override
+/// mode, which consumes some iTRNG nibbles before production startup. The
+/// emulator consumes none. Place faults this far into the first continuous
+/// window, so they land there for any KAT consumption up to this margin.
+const CONDITIONER_KAT_NIBBLE_MARGIN: usize = 256;
+
 // Helper function to run CSRNG test binaries with specific entropy nibbles.
 fn test_csrng_with_nibbles(
     fwid: &FwId<'static>,
@@ -1066,8 +1074,9 @@ fn test_csrng_adaptive_proportion() {
     ) {
         test_csrng_with_boot_params(
             fwid,
-            // Startup health checks test two windows.
-            Box::new(window.iter().chain(window).copied()),
+            // Cycle the window so the FPGA iTRNG FIFO does not run dry while the
+            // startup conditioner KAT briefly enables ENTROPY_SRC in FW-override mode.
+            Box::new(window.iter().copied().cycle()),
             BootParams {
                 initial_adaptp_thresh_reg: thresholds,
                 ..single_bit_params(0)
@@ -1266,8 +1275,8 @@ fn test_csrng_runtime_health_failure() {
     )
     .unwrap();
 
-    // Provide just enough good entropy for startup health testing (two 4096-bit windows),
-    // then switch to bad entropy. The bad entropy (stuck at all 1s) will cause
+    // Provide enough good entropy for startup health testing (two 4096-bit
+    // windows plus the KAT margin), then switch to bad entropy. The bad entropy (stuck at all 1s) will cause
     // the repetition count test to fail during subsequent generate operations.
     //
     // Startup health testing: 2 windows x 1024 nibbles = 2048 nibbles
@@ -1278,7 +1287,7 @@ fn test_csrng_runtime_health_failure() {
 
     let itrng_nibbles = Box::new(
         trng_nibbles()
-            .take(STARTUP_NIBBLES)
+            .take(STARTUP_NIBBLES + CONDITIONER_KAT_NIBBLE_MARGIN)
             .chain(iter::repeat(0b1111)), // Stuck at all 1s - will fail repcnt
     );
 
@@ -1327,14 +1336,14 @@ fn test_csrng_alert_threshold() {
     const STARTUP_NIBBLES: usize = 1024 * 2;
     const REPCNT_THRESHOLD: u32 = 20;
 
-    // Two clean startup windows, then a single REPCNT/REPCNTS burst in
-    // continuous window 3 bounded by 0x0 breakers so adjacent nibbles cannot
+    // Two clean startup windows plus the KAT margin, then a single
+    // REPCNT/REPCNTS burst in continuous window 3 bounded by 0x0 breakers so adjacent nibbles cannot
     // extend the run in single-bit mode. The repeat counter starts at 1, so
     // `T - 1 + pulses` identical nibbles produce exactly `pulses` failure events.
     let stream = |pulses: usize| {
         Box::new(
             trng_nibbles()
-                .take(STARTUP_NIBBLES)
+                .take(STARTUP_NIBBLES + CONDITIONER_KAT_NIBBLE_MARGIN)
                 .chain(iter::once(0x0))
                 .chain(iter::repeat_n(0xF, REPCNT_THRESHOLD as usize - 1 + pulses))
                 .chain(iter::once(0x0))
@@ -1429,27 +1438,53 @@ fn test_trng_in_itrng_mode() {
     )
     .unwrap();
 
-    let trng_block = model.mailbox_execute(0, &[]).unwrap();
-    assert_eq!(
-        trng_block,
-        Some(vec![
-            0x35, 0xe2, 0x22, 0x2e, 0xaa, 0xd7, 0x41, 0x41, 0x15, 0x5c, 0xb5, 0x78, 0xa1, 0x5d,
-            0x25, 0x5f, 0xfb, 0xc1, 0x2c, 0xcf, 0xb9, 0xd8, 0x13, 0xaa, 0x92, 0xa6, 0x52, 0x05,
-            0xc3, 0x38, 0x43, 0xb2, 0x27, 0xc3, 0x86, 0x5b, 0x42, 0xe8, 0x6c, 0x16, 0xb9, 0xba,
-            0xdb, 0x30, 0xa5, 0x98, 0xd0, 0xa6,
-        ])
-    );
+    let block1 = model.mailbox_execute(0, &[]).unwrap();
+    let block2 = model.mailbox_execute(0, &[]).unwrap();
 
-    let trng_block = model.mailbox_execute(0, &[]).unwrap();
-    assert_eq!(
-        trng_block,
-        Some(vec![
-            0x82, 0xf8, 0x24, 0x9a, 0x31, 0x60, 0x41, 0xd2, 0x43, 0x01, 0x7a, 0x47, 0x96, 0xdc,
-            0x25, 0xc8, 0x7f, 0x27, 0xc4, 0xff, 0x22, 0xe9, 0xa2, 0xf0, 0x05, 0x3d, 0xb5, 0x03,
-            0xb8, 0x5d, 0x4c, 0x20, 0xb5, 0x7d, 0xa9, 0x40, 0xb7, 0x05, 0xf2, 0xf3, 0x3c, 0x57,
-            0x1e, 0xd5, 0x88, 0x90, 0xce, 0x56,
-        ])
-    );
+    // On RTL/FPGA, the startup conditioner KAT enables ENTROPY_SRC in
+    // firmware-override mode, which asserts rng_enable and consumes raw nibbles
+    // from the iTRNG FIFO before production startup. That shifts the starting
+    // offset in trng_nibbles(), so only the emulator sees nibble 0.
+    #[cfg(not(any(
+        feature = "verilator",
+        feature = "fpga_realtime",
+        feature = "fpga_subsystem"
+    )))]
+    {
+        assert_eq!(
+            block1,
+            Some(vec![
+                0x35, 0xe2, 0x22, 0x2e, 0xaa, 0xd7, 0x41, 0x41, 0x15, 0x5c, 0xb5, 0x78, 0xa1, 0x5d,
+                0x25, 0x5f, 0xfb, 0xc1, 0x2c, 0xcf, 0xb9, 0xd8, 0x13, 0xaa, 0x92, 0xa6, 0x52, 0x05,
+                0xc3, 0x38, 0x43, 0xb2, 0x27, 0xc3, 0x86, 0x5b, 0x42, 0xe8, 0x6c, 0x16, 0xb9, 0xba,
+                0xdb, 0x30, 0xa5, 0x98, 0xd0, 0xa6,
+            ])
+        );
+        assert_eq!(
+            block2,
+            Some(vec![
+                0x82, 0xf8, 0x24, 0x9a, 0x31, 0x60, 0x41, 0xd2, 0x43, 0x01, 0x7a, 0x47, 0x96, 0xdc,
+                0x25, 0xc8, 0x7f, 0x27, 0xc4, 0xff, 0x22, 0xe9, 0xa2, 0xf0, 0x05, 0x3d, 0xb5, 0x03,
+                0xb8, 0x5d, 0x4c, 0x20, 0xb5, 0x7d, 0xa9, 0x40, 0xb7, 0x05, 0xf2, 0xf3, 0x3c, 0x57,
+                0x1e, 0xd5, 0x88, 0x90, 0xce, 0x56,
+            ])
+        );
+    }
+
+    #[cfg(any(
+        feature = "verilator",
+        feature = "fpga_realtime",
+        feature = "fpga_subsystem"
+    ))]
+    {
+        let block1 = block1.expect("first TRNG block");
+        let block2 = block2.expect("second TRNG block");
+        assert_eq!(block1.len(), 48);
+        assert_eq!(block2.len(), 48);
+        assert!(block1.iter().any(|&b| b != 0));
+        assert!(block2.iter().any(|&b| b != 0));
+        assert_ne!(block1, block2);
+    }
 }
 
 #[test]

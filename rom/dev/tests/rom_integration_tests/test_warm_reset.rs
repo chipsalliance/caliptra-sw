@@ -23,7 +23,13 @@ use crate::helpers;
 
 #[test]
 fn test_warm_reset_success() {
-    check_warm_reset_success(false);
+    check_warm_reset_success(false, production());
+}
+
+fn production() -> SecurityState {
+    *SecurityState::default()
+        .set_debug_locked(true)
+        .set_device_lifecycle(DeviceLifecycle::Production)
 }
 
 #[cfg(not(any(feature = "verilator", feature = "fpga_realtime")))]
@@ -33,7 +39,33 @@ fn test_warm_reset_success() {
     ignore = "requires the dual-iTRNG lab bitstream"
 )]
 fn test_dual_itrng_cold_and_warm_reset() {
-    check_warm_reset_success(true);
+    check_warm_reset_success(true, production());
+}
+
+/// Runtime disables the sources between reseeds, which can abort a conditioner
+/// operation. Debug-unlocked sources stay writable, so update reset reruns the
+/// conditioner KAT on them and must clear that state first.
+#[test]
+#[cfg_attr(
+    all(feature = "verilator", not(feature = "itrng")),
+    ignore = "requires an iTRNG model"
+)]
+#[cfg_attr(
+    any(feature = "fpga_realtime", feature = "fpga_subsystem"),
+    ignore = "FMC_REGENERATE_FMC_ECC_PUB_KEY_MISMATCH after debug-unlocked update reset on the core FPGA, also on caliptra-2.2-dev"
+)]
+fn test_debug_unlocked_update_reset() {
+    check_warm_reset_success(false, *production().set_debug_locked(false));
+}
+
+#[cfg(not(any(feature = "verilator", feature = "fpga_realtime")))]
+#[test]
+#[cfg_attr(
+    feature = "fpga_subsystem",
+    ignore = "requires the dual-iTRNG lab bitstream"
+)]
+fn test_dual_itrng_debug_unlocked_update_reset() {
+    check_warm_reset_success(true, *production().set_debug_locked(false));
 }
 
 /// ROM must fail closed, not fall back to ES0, when ES1 never delivers.
@@ -106,10 +138,40 @@ fn test_dual_itrng_sticky_fault_is_fatal_in_rom() {
     assert!(!hw.ready_for_fw());
 }
 
-fn check_warm_reset_success(dual_itrng: bool) {
-    let security_state = *SecurityState::default()
-        .set_debug_locked(true)
-        .set_device_lifecycle(DeviceLifecycle::Production);
+#[cfg(not(any(
+    feature = "verilator",
+    feature = "fpga_realtime",
+    feature = "fpga_subsystem"
+)))]
+#[test]
+fn test_entropy_source_conditioner_kat_failure_is_fatal_in_rom() {
+    let rom = caliptra_builder::build_firmware_rom(helpers::rom_from_env()).unwrap();
+    for secondary in [false, true] {
+        let mut hw = caliptra_hw_model::new_unbooted(InitParams {
+            rom: &rom,
+            subsystem_mode: true,
+            trng_mode: Some(caliptra_hw_model::TrngMode::Internal),
+            itrng1_nibbles: Some(InitParams::default().itrng_nibbles),
+            ..Default::default()
+        })
+        .unwrap();
+        hw.inject_entropy_source_conditioner_error(secondary);
+        hw.boot(BootParams::default()).unwrap();
+        hw.step_until_fatal_error(
+            CaliptraError::DRIVER_ENTROPY_SRC_KAT_MISMATCH.into(),
+            20_000_000,
+        );
+        assert_eq!(
+            hw.entropy_source_conditioner_operations(),
+            if secondary { [1, 1] } else { [1, 0] }
+        );
+        assert!(!hw.ready_for_fw());
+        assert!(!hw.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+    }
+}
+
+fn check_warm_reset_success(dual_itrng: bool, security_state: SecurityState) {
+    let debug_locked = security_state.debug_locked();
 
     let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
         feature = "fpga_subsystem"
@@ -151,7 +213,7 @@ fn check_warm_reset_success(dual_itrng: bool) {
         rom: &rom,
         subsystem_mode: true,
         security_state,
-        trng_mode: if dual_itrng {
+        trng_mode: if dual_itrng || !debug_locked {
             Some(caliptra_hw_model::TrngMode::Internal)
         } else {
             InitParams::default().trng_mode
@@ -204,6 +266,7 @@ fn check_warm_reset_success(dual_itrng: bool) {
     )))]
     if dual_itrng {
         assert_eq!(hw.entropy_combiner_kat_starts(), 1);
+        assert_eq!(hw.entropy_source_conditioner_operations(), [1, 1]);
     }
     hw.warm_reset_flow().unwrap();
     wait_for_runtime(&mut hw);
@@ -222,8 +285,9 @@ fn check_warm_reset_success(dual_itrng: bool) {
     )))]
     if dual_itrng {
         assert_eq!(hw.entropy_combiner_kat_starts(), 2);
+        assert_eq!(hw.entropy_source_conditioner_operations(), [2, 2]);
     }
-    if dual_itrng {
+    if dual_itrng || !debug_locked {
         hw.output().take(usize::MAX);
         helpers::test_start_firmware_load(&mut hw, &binding);
         assert_eq!(hw.finish_mailbox_execute(), Ok(None));
@@ -241,7 +305,15 @@ fn check_warm_reset_success(dual_itrng: bool) {
             feature = "fpga_realtime",
             feature = "fpga_subsystem"
         )))]
-        assert_eq!(hw.entropy_combiner_kat_starts(), 2);
+        {
+            // Only writable (debug-unlocked) sources are reopened.
+            let kats = if debug_locked { 2 } else { 3 };
+            let es1_kats = if dual_itrng { kats } else { 0 };
+            assert_eq!(hw.entropy_source_conditioner_operations(), [kats, es1_kats]);
+            if dual_itrng {
+                assert_eq!(hw.entropy_combiner_kat_starts(), 2);
+            }
+        }
         wait_for_runtime(&mut hw);
     }
 }
