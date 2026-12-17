@@ -4,7 +4,10 @@
 #![no_main]
 
 use caliptra_drivers::dma::BlockMode;
-use caliptra_drivers::{AxiAddr, Dma, DmaReadTarget, DmaReadTransaction, SocIfc};
+use caliptra_drivers::{
+    AxiAddr, Dma, DmaReadTarget, DmaReadTransaction, DmaWriteOrigin, DmaWriteTransaction, SocIfc,
+};
+use caliptra_error::CaliptraError;
 use caliptra_registers::soc_ifc::SocIfcReg;
 use caliptra_test_harness::test_suite;
 
@@ -47,6 +50,52 @@ fn test_checked_words_recover_from_busy_error() {
     assert_eq!(dma.read_dword_checked(test_addr, &soc_ifc), Ok(0x8765_4321));
 }
 
+fn test_dma_rejects_sticky_axi_write_error() {
+    let dma = Dma::default();
+    let test_addr = AxiAddr::from(0xaa00_u64);
+    let soc_ifc = SocIfc::new(unsafe { SocIfcReg::new() });
+
+    dma.setup_dma_write(DmaWriteTransaction {
+        write_addr: test_addr,
+        fixed_addr: false,
+        length: 4,
+        origin: DmaWriteOrigin::AhbFifo,
+        aes_mode: false,
+        aes_gcm: false,
+    });
+    dma.dma_write_fifo(0x1234_5678);
+
+    // Set the sticky bit independently of status0.error.
+    dma.with_dma(|regs| {
+        regs.intr_block_rf()
+            .error_intr_trig_r()
+            .write(|w| w.error_axi_wr_trig(true));
+    });
+    assert_eq!(
+        dma.wait_for_dma_complete_checked(),
+        Err(CaliptraError::DRIVER_DMA_TRANSACTION_ERROR)
+    );
+    dma.with_dma(|regs| {
+        assert!(!regs.status0().read().error());
+        assert!(regs
+            .intr_block_rf()
+            .error_internal_intr_r()
+            .read()
+            .error_axi_wr_sts());
+    });
+    dma.write_dword_checked(test_addr, 0x8765_4321, &soc_ifc)
+        .unwrap();
+    assert_eq!(dma.read_dword_checked(test_addr, &soc_ifc), Ok(0x8765_4321));
+    dma.with_dma(|regs| {
+        assert!(!regs
+            .intr_block_rf()
+            .error_internal_intr_r()
+            .read()
+            .error_axi_wr_sts());
+    });
+}
+
 test_suite! {
     test_checked_words_recover_from_busy_error,
+    test_dma_rejects_sticky_axi_write_error,
 }

@@ -117,7 +117,7 @@ impl CertifyKeyExtendedCmd {
             lo: cmd.axi_response.addr_lo,
             hi: cmd.axi_response.addr_hi,
         };
-        drivers.dma.write_buffer(axi_addr, buffer);
+        drivers.dma.write_buffer(axi_addr, buffer)?;
 
         // Response is sent over DMA instead of the mailbox, so return 0 length
         Ok(0)

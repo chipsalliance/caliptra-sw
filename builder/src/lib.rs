@@ -760,6 +760,16 @@ mod test {
     }
 
     #[test]
+    fn test_fpga_runtime_image_fits() {
+        build_and_sign_image(
+            &firmware::FMC_WITH_UART,
+            &firmware::APP_WITH_UART_OCP_LOCK_FPGA,
+            ImageOptions::default(),
+        )
+        .expect("FPGA runtime test image must fit in the firmware image size limit");
+    }
+
+    #[test]
     fn test_build_firmware_not_registered() {
         static FWID: FwId = FwId {
             crate_name: "caliptra-drivers-test-bin",
