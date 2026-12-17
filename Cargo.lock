@@ -682,6 +682,7 @@ dependencies = [
  "caliptra-lms-types",
  "caliptra-registers",
  "caliptra-test-harness",
+ "caliptra-ureg",
  "cfg-if",
  "hex",
  "itertools",
