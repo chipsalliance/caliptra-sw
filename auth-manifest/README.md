@@ -36,7 +36,7 @@ When Flags Bit 2 (`UEID_BOUND_PREAMBLE`) is set, the preamble is bound to a sing
 - Vendor message: **Version**, **SVN**, **Flags**, **Vendor ECC/PQC Public Keys**, UEID.
 - Owner message: **Version**, **SVN**, **Flags**, **Owner ECC/PQC Public Keys**, UEID.
 
-Runtime takes the UEID from the device fuses, not from the manifest, so a preamble signed for another device fails preamble signature verification. After the IMC is authenticated, the IMC must also contain the [device UEID entry](#optional-device-ueid-entry) matching this device; Runtime returns `RUNTIME_AUTH_MANIFEST_UEID_REQUIRED` if it is missing or `RUNTIME_AUTH_MANIFEST_UEID_MISMATCH` if it does not match. A missing Bit 0 returns `RUNTIME_AUTH_MANIFEST_INVALID_FLAGS`. Each bound device needs its own preamble signatures. SOMV and SOMO measure the signed messages, so they include the UEID and are device-unique.
+Runtime takes the UEID from the device fuses, not from the manifest, so a preamble signed for another device fails preamble signature verification. After the IMC is authenticated, the IMC must also contain the [device UEID entry](#optional-device-ueid-entry) matching this device; Runtime returns `RUNTIME_AUTH_MANIFEST_UEID_REQUIRED` if it is missing or `RUNTIME_AUTH_MANIFEST_UEID_MISMATCH` if it does not match. If Bit 0 (`VENDOR_SIGNATURE_REQUIRED`) is clear, Runtime returns `RUNTIME_AUTH_MANIFEST_INVALID_FLAGS`. Each bound device needs its own preamble signatures. SOMV and SOMO measure the signed messages, so they include the UEID and are device-unique.
 
 ### **Image Metadata Collection**
 
