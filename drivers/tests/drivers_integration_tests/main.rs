@@ -1136,24 +1136,39 @@ fn test_csrng_adaptive_proportion() {
     );
 }
 
-/// One 1024-symbol window whose first symbol (0x5) occurs `matches` times.
-/// The other symbols are spread out so no symbol repeats more than a few
-/// times in a row.
-fn adaptps_window(matches: usize) -> Vec<u8> {
+/// One 1023-symbol cycle whose cycled stream is phase-invariant for 1024-symbol
+/// ADAPTPS windows.
+///
+/// On RTL/FPGA the startup conditioner KAT consumes raw iTRNG nibbles before
+/// production startup, shifting the starting offset `k` of the first window.
+/// With a 1024-symbol period, landing on a filler symbol caused every window
+/// to latch that filler and pass. Because `1024 ≡ 1 (mod 1023)`, a 1023-symbol
+/// cycle with `matches - 1` copies of `0x5` and no two adjacent fillers
+/// (including wrap-around) gives every window starting on `0x5` exactly
+/// `matches` occurrences of `0x5`, advances the start index by `+1 (mod 1023)`
+/// per window so two consecutive windows can never both start on a filler, and
+/// hits two consecutive `0x5` windows within a few windows from any offset.
+fn adaptps_cycle(matches: usize) -> Vec<u8> {
+    const PERIOD: usize = 1023;
     const FILL: [u8; 14] = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
     let others = 1024 - matches;
-    let window: Vec<u8> = (0..1024)
+    assert!(
+        others * 2 < PERIOD,
+        "need >50% target symbols so fillers never sit adjacent"
+    );
+    let cycle: Vec<u8> = (0..PERIOD)
         .map(|i| {
-            if (i + 1) * others / 1024 != i * others / 1024 {
+            if (i + 1) * others / PERIOD != i * others / PERIOD {
                 FILL[i % FILL.len()]
             } else {
                 0x5
             }
         })
         .collect();
-    assert_eq!(window[0], 0x5);
-    assert_eq!(window.iter().filter(|&&s| s == 0x5).count(), matches);
-    window
+    assert_eq!((cycle[0], cycle[1]), (0x5, 0x5));
+    assert_eq!(cycle.iter().filter(|&&s| s == 0x5).count(), matches - 1);
+    assert!((0..PERIOD).all(|i| cycle[i] == 0x5 || cycle[(i + 1) % PERIOD] == 0x5));
+    cycle
 }
 
 #[test]
@@ -1174,7 +1189,7 @@ fn test_csrng_adaptive_proportion_symbol() {
     // the count reaches the threshold (55/64 of the window by default, i.e. 880).
     const PASS: &FwId = &firmware::driver_tests::CSRNG_PASS_HEALTH_TESTS;
     const FAIL: &FwId = &firmware::driver_tests::CSRNG_FAIL_ADAPTP_TESTS;
-    let windows = |matches| Box::new(adaptps_window(matches).into_iter().cycle());
+    let windows = |matches| Box::new(adaptps_cycle(matches).into_iter().cycle());
 
     test_csrng_with_nibbles(PASS, windows(879));
     test_csrng_with_nibbles(FAIL, windows(880));
