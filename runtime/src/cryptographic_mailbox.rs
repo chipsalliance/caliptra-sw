@@ -2175,7 +2175,9 @@ impl Commands {
 
         let mut unencrypted_cmk = UnencryptedCmk {
             version: 1,
-            length: ikm.length,
+            // Set below: the PRK is always HashLen bytes (RFC 5869),
+            // regardless of the IKM length.
+            length: 0,
             key_usage: CmKeyUsage::Hmac as u32 as u8,
             id: [0u8; 3],
             usage_counter: 0,
@@ -2198,7 +2200,8 @@ impl Commands {
                     *x = x.swap_bytes();
                 });
                 let len = tag.as_bytes().len();
-                unencrypted_cmk.key_material[..len].copy_from_slice(&tag.as_bytes()[..len])
+                unencrypted_cmk.key_material[..len].copy_from_slice(&tag.as_bytes()[..len]);
+                unencrypted_cmk.length = len as u16;
             }
             CmHashAlgorithm::Sha512 => {
                 let mut tag = Array4x16::default();
@@ -2215,7 +2218,8 @@ impl Commands {
                     *x = x.swap_bytes();
                 });
                 let len = tag.as_bytes().len();
-                unencrypted_cmk.key_material[..len].copy_from_slice(&tag.as_bytes()[..len])
+                unencrypted_cmk.key_material[..len].copy_from_slice(&tag.as_bytes()[..len]);
+                unencrypted_cmk.length = len as u16;
             }
             _ => return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?,
         };
