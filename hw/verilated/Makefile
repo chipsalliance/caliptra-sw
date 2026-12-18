@@ -22,6 +22,24 @@ CFLAGS := -std=c++14 -fno-exceptions -fPIC
 TIMING_CFLAGS := -std=c++20 -fcoroutines -fno-exceptions -fPIC
 VERILATOR_MAKE_FLAGS = OPT_FAST="-Os"
 
+# Set to 1 to build with VCD trace support (CPTRA_TRACE_PATH=*.vcd). This
+# roughly doubles the C++ build time and raises its peak memory use.
+CALIPTRA_VERILATOR_TRACE ?= 0
+# Number of threads the model uses to evaluate the design.
+CALIPTRA_VERILATOR_THREADS ?= 1
+
+ifeq ($(CALIPTRA_VERILATOR_TRACE),1)
+TRACE_FLAGS := --trace --trace-structs
+CFLAGS += -DCALIPTRA_VERILATED_TRACE
+else ifneq ($(CALIPTRA_VERILATOR_TRACE),0)
+$(error CALIPTRA_VERILATOR_TRACE must be 0 or 1)
+endif
+
+# Rebuild when the settings above change.
+BUILD_CONFIG := trace=$(CALIPTRA_VERILATOR_TRACE) threads=$(CALIPTRA_VERILATOR_THREADS) extra=$(EXTRA_VERILATOR_FLAGS)
+BUILD_CONFIG_FILE := out/build_config
+$(shell mkdir -p out && (echo '$(BUILD_CONFIG)' | cmp -s - $(BUILD_CONFIG_FILE) || echo '$(BUILD_CONFIG)' > $(BUILD_CONFIG_FILE)))
+
 VERILATOR_CFLAGS = $(shell pkg-config --cflags verilator)
 VERILATOR_INCLUDEDIR = $(shell pkg-config --variable=includedir verilator)
 VERILATOR_OBJS = out/verilated_threads.o out/verilated.o out/verilated_vcd_c.o out/verilated_timing.o
@@ -52,15 +70,15 @@ $(VERILATOR_OBJS): out/%.o: $(VERILATOR_INCLUDEDIR)/%.cpp
 out/verilated_timing.o: $(VERILATOR_INCLUDEDIR)/verilated_timing.cpp
 	$(CXX) ${TIMING_CFLAGS} $(VERILATOR_CFLAGS) -c $< -o $@
 
-$(LIB_OBJS): out/%.o: $(VERILATED_DIR)/%.cpp
+$(LIB_OBJS): out/%.o: $(VERILATED_DIR)/%.cpp out/Vcaliptra_verilated.h $(BUILD_CONFIG_FILE)
 	$(CXX) -Iout ${CFLAGS} $(VERILATOR_CFLAGS) -c $< -o $@
 
-out/Vcaliptra_verilated.h: ${VERILATED_DIR}/caliptra_verilated.sv out
+out/Vcaliptra_verilated.h: ${VERILATED_DIR}/caliptra_verilated.sv $(BUILD_CONFIG_FILE) out
 	$(VERILATOR) --cc -CFLAGS "${CFLAGS}" \
-	  --trace \
+	  $(TRACE_FLAGS) \
+	  --threads $(CALIPTRA_VERILATOR_THREADS) \
 	  +libext+.v+.sv +define+RV_OPENSOURCE +define+VERILATOR +define+CALIPTRA_TOP=caliptra_verilated \
 	  --timescale 1ns/1ps \
-	  --trace-structs \
 	  --timing \
 	  $(includes) \
 	  -Mdir out \

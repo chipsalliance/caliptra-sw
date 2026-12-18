@@ -24,6 +24,9 @@ mod disabled {
     pub unsafe fn caliptra_verilated_destroy(_model: *mut caliptra_verilated) {
         panic!("{}", MSG);
     }
+    pub unsafe fn caliptra_verilated_trace_supported() -> bool {
+        panic!("{}", MSG);
+    }
     pub unsafe fn caliptra_verilated_trace(
         _model: *mut caliptra_verilated,
         _vcd_out_path: *const ::std::os::raw::c_char,
