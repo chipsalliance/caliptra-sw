@@ -78,6 +78,9 @@ pub enum RomBootStatus {
     UpdateResetPopulateDataVaultComplete = UPDATE_RESET_BOOT_STATUS_BASE + 3,
     UpdateResetExtendKeyLadderComplete = UPDATE_RESET_BOOT_STATUS_BASE + 4,
     UpdateResetExtendPcrComplete = UPDATE_RESET_BOOT_STATUS_BASE + 5,
+    /// The Runtime is copied into ICCM and verified before
+    /// `UpdateResetPopulateDataVaultComplete`; this status is reported after the
+    /// DataVault, key ladder, and PCR update statuses.
     UpdateResetLoadImageComplete = UPDATE_RESET_BOOT_STATUS_BASE + 6,
     UpdateResetOverwriteManifestComplete = UPDATE_RESET_BOOT_STATUS_BASE + 7,
     UpdateResetComplete = UPDATE_RESET_BOOT_STATUS_BASE + 8,

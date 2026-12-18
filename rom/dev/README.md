@@ -1359,6 +1359,22 @@ the keys or changing their public-key certificate bindings.
 ![UPDATE RESET](doc/svg/update-reset.svg)
 <br> *(Note: Please note that Image validation for the update reset flow has some differences as compared to the cold boot flow. Please refer to the Image Validation Section for further details.)
 
+ROM commits update-reset state only after the replacement Runtime has been loaded and verified:
+
+1. Load the manifest, validate the image, and check the Runtime copy source range (mailbox SRAM bounds, or the word-rounded AXI staging span in subsystem mode). A failure here is non-fatal and leaves the ICCM, DataVault, update-reset status and PCRs unchanged, so the prior update-reset status is retained and a later warm reset is not rejected.
+2. Set the DataVault update-reset status to `UpdateResetStarted` immediately before copying the Runtime into ICCM, then verify the SHA-384 digest of the loaded ICCM contents against the manifest. The copy has no recoverable software error return, so there is no error path between setting the status and overwriting ICCM that would require restoring the prior status.
+3. Populate the DataVault (Runtime TCI, SVNs, entry point), ratchet the key ladder if needed, and extend PCR0/PCR1.
+4. Overwrite the stored manifest, set the Runtime version, set the update-reset status to `UpdateResetComplete`, and launch FMC.
+
+Any failure in steps 2-3 is fatal, because the previous Runtime in ICCM may already have been overwritten. A warm reset after step 2 begins is rejected because the update-reset status is `UpdateResetStarted`.
+
+Boot-status ordering is unchanged: `UpdateResetPopulateDataVaultComplete`,
+`UpdateResetExtendKeyLadderComplete`, and `UpdateResetExtendPcrComplete` are
+still reported before `UpdateResetLoadImageComplete`. The replacement Runtime
+has already been copied into ICCM and verified before any of those three
+statuses, so not yet seeing `UpdateResetLoadImageComplete` does not mean the
+previous Runtime is still in ICCM.
+
 `INTERNAL_CSR_HMAC_KEY_LOCK` (Caliptra 2.2+) is not cleared by an Update Reset, so the CSR HMAC key stays unavailable throughout. ROM still sets the lock again before handing off to FMC, which has no effect.
 
 ## Unknown/spurious reset flow

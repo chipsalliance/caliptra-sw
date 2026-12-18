@@ -16,7 +16,10 @@ Abstract:
 use crate::cprintln;
 #[cfg(feature = "runtime")]
 use crate::mailbox_api::FePartitionStatus;
-use caliptra_drivers::{AxiAddr, CaliptraError, CaliptraResult, Dma, DmaOtpCtrl, SocIfc, Trng};
+use caliptra_drivers::{
+    Array4x16, AxiAddr, CaliptraError, CaliptraResult, Dma, DmaOtpCtrl, SocIfc, Trng,
+};
+use zeroize::Zeroizing;
 
 /// UDS/FE Programming Flow
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -325,8 +328,8 @@ impl UdsFeProgrammingFlow {
         }
 
         let result = {
-            // Generate a 512-bit random value.
-            let seed: [u32; 16] = trng.generate16()?.into();
+            let mut seed = Zeroizing::new(Array4x16::default());
+            trng.generate16_into(&mut seed)?;
             let config = self.init_otp_config(soc_ifc);
             let otp_ctrl = DmaOtpCtrl::new(AxiAddr::from(config.fuse_controller_base_addr), dma);
 
@@ -337,7 +340,7 @@ impl UdsFeProgrammingFlow {
                     (status & (1 << config.dai_idle_bit_num)) != 0
                 };
 
-                let seed = &seed[..self.seed_length_words()]; // Get random bytes of desired size
+                let seed = &seed.0[..self.seed_length_words()];
                 let chunk_size = if config.uds_fuse_row_granularity_64 {
                     2
                 } else {
