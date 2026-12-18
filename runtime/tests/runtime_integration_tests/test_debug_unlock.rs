@@ -1511,3 +1511,41 @@ fn test_dbg_unlock_prod_disabled_all_zeros_pk_hash() {
         ))
     );
 }
+
+#[test]
+fn test_dbg_unlock_prod_rejected_in_passive_mode() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    if model.subsystem_mode() {
+        return;
+    }
+
+    let mut req = ProductionAuthDebugUnlockReq::default();
+    req.hdr.chksum = caliptra_common::checksum::calc_checksum(
+        u32::from(CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_REQ),
+        &req.as_bytes()[4..],
+    );
+    assert_eq!(
+        model.mailbox_execute(
+            CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_REQ.into(),
+            req.as_bytes(),
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::SS_DBG_UNLOCK_REQ_IN_PASSIVE_MODE.into()
+        ))
+    );
+
+    let mut token = ProductionAuthDebugUnlockToken::default();
+    token.hdr.chksum = caliptra_common::checksum::calc_checksum(
+        u32::from(CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_TOKEN),
+        &token.as_bytes()[4..],
+    );
+    assert_eq!(
+        model.mailbox_execute(
+            CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_TOKEN.into(),
+            token.as_bytes(),
+        ),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::SS_DBG_UNLOCK_REQ_IN_PASSIVE_MODE.into()
+        ))
+    );
+}
