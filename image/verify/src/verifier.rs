@@ -727,11 +727,9 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
         )?;
 
         let fuses_digest = &self.env.owner_pub_key_digest_fuses();
-        let owner_pk_in_fuses;
-
-        if cfi_launder(fuses_digest) == ZERO_DIGEST {
+        let owner_pk_in_fuses = if cfi_launder(fuses_digest) == ZERO_DIGEST {
             caliptra_cfi_lib::cfi_assert_eq_12_words(fuses_digest, ZERO_DIGEST);
-            owner_pk_in_fuses = false;
+            false
         } else {
             cfi_require_non_zero_12_words(
                 fuses_digest,
@@ -742,8 +740,8 @@ impl<Env: ImageVerificationEnv> ImageVerifier<Env> {
                 actual,
                 CaliptraError::IMAGE_VERIFIER_ERR_OWNER_PUB_KEY_DIGEST_MISMATCH,
             )?;
-            owner_pk_in_fuses = true;
-        }
+            true
+        };
 
         if cfi_launder(reason) == ResetReason::UpdateReset {
             let cold_boot_digest = &self.env.owner_pub_key_digest_dv();
