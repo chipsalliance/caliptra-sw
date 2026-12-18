@@ -22,6 +22,7 @@ use caliptra_api::mailbox::{
 use caliptra_error::{CaliptraError, CaliptraResult};
 use caliptra_registers::axi_dma::{
     enums::{RdRouteE, WrRouteE},
+    regs::{CtrlWriteVal, Status0ReadVal},
     AxiDmaReg, RegisterBlock,
 };
 use caliptra_registers::i3ccsr::RegisterBlock as I3CRegisterBlock;
@@ -183,25 +184,6 @@ pub struct DmaWriteTransaction {
     pub aes_gcm: bool,
 }
 
-/// Poll an already-borrowed DMA register block until the engine is idle.
-/// Reports a DMA error once. On a DMA error that keeps the engine busy, this
-/// loops forever.
-#[inline(never)]
-fn wait_dma_idle(dma: &RegisterBlock<RealMmioMut>) {
-    let mut reported = false;
-    loop {
-        let status = dma.status0().read();
-        if status.error() && !reported {
-            reported = true;
-            let error_type = dma.intr_block_rf().error_internal_intr_r().read();
-            cprintln!("DMA error! ({:?})", u32::from(error_type));
-        }
-        if !status.busy() {
-            break;
-        }
-    }
-}
-
 /// Dma Widget
 /// Safety: only one instance of the DMA widget should be created.
 #[derive(Default)]
@@ -210,7 +192,7 @@ pub struct Dma {}
 impl Dma {
     /// Safety: This should never be called in a nested manner to avoid
     /// programming conflicts with the underlying DMA registers.
-    pub fn with_dma<T>(&self, f: impl FnOnce(RegisterBlock<RealMmioMut>) -> T) -> T {
+    pub(crate) fn with_dma<T>(&self, f: impl FnOnce(RegisterBlock<RealMmioMut>) -> T) -> T {
         // Safety: Caliptra is single-threaded and only one caller to with_dma
         // is allowed at a time, so it is safe to create and consume the
         // zero-sized AxiDmaReg here and create a new one each time.
@@ -219,6 +201,25 @@ impl Dma {
         // Cell, which bloats the code.
         let mut dma = unsafe { AxiDmaReg::new() };
         f(dma.regs_mut())
+    }
+
+    fn clear_axi_write_error(dma: &RegisterBlock<RealMmioMut>) {
+        // The sticky bit survives a DMA flush.
+        dma.intr_block_rf()
+            .error_internal_intr_r()
+            .write(|w| w.error_axi_wr_sts(true));
+    }
+
+    /// Start a transfer from already-programmed address and size registers.
+    ///
+    /// This is the only place that sets `ctrl.go`. The sticky AXI write-error
+    /// bit is cleared first so that `DmaTransfer::wait` reports this transfer only.
+    fn start(&self, ctrl: impl FnOnce(CtrlWriteVal) -> CtrlWriteVal) -> DmaTransfer<'_> {
+        self.with_dma(|dma| {
+            Self::clear_axi_write_error(&dma);
+            dma.ctrl().write(|c| ctrl(c).go(true));
+        });
+        DmaTransfer { dma: self }
     }
 
     // This function is used to flush the DMA FIFO and state machine.
@@ -234,7 +235,7 @@ impl Dma {
         })
     }
 
-    pub fn setup_dma_read(&self, read_transaction: DmaReadTransaction) {
+    pub fn setup_dma_read(&self, read_transaction: DmaReadTransaction) -> DmaTransfer<'_> {
         self.with_dma(|dma| {
             let read_addr = read_transaction.read_addr;
             dma.src_addr_l().write(|_| read_addr.lo);
@@ -262,32 +263,30 @@ impl Dma {
             // Set the block size.
             let block_size = read_transaction.block_size();
             dma.block_size().write(|f| f.size(block_size));
-
-            dma.ctrl().write(|c| {
-                c.aes_mode_en(read_transaction.aes_mode)
-                    .aes_gcm_mode(read_transaction.aes_gcm)
-                    // AXI read channel is sent where?
-                    .rd_route(|_| match read_transaction.target {
-                        DmaReadTarget::Mbox(_) => RdRouteE::Mbox,
-                        DmaReadTarget::AhbFifo => RdRouteE::AhbFifo,
-                        DmaReadTarget::AxiWr(_, _) => RdRouteE::AxiWr,
-                    })
-                    .rd_fixed(read_transaction.fixed_addr)
-                    // AXI write channel comes from where?
-                    .wr_route(|_| match read_transaction.target {
-                        DmaReadTarget::AxiWr(_, _) => WrRouteE::AxiRd,
-                        _ => WrRouteE::Disable,
-                    })
-                    .wr_fixed(match read_transaction.target {
-                        DmaReadTarget::AxiWr(_, fixed) => fixed,
-                        _ => false,
-                    })
-                    .go(true)
-            });
         });
+        self.start(|c| {
+            c.aes_mode_en(read_transaction.aes_mode)
+                .aes_gcm_mode(read_transaction.aes_gcm)
+                // AXI read channel is sent where?
+                .rd_route(|_| match read_transaction.target {
+                    DmaReadTarget::Mbox(_) => RdRouteE::Mbox,
+                    DmaReadTarget::AhbFifo => RdRouteE::AhbFifo,
+                    DmaReadTarget::AxiWr(_, _) => RdRouteE::AxiWr,
+                })
+                .rd_fixed(read_transaction.fixed_addr)
+                // AXI write channel comes from where?
+                .wr_route(|_| match read_transaction.target {
+                    DmaReadTarget::AxiWr(_, _) => WrRouteE::AxiRd,
+                    _ => WrRouteE::Disable,
+                })
+                .wr_fixed(match read_transaction.target {
+                    DmaReadTarget::AxiWr(_, fixed) => fixed,
+                    _ => false,
+                })
+        })
     }
 
-    pub fn setup_dma_write(&self, write_transaction: DmaWriteTransaction) {
+    pub fn setup_dma_write(&self, write_transaction: DmaWriteTransaction) -> DmaTransfer<'_> {
         self.with_dma(|dma| {
             let write_addr = write_transaction.write_addr;
             dma.dst_addr_l().write(|_| write_addr.lo);
@@ -314,58 +313,52 @@ impl Dma {
 
             // Set the block size (always 0 for DMA writes).
             dma.block_size().write(|f| f.size(0));
-
-            dma.ctrl().write(|c| {
-                c.wr_route(|_| match write_transaction.origin {
-                    DmaWriteOrigin::Mbox(_) => WrRouteE::Mbox,
-                    DmaWriteOrigin::AhbFifo => WrRouteE::AhbFifo,
-                    DmaWriteOrigin::AxiRd(_) => WrRouteE::AxiRd,
-                    DmaWriteOrigin::KeyVault => WrRouteE::Keyvault,
-                })
-                .wr_fixed(write_transaction.fixed_addr)
-                .rd_route(|_| match write_transaction.origin {
-                    DmaWriteOrigin::AxiRd(_) => RdRouteE::AxiWr,
-                    _ => RdRouteE::Disable,
-                })
-                .rd_fixed(false)
-                .go(true)
-            });
+        });
+        self.start(|c| {
+            c.wr_route(|_| match write_transaction.origin {
+                DmaWriteOrigin::Mbox(_) => WrRouteE::Mbox,
+                DmaWriteOrigin::AhbFifo => WrRouteE::AhbFifo,
+                DmaWriteOrigin::AxiRd(_) => WrRouteE::AxiRd,
+                DmaWriteOrigin::KeyVault => WrRouteE::Keyvault,
+            })
+            .wr_fixed(write_transaction.fixed_addr)
+            .rd_route(|_| match write_transaction.origin {
+                DmaWriteOrigin::AxiRd(_) => RdRouteE::AxiWr,
+                _ => RdRouteE::Disable,
+            })
+            .rd_fixed(false)
         })
     }
 
-    /// Wait for the DMA transaction to complete
-    ///
-    /// This function will block until the DMA transaction is completed successfully.
-    /// On a DMA error, this will loop forever.
-    pub fn wait_for_dma_complete(&self) {
-        self.with_dma(|dma| wait_dma_idle(&dma));
-    }
-
-    /// Read data from the DMA FIFO
-    ///
-    /// # Arguments
-    ///
-    /// * `read_data` - Buffer to store the read data
-    ///
-    pub fn dma_read_fifo(&self, read_data: &mut [u32]) {
-        self.with_dma(|dma| {
-            for word in read_data.iter_mut() {
-                // Wait until the FIFO has data. fifo_depth is in DWORDs.
-                while dma.status0().read().fifo_depth() == 0 {}
-
-                let read = dma.read_data().read();
-                *word = read;
+    #[inline(never)]
+    fn wait_dma_idle(dma: &RegisterBlock<RealMmioMut>) -> CaliptraResult<()> {
+        loop {
+            let status = dma.status0().read();
+            if let Err(err) = Self::check_dma_error(dma, status) {
+                if status.busy() {
+                    dma.ctrl().write(|c| c.flush(true));
+                }
+                return Err(err);
             }
-        });
+            if !status.busy() {
+                return Ok(());
+            }
+        }
     }
 
-    pub fn dma_write_fifo(&self, write_data: u32) {
-        self.with_dma(|dma| {
-            let max_fifo_depth = dma.cap().read().fifo_max_depth();
-            while max_fifo_depth == dma.status0().read().fifo_depth() {}
-
-            dma.write_data().write(|_| write_data);
-        });
+    fn check_dma_error(
+        dma: &RegisterBlock<RealMmioMut>,
+        status: Status0ReadVal,
+    ) -> CaliptraResult<()> {
+        if status.error() || !status.busy() {
+            // AXI write errors can be latched here without setting status0.error.
+            let error = dma.intr_block_rf().error_internal_intr_r().read();
+            if status.error() || error.error_axi_wr_sts() {
+                cprintln!("DMA error! ({:?})", u32::from(error));
+                return Err(CaliptraError::DRIVER_DMA_TRANSACTION_ERROR);
+            }
+        }
+        Ok(())
     }
 
     /// Read a 32-bit word from the specified address
@@ -395,8 +388,8 @@ impl Dma {
             aes_mode: false,
             aes_gcm: false,
             block_mode: BlockMode::Other,
-        });
-        self.finish_word_transaction(soc_ifc, true)
+        })
+        .finish_word(soc_ifc, true)
     }
 
     /// Write one word with bounded, error-checked completion.
@@ -408,7 +401,7 @@ impl Dma {
         soc_ifc: &SocIfc,
     ) -> CaliptraResult<()> {
         self.flush_checked(soc_ifc)?;
-        self.setup_dma_write(DmaWriteTransaction {
+        let transfer = self.setup_dma_write(DmaWriteTransaction {
             write_addr,
             fixed_addr: false,
             length: size_of::<u32>() as u32,
@@ -417,7 +410,7 @@ impl Dma {
             aes_gcm: false,
         });
         self.with_dma(|dma| dma.write_data().write(|_| write_val));
-        self.finish_word_transaction(soc_ifc, false).map(|_| ())
+        transfer.finish_word(soc_ifc, false).map(|_| ())
     }
 
     #[cfg(feature = "runtime")]
@@ -437,35 +430,6 @@ impl Dma {
             }
             Ok(())
         })
-    }
-
-    #[cfg(feature = "runtime")]
-    fn finish_word_transaction(&self, soc_ifc: &SocIfc, read: bool) -> CaliptraResult<u32> {
-        let start = soc_ifc.get_timestamp();
-        let result = self.with_dma(|dma| {
-            let mut word = None;
-            loop {
-                let status = dma.status0().read();
-                if status.error() {
-                    return Err(CaliptraError::DRIVER_DMA_TRANSACTION_ERROR);
-                }
-                if read && word.is_none() && status.fifo_depth() != 0 {
-                    word = Some(dma.read_data().read());
-                }
-                if !status.busy() && (!read || word.is_some()) {
-                    return Ok(word.unwrap_or(0));
-                }
-                if soc_ifc.get_timestamp().wrapping_sub(start)
-                    >= Self::WORD_TRANSACTION_TIMEOUT_CYCLES
-                {
-                    return Err(CaliptraError::DRIVER_DMA_TRANSACTION_ERROR);
-                }
-            }
-        });
-        if result.is_err() {
-            self.with_dma(|dma| dma.ctrl().write(|c| c.flush(true)));
-        }
-        result
     }
 
     /// Read an arbitrary length buffer to fifo and read back the fifo into the provided buffer
@@ -488,9 +452,9 @@ impl Dma {
         };
 
         self.flush();
-        self.setup_dma_read(read_transaction);
-        self.dma_read_fifo(buffer);
-        self.wait_for_dma_complete();
+        let transfer = self.setup_dma_read(read_transaction);
+        transfer.read_fifo(buffer);
+        transfer.wait_or_halt();
     }
 
     /// Writes an arbitrary length buffer to the given AXI address
@@ -499,7 +463,7 @@ impl Dma {
     ///
     /// * `write_addr` - Address to write to
     /// * `buffer`  - Target location to write from
-    pub fn write_buffer(&self, write_addr: AxiAddr, buffer: &[u32]) {
+    pub fn write_buffer(&self, write_addr: AxiAddr, buffer: &[u32]) -> CaliptraResult<()> {
         let write_transaction = DmaWriteTransaction {
             write_addr,
             fixed_addr: false,
@@ -510,7 +474,7 @@ impl Dma {
             aes_gcm: false,
         };
         self.flush();
-        self.setup_dma_write(write_transaction);
+        let transfer = self.setup_dma_write(write_transaction);
         self.with_dma(|dma| {
             for write_data in buffer.iter() {
                 let max_fifo_depth = dma.cap().read().fifo_max_depth();
@@ -519,7 +483,7 @@ impl Dma {
                 dma.write_data().write(|_| *write_data);
             }
         });
-        self.wait_for_dma_complete();
+        transfer.wait()
     }
 
     /// Write a 32-bit word to the specified address
@@ -539,9 +503,9 @@ impl Dma {
             aes_gcm: false,
         };
         self.flush();
-        self.setup_dma_write(write_transaction);
-        self.dma_write_fifo(write_val);
-        self.wait_for_dma_complete();
+        let transfer = self.setup_dma_write(write_transaction);
+        transfer.write_fifo(write_val);
+        transfer.wait_or_halt();
     }
 
     /// Indicates if payload is available.
@@ -551,6 +515,81 @@ impl Dma {
     ///
     pub fn payload_available(&self) -> bool {
         self.with_dma(|dma| dma.status0().read().payload_available())
+    }
+}
+
+/// A DMA transfer that has been started and not yet checked.
+///
+/// Only `Dma::start` creates one, after clearing the sticky AXI write-error bit.
+/// `wait`, `wait_or_halt` and `finish_word` consume it, and each of them checks
+/// both `status0.error` and `error_axi_wr_sts` before reporting success.
+#[must_use = "a DMA transfer has not succeeded until wait() checks its error bits"]
+pub struct DmaTransfer<'a> {
+    dma: &'a Dma,
+}
+
+impl DmaTransfer<'_> {
+    /// Read words from the DMA FIFO, blocking until each one arrives.
+    pub fn read_fifo(&self, read_data: &mut [u32]) {
+        self.dma.with_dma(|dma| {
+            for word in read_data.iter_mut() {
+                // fifo_depth is in DWORDs.
+                while dma.status0().read().fifo_depth() == 0 {}
+                *word = dma.read_data().read();
+            }
+        });
+    }
+
+    /// Push one word into the DMA FIFO, blocking while it is full.
+    pub fn write_fifo(&self, write_data: u32) {
+        self.dma.with_dma(|dma| {
+            let max_fifo_depth = dma.cap().read().fifo_max_depth();
+            while max_fifo_depth == dma.status0().read().fifo_depth() {}
+            dma.write_data().write(|_| write_data);
+        });
+    }
+
+    /// Wait for completion; fail on controller or AXI write errors.
+    pub fn wait(self) -> CaliptraResult<()> {
+        self.dma.with_dma(|dma| Dma::wait_dma_idle(&dma))
+    }
+
+    /// Wait for completion; halt on error. For callers that cannot return an error.
+    pub fn wait_or_halt(self) {
+        if self.wait().is_err() {
+            // The error is already logged; this path is also used by the panic-free ROM.
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    }
+
+    /// Bounded wait for a one-word transfer, returning the word for reads.
+    #[cfg(feature = "runtime")]
+    fn finish_word(self, soc_ifc: &SocIfc, read: bool) -> CaliptraResult<u32> {
+        let start = soc_ifc.get_timestamp();
+        let result = self.dma.with_dma(|dma| {
+            let mut word = None;
+            loop {
+                let status = dma.status0().read();
+                Dma::check_dma_error(&dma, status)?;
+                if read && word.is_none() && status.fifo_depth() != 0 {
+                    word = Some(dma.read_data().read());
+                }
+                if !status.busy() && (!read || word.is_some()) {
+                    return Ok(word.unwrap_or(0));
+                }
+                if soc_ifc.get_timestamp().wrapping_sub(start)
+                    >= Dma::WORD_TRANSACTION_TIMEOUT_CYCLES
+                {
+                    return Err(CaliptraError::DRIVER_DMA_TRANSACTION_ERROR);
+                }
+            }
+        });
+        if result.is_err() {
+            self.dma.with_dma(|dma| dma.ctrl().write(|c| c.flush(true)));
+        }
+        result
     }
 }
 
@@ -1037,19 +1076,19 @@ impl<'a> DmaRecovery<'a> {
             };
 
             self.dma.flush();
-            self.dma.setup_dma_read(read_transaction);
+            let transfer = self.dma.setup_dma_read(read_transaction);
             // Read into buffer up to its capacity
             let words_to_keep = (image_size_bytes as usize / 4).min(buffer.len());
-            self.dma.dma_read_fifo(&mut buffer[..words_to_keep]);
+            transfer.read_fifo(&mut buffer[..words_to_keep]);
             // Drain any excess words beyond buffer capacity
             let total_words = image_size_bytes as usize / 4;
             if total_words > words_to_keep {
                 let mut discard = [0u32; 1];
                 for _ in 0..(total_words - words_to_keep) {
-                    self.dma.dma_read_fifo(&mut discard);
+                    transfer.read_fifo(&mut discard);
                 }
             }
-            self.dma.wait_for_dma_complete();
+            transfer.wait_or_halt();
         }
 
         cprintln!("[dma-recovery] Waiting for activation");
@@ -1241,9 +1280,7 @@ impl<'a> DmaRecovery<'a> {
         // between would reset the pipeline.
         if read_transaction.aes_mode || read_transaction.aes_gcm {
             self.dma.flush();
-            self.dma.setup_dma_read(read_transaction);
-            self.dma.wait_for_dma_complete();
-            return Ok(());
+            return self.dma.setup_dma_read(read_transaction).wait();
         }
 
         // On the Xilinx FPGA, multi-dword AXI bursts (AxBURST = FIXED) to or
@@ -1254,16 +1291,16 @@ impl<'a> DmaRecovery<'a> {
         self.dma.flush();
         match (read_transaction.fixed_addr, &read_transaction.target) {
             (false, &DmaReadTarget::AxiWr(dst_addr, false)) => {
-                self.exec_dma_read_burst(&read_transaction, dst_addr);
+                self.exec_dma_read_burst(&read_transaction, dst_addr)?;
             }
             (false, &DmaReadTarget::AxiWr(dst_addr, true)) => {
-                self.exec_dma_read_to_fixed_axi(&read_transaction, dst_addr);
+                self.exec_dma_read_to_fixed_axi(&read_transaction, dst_addr)?;
             }
             (true, &DmaReadTarget::AxiWr(dst_addr, false)) => {
-                self.exec_dma_read_from_fixed_axi(&read_transaction, dst_addr);
+                self.exec_dma_read_from_fixed_axi(&read_transaction, dst_addr)?;
             }
             (true, &DmaReadTarget::Mbox(mbox_offset)) => {
-                self.exec_dma_read_from_fixed_to_mbox(&read_transaction, mbox_offset);
+                self.exec_dma_read_from_fixed_to_mbox(&read_transaction, mbox_offset)?;
             }
             (true, &DmaReadTarget::AxiWr(dst_addr, true)) => {
                 for _ in (0..read_transaction.length).step_by(4) {
@@ -1274,7 +1311,7 @@ impl<'a> DmaRecovery<'a> {
                         while !self.dma.payload_available() {}
                     }
                     let word = self.dma.read_dword(read_transaction.read_addr);
-                    self.dma.write_dword(dst_addr, word);
+                    self.dma.write_buffer(dst_addr, &[word])?;
                 }
             }
             (false, &DmaReadTarget::Mbox(mbox_offset)) => {
@@ -1289,8 +1326,7 @@ impl<'a> DmaRecovery<'a> {
                         block_mode: read_transaction.block_mode,
                     };
                     self.dma.flush();
-                    self.dma.setup_dma_read(rd_tx);
-                    self.dma.wait_for_dma_complete();
+                    self.dma.setup_dma_read(rd_tx).wait()?;
                 }
             }
             (_, &DmaReadTarget::AhbFifo) => {
@@ -1307,7 +1343,11 @@ impl<'a> DmaRecovery<'a> {
     /// chunks so callers such as `activate_firmware` are not limited by the
     /// hardware `byte_count` maximum.
     #[cfg(any(feature = "fpga_realtime", feature = "fpga_subsystem"))]
-    fn exec_dma_read_burst(&self, read_transaction: &DmaReadTransaction, dst_addr: AxiAddr) {
+    fn exec_dma_read_burst(
+        &self,
+        read_transaction: &DmaReadTransaction,
+        dst_addr: AxiAddr,
+    ) -> CaliptraResult<()> {
         for offset in (0..read_transaction.length).step_by(Self::DMA_MAX_XFER_SIZE as usize) {
             let chunk = (read_transaction.length - offset).min(Self::DMA_MAX_XFER_SIZE);
             let tx = DmaReadTransaction {
@@ -1320,9 +1360,9 @@ impl<'a> DmaRecovery<'a> {
                 block_mode: read_transaction.block_mode,
             };
             self.dma.flush();
-            self.dma.setup_dma_read(tx);
-            self.dma.wait_for_dma_complete();
+            self.dma.setup_dma_read(tx).wait()?;
         }
+        Ok(())
     }
 
     /// FPGA workaround for DMA reads from a non-fixed AXI source (e.g. MCU SRAM)
@@ -1332,7 +1372,11 @@ impl<'a> DmaRecovery<'a> {
     /// into a stack buffer, then pushes each dword as a single-beat 4-byte DMA
     /// write to `dst_addr` with the DMA address/size registers pre-programmed.
     #[cfg(any(feature = "fpga_realtime", feature = "fpga_subsystem"))]
-    fn exec_dma_read_to_fixed_axi(&self, read_transaction: &DmaReadTransaction, dst_addr: AxiAddr) {
+    fn exec_dma_read_to_fixed_axi(
+        &self,
+        read_transaction: &DmaReadTransaction,
+        dst_addr: AxiAddr,
+    ) -> CaliptraResult<()> {
         let total_dwords = (read_transaction.length as usize).div_ceil(4);
         let mut dword_offset = 0usize;
         let mut buf = [0u32; 64];
@@ -1351,18 +1395,18 @@ impl<'a> DmaRecovery<'a> {
                 dma.byte_count().write(|_| 4);
                 // Block size is always 0 for DMA writes (WrRouteE::AhbFifo).
                 dma.block_size().write(|f| f.size(0));
-                for word in &buf[..max_batch] {
-                    dma.ctrl().write(|c| {
-                        c.wr_route(|_| WrRouteE::AhbFifo)
-                            .rd_route(|_| RdRouteE::Disable)
-                            .go(true)
-                    });
-                    dma.write_data().write(|_| *word);
-                    wait_dma_idle(&dma);
-                }
             });
+            for word in &buf[..max_batch] {
+                let transfer = self.dma.start(|c| {
+                    c.wr_route(|_| WrRouteE::AhbFifo)
+                        .rd_route(|_| RdRouteE::Disable)
+                });
+                self.dma.with_dma(|dma| dma.write_data().write(|_| *word));
+                transfer.wait()?;
+            }
             dword_offset += max_batch;
         }
+        Ok(())
     }
 
     /// FPGA workaround for DMA reads from a fixed AXI source (e.g. I3C
@@ -1376,7 +1420,7 @@ impl<'a> DmaRecovery<'a> {
         &self,
         read_transaction: &DmaReadTransaction,
         dst_addr: AxiAddr,
-    ) {
+    ) -> CaliptraResult<()> {
         let total_dwords = (read_transaction.length as usize).div_ceil(4);
         let mut dword_offset = 0usize;
         let mut buf = [0u32; 64];
@@ -1395,24 +1439,23 @@ impl<'a> DmaRecovery<'a> {
                 dma.dst_addr_h().write(|_| 0);
                 dma.byte_count().write(|_| 4);
                 dma.block_size().write(|f| f.size(block_size));
-                for item in &mut buf[..max_batch] {
-                    if wait_payload {
-                        while !dma.status0().read().payload_available() {}
-                    }
-                    dma.ctrl().write(|c| {
-                        c.rd_route(|_| RdRouteE::AhbFifo)
-                            .wr_route(|_| WrRouteE::Disable)
-                            .go(true)
-                    });
-                    while dma.status0().read().fifo_depth() == 0 {}
-                    *item = dma.read_data().read();
-                    wait_dma_idle(&dma);
-                }
             });
+            for item in &mut buf[..max_batch] {
+                if wait_payload {
+                    while !self.dma.payload_available() {}
+                }
+                let transfer = self.dma.start(|c| {
+                    c.rd_route(|_| RdRouteE::AhbFifo)
+                        .wr_route(|_| WrRouteE::Disable)
+                });
+                transfer.read_fifo(core::slice::from_mut(item));
+                transfer.wait()?;
+            }
             self.dma
-                .write_buffer(dst_addr + byte_offset, &buf[..max_batch]);
+                .write_buffer(dst_addr + byte_offset, &buf[..max_batch])?;
             dword_offset += max_batch;
         }
+        Ok(())
     }
 
     /// FPGA workaround for DMA reads from a fixed AXI source (e.g. I3C
@@ -1425,7 +1468,7 @@ impl<'a> DmaRecovery<'a> {
         &self,
         read_transaction: &DmaReadTransaction,
         mbox_offset: u32,
-    ) {
+    ) -> CaliptraResult<()> {
         let wait_payload = matches!(
             read_transaction.block_mode,
             BlockMode::RecoveryIndirectFifoData
@@ -1437,27 +1480,27 @@ impl<'a> DmaRecovery<'a> {
             dma.dst_addr_h().write(|_| 0);
             dma.byte_count().write(|_| 4);
             dma.block_size().write(|f| f.size(block_size));
-            for i in (0..read_transaction.length).step_by(4) {
-                if wait_payload {
-                    while !dma.status0().read().payload_available() {}
-                }
-                dma.dst_addr_l().write(|_| mbox_offset + i);
-                dma.ctrl().write(|c| {
+        });
+        for i in (0..read_transaction.length).step_by(4) {
+            if wait_payload {
+                while !self.dma.payload_available() {}
+            }
+            self.dma
+                .with_dma(|dma| dma.dst_addr_l().write(|_| mbox_offset + i));
+            self.dma
+                .start(|c| {
                     c.rd_route(|_| RdRouteE::Mbox)
                         .wr_route(|_| WrRouteE::Disable)
-                        .go(true)
-                });
-                wait_dma_idle(&dma);
-            }
-        });
+                })
+                .wait()?;
+        }
+        Ok(())
     }
 
     #[cfg(not(any(feature = "fpga_realtime", feature = "fpga_subsystem")))]
     fn exec_dma_read(&self, read_transaction: DmaReadTransaction) -> CaliptraResult<()> {
         self.dma.flush();
-        self.dma.setup_dma_read(read_transaction);
-        self.dma.wait_for_dma_complete();
-        Ok(())
+        self.dma.setup_dma_read(read_transaction).wait()
     }
 
     pub fn sha384_mcu_sram(
@@ -1822,11 +1865,11 @@ impl<'a> DmaEncryptionEngine<'a> {
 
     fn write_array_fifo(&self, transaction: DmaWriteTransaction, data: &[u32]) {
         self.dma.flush();
-        self.dma.setup_dma_write(transaction);
+        let transfer = self.dma.setup_dma_write(transaction);
         for v in data {
-            self.dma.dma_write_fifo(*v);
+            transfer.write_fifo(*v);
         }
-        self.dma.wait_for_dma_complete();
+        transfer.wait_or_halt();
     }
 
     pub fn read_ctrl(&self) -> u32 {
@@ -1936,8 +1979,7 @@ impl<'a> DmaEncryptionEngine<'a> {
             aes_mode: false,
             aes_gcm: false,
         };
-        self.dma.setup_dma_write(write_transaction);
-        self.dma.wait_for_dma_complete();
+        self.dma.setup_dma_write(write_transaction).wait()?;
 
         // Clear key vault
         key_vault_clear_callback()?;

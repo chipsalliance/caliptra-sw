@@ -152,7 +152,14 @@ pub struct Dma {
     #[register(offset = 0x0000_0030, read_fn = on_read_data)]
     read_data: ReadOnlyRegister<u32>,
 
-    // TODO interrupt block
+    /// AXI write error interrupt status (write one to clear)
+    #[register(offset = 0x0000_0814, write_fn = on_write_error_internal_intr)]
+    error_internal_intr: ReadWriteRegister<u32>,
+
+    /// Software trigger for AXI write error interrupt status
+    #[register(offset = 0x0000_081c, write_fn = on_write_error_intr_trig)]
+    error_intr_trig: ReadWriteRegister<u32>,
+
     /// Timer
     timer: Timer,
 
@@ -207,6 +214,7 @@ impl Dma {
     const NAME: u32 = 0x6776_8068; // CLPD
 
     const FIFO_SIZE: usize = 0x400;
+    const AXI_WRITE_ERROR_BIT: u32 = 1 << 2;
 
     // [TODO][CAP2] DMA transactions need to be a multiple of this
     const AXI_DATA_WIDTH: usize = 4;
@@ -242,6 +250,8 @@ impl Dma {
             block_size: ReadWriteRegister::new(0),
             write_data: WriteOnlyRegister::new(0),
             read_data: ReadOnlyRegister::new(0),
+            error_internal_intr: ReadWriteRegister::new(0),
+            error_intr_trig: ReadWriteRegister::new(0),
             timer: Timer::new(clock),
             op_complete_action: None,
             op_payload_available_action: None,
@@ -336,6 +346,26 @@ impl Dma {
             }
             _ => Err(BusError::StoreAccessFault),
         }
+    }
+
+    fn on_write_error_internal_intr(&mut self, size: RvSize, val: RvData) -> Result<(), BusError> {
+        if size != RvSize::Word {
+            Err(BusError::StoreAccessFault)?
+        }
+        self.error_internal_intr
+            .reg
+            .set(self.error_internal_intr.reg.get() & !val);
+        Ok(())
+    }
+
+    fn on_write_error_intr_trig(&mut self, size: RvSize, val: RvData) -> Result<(), BusError> {
+        if size != RvSize::Word {
+            return Err(BusError::StoreAccessFault);
+        }
+        self.error_internal_intr
+            .reg
+            .set(self.error_internal_intr.reg.get() | (val & Self::AXI_WRITE_ERROR_BIT));
+        Ok(())
     }
 
     pub fn on_read_data(&mut self, size: RvSize) -> Result<RvData, BusError> {
