@@ -1203,9 +1203,9 @@ impl<'a> DmaRecovery<'a> {
     pub fn reset_recovery_ctrl_activate_rec_img(&self) -> CaliptraResult<()> {
         self.with_regs_mut(|regs_mut| {
             let recovery = regs_mut.sec_fw_recovery_if();
-            recovery
-                .recovery_ctrl()
-                .modify(|recovery_ctrl_val| recovery_ctrl_val.activate_rec_img(Self::RESET_VAL));
+            recovery.recovery_ctrl().modify(|recovery_ctrl_val| {
+                recovery_ctrl_val.activate_rec_img(Self::ACTIVATE_RECOVERY_IMAGE_CMD)
+            });
         })
     }
 
