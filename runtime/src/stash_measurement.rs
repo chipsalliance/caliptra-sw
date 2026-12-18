@@ -76,18 +76,20 @@ impl StashMeasurementCmd {
         // so the SoC cannot forge the MCU RT measurement or steal its cached
         // context index via STASH_MEASUREMENT.
         let is_mcu_rt = metadata == &MCU_RT_RESERVED_FW_ID;
-        if is_mcu_rt && caliptra_managed_access == CaliptraManagedContextAccess::Denied {
+        // Check for MCU FW ID and swap its TCI type; also block raw metadata
+        // that directly decodes to the reserved `MCFW` TCI type when unverified.
+        let tci_type = if is_mcu_rt {
+            Drivers::MCU_RT_TCI_TYPE
+        } else {
+            u32::from_ne_bytes(*metadata)
+        };
+        if (is_mcu_rt || tci_type == Drivers::MCU_RT_TCI_TYPE)
+            && caliptra_managed_access == CaliptraManagedContextAccess::Denied
+        {
             return Err(CaliptraError::RUNTIME_STASH_MEASUREMENT_RESERVED_FW_ID);
         }
 
         let dpe_result = {
-            // Check for MCU FW ID and swap it's TCI type
-            let tci_type = if is_mcu_rt {
-                Drivers::MCU_RT_TCI_TYPE
-            } else {
-                u32::from_ne_bytes(*metadata)
-            };
-
             // Check that adding this measurement to DPE doesn't cause
             // the PL0 context threshold to be exceeded.
             drivers.is_dpe_context_threshold_exceeded(caller_privilege_level)?;
