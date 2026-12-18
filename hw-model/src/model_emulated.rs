@@ -472,6 +472,14 @@ impl HwModel for ModelEmulated {
             .ss_fw_feature_cfg()
             .write(|w| w.stable_owner_key_en(params.stable_owner_key_en));
 
+        if params.subsystem_mode {
+            // The Core-only model stands in for MCU ROM's SRAM provisioning.
+            let mci = m.mci();
+            let exec_blocks = mci.hw_config1().read().mcu_sram_size() / 4;
+            mci.fw_sram_exec_region_size()
+                .write(|w| w.size(exec_blocks - 1));
+        }
+
         Ok(m)
     }
 

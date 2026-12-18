@@ -1024,7 +1024,7 @@ There are two modes in which the ROM executes: PASSIVE mode or SUBSYSTEM mode. F
 
 ![DATA FROM MBOX FLOW](doc/svg/data-from-mbox.svg)
 
-Following is the sequence of steps that are performed to download the firmware image into the mailbox in SUBSYSTEM mode.
+The firmware bundle is downloaded into the MCU SRAM execution region as staging in SUBSYSTEM mode.
 
 ROM supports two commands for firmware download in SUBSYSTEM mode:
 - **RI_DOWNLOAD_FIRMWARE** (Command Code: `0x5249_4644` / "RIFD"): Standard firmware download. After downloading and validating the firmware, the runtime will activate the MCU firmware immediately.
@@ -1042,18 +1042,10 @@ ROM supports two commands for firmware download in SUBSYSTEM mode:
 `Recovery Reason Code` field to 0x12 ('Flashless/Streaming Boot (FSB)').
 3. Set the RI RECOVERY_STATUS register, `Device Recovery Status` field to 0x1 ('Awaiting recovery image') and `Recovery Image Index` field to 0 (Firmware Image).
 4. Loop on the `payload_available` bit in the `DMA Status0` register for the firmware image info to be available.
-5. Read the image size from RI INDIRECT_FIFO_CTRL_1 register. Image size is in DWORDs.
-6. Initiate image download from the recovery interface to the mailbox sram:
-  a. Write the payload length to the DMA widget 'Byte Count' register.
-  b. Write the block size with a value of 256 to the DMA widget 'Block Size' register.
-  c. Write the source address to the DMA widget 'Source Address - Low' and 'Source Address - High' registers.
-  d. Acquire the mailbox lock.
-  e. Write DMA widget 'Control' register.
-    - Set `Read Route` bits to 0x1 (AXI RD -> Mailbox)
-    - Set `Read Addr fixed` bit.
-    - Set Bit0 (GO)
-  f. Read DMA widget `Status0` register in a loop if `Busy' bit is 0.
-  g. Image is downloaded into mailbox sram.
+5. Read the size in DWORDs from RI `INDIRECT_FIFO_CTRL_1`. Reject zero counts,
+   conversion overflow, or lengths exceeding the writable MCU SRAM execution
+   region (bounded by the physical SRAM size) before starting payload DMA.
+6. DMA the image from the recovery FIFO to the MCU SRAM staging region.
 7. Set RI `DEVICE_STATUS` register, `Device Status` field to 0x4 (`Recovery Pending (waiting for activation)`)
 8. Loop on RI `RECOVERY_CTRL` register `Activate Recovery Image` field to wait for processing the image.
 9. Set RI `RECOVERY_STATUS` register `Device Recovery Status` field to 0x2 (`Booting recovery image`).
@@ -1061,7 +1053,6 @@ ROM supports two commands for firmware download in SUBSYSTEM mode:
 11. Reset the `RECOVERY_CTRL` register `Activate Recovery Image` field by writing 0x1.
 12. If the validation is successful, set the `DEVICE_STATUS` register `Device Status` field to 0x5 (`Running Recovery Image ( Recover Reason Code not populated)`)
 13. If the validation fails, set the `RECOVERY_STATUS` register `Device Recovery Status` field to 0xd (`Authentication Error`) and `DEVICE_STATUS` register `Device Status` field to 0xE (`Boot Failure`) with the `Recovery Reason Code` populated for the failure.
-14. Release the mailbox lock.
 
 #### Image validation
 
