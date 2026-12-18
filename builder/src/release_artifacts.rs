@@ -1,6 +1,8 @@
 // Licensed under the Apache-2.0 license
 
-use std::io::{self, Cursor};
+use std::io;
+#[cfg(not(target_family = "wasm"))]
+use std::io::Cursor;
 use std::path::PathBuf;
 
 pub struct ReleaseArtifacts {
@@ -21,6 +23,7 @@ impl ReleaseArtifacts {
 
 /// Downloads and extracts release artifacts from a GitHub release ZIP URL using `reqwest` and `zip::ZipArchive::extract`.
 /// Results are cached locally in the system temp directory under `caliptra_release_cache/{version_tag}`.
+#[cfg(not(target_family = "wasm"))]
 pub fn download_and_extract_release(
     version_tag: &str,
     url: &str,
@@ -50,4 +53,13 @@ pub fn download_and_extract_release(
     }
 
     Ok(ReleaseArtifacts { cache_dir })
+}
+
+/// Fails: wasm has no network and no temp directory.
+#[cfg(target_family = "wasm")]
+pub fn download_and_extract_release(
+    version_tag: &str,
+    url: &str,
+) -> anyhow::Result<ReleaseArtifacts> {
+    anyhow::bail!("Cannot download release {version_tag} from {url} on wasm")
 }

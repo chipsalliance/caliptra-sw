@@ -34,6 +34,7 @@ pub mod fips;
 pub mod hmac_cm;
 pub mod keyids;
 pub mod macros;
+#[cfg_attr(target_family = "wasm", path = "pmp_wasm.rs")]
 pub mod pmp;
 pub mod uds_fe_programming;
 pub mod verifier;

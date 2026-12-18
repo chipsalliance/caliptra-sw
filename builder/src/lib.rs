@@ -1,6 +1,5 @@
 // Licensed under the Apache-2.0 license
 
-use fslock::LockFile;
 use serde_derive::Deserialize;
 use std::borrow::Cow;
 use std::collections::hash_map::Entry;
@@ -220,7 +219,7 @@ pub fn build_firmware_elfs_uncached<'a>(
         // the same binary with different features before we get a chance to read it).
         let _ = fs::create_dir(workspace_dir.join("target"));
 
-        let mut lock = LockFile::open(&workspace_dir.join("target/.caliptra-builder.lock"))?;
+        let lock = fs::File::create(workspace_dir.join("target/.caliptra-builder.lock"))?;
         lock.lock()?;
 
         let mut cmd = Command::new(env!("CARGO"));

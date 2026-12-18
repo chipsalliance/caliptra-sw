@@ -17,18 +17,20 @@ caliptra-image-crypto.workspace = true
 caliptra-image-types.workspace = true
 clap.workspace = true
 elf.workspace = true
-fslock.workspace = true
 hex.workspace = true
 memoffset.workspace = true
 once_cell.workspace = true
 serde.workspace = true
 serde_derive.workspace = true
 serde_json.workspace = true
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 sha2.workspace = true
 toml.workspace = true
 zerocopy.workspace = true
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+
+# Downloads release artifacts. WASI has no sockets.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 
 [features]
 default = ["openssl"]
