@@ -389,35 +389,29 @@ impl Crypto for DpeCrypto<'_> {
         // Copy the CDI slots to work around the borrow checker.
         let mut slots_clone = self.exported_cdi_slots.clone();
 
-        for slot in slots_clone.entries.iter_mut() {
-            match slot {
-                // Matching existing slot
-                ExportedCdiEntry {
-                    key,
-                    handle: _,
-                    active,
-                } if active.get() && *key == cdi_slot => {
-                    Err(CryptoError::ExportedCdiHandleDuplicateCdi)?
-                }
-                ExportedCdiEntry {
-                    key: _,
-                    handle: _,
-                    active,
-                } if !active.get() => {
-                    // Empty slot
-                    let cdi = self.derive_cdi_inner(measurement, info, cdi_slot)?;
-                    *slot = ExportedCdiEntry {
-                        key: cdi,
-                        handle: exported_cdi_handle,
-                        active: U8Bool::new(true),
-                    };
-                    // We need to update `self.exported_cdi_slots` with our mutation.
-                    *self.exported_cdi_slots = slots_clone;
-                    return Ok(exported_cdi_handle);
-                }
-                // Used slot for a different CDI.
-                _ => (),
-            }
+        if slots_clone
+            .entries
+            .iter()
+            .any(|slot| slot.active.get() && slot.key == cdi_slot)
+        {
+            Err(CryptoError::ExportedCdiHandleDuplicateCdi)?;
+        }
+
+        if let Some(slot) = slots_clone
+            .entries
+            .iter_mut()
+            .find(|slot| !slot.active.get())
+        {
+            // Empty slot
+            let cdi = self.derive_cdi_inner(measurement, info, cdi_slot)?;
+            *slot = ExportedCdiEntry {
+                key: cdi,
+                handle: exported_cdi_handle,
+                active: U8Bool::new(true),
+            };
+            // We need to update `self.exported_cdi_slots` with our mutation.
+            *self.exported_cdi_slots = slots_clone;
+            return Ok(exported_cdi_handle);
         }
         // Never found an available slot.
         Err(CryptoError::ExportedCdiHandleLimitExceeded)
