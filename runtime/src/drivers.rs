@@ -64,7 +64,7 @@ use caliptra_drivers::{
     Hmac, KeyId, KeyVault, Lms, PcrBank, PersistentDataAccessor, Pic, ResetReason, Sha256,
     Sha256Alg, Sha2_512_384, Sha2_512_384Acc, Sha3, SocIfc, Trng,
 };
-use caliptra_drivers::{okref, Dma, DmaMmio, Mldsa87PubKey};
+use caliptra_drivers::{okref, Dma, DmaMmio, DmaShaStream, Mldsa87PubKey};
 use caliptra_image_types::ImageManifest;
 use caliptra_registers::aes::AesReg;
 use caliptra_registers::aes_clp::AesClpReg;
@@ -208,6 +208,10 @@ pub struct Drivers {
     pub dmtf_device_info: Option<ArrayVec<u8, { AddSubjectAltNameReq::MAX_DEVICE_INFO_LEN }>>,
     pub dma: Dma,
 
+    /// The CM_SHA_DMA_INIT stream, if any. While it is open, Caliptra's DMA
+    /// holds the SHA accelerator lock; see [`Self::end_sha_dma_stream`].
+    pub(crate) sha_dma_stream: Option<DmaShaStream>,
+
     pub cryptographic_mailbox: CmStorage,
     pub aes: Aes,
 
@@ -220,6 +224,18 @@ pub struct Drivers {
 }
 
 impl Drivers {
+    /// End the CM_SHA_DMA_INIT stream, if any, and release the SHA
+    /// accelerator lock it holds for Caliptra's DMA. Call this before
+    /// anything else uses the accelerator: the uC cannot take or release a
+    /// lock held by the DMA.
+    #[inline(never)]
+    pub(crate) fn end_sha_dma_stream(&mut self) {
+        if let Some(stream) = self.sha_dma_stream.take() {
+            let _ = crate::cryptographic_mailbox::sha_dma_engine(&self.soc_ifc, &self.dma)
+                .sha_stream_abort(stream);
+        }
+    }
+
     pub const CCIV_TCI_TYPE: u32 = u32::from_le_bytes(*b"CCIV");
     pub const SOMV_TCI_TYPE: u32 = u32::from_le_bytes(*b"SOMV");
     pub const SOMO_TCI_TYPE: u32 = u32::from_le_bytes(*b"SOMO");
@@ -287,6 +303,7 @@ impl Drivers {
             is_shutdown: false,
             dmtf_device_info: None,
             dma: Dma::default(),
+            sha_dma_stream: None,
             cryptographic_mailbox: CmStorage::new(),
             debug_unlock: ProductionDebugUnlock::new(),
             ocp_lock_context,

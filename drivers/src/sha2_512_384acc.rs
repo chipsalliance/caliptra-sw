@@ -149,6 +149,30 @@ impl Sha2_512_384Acc {
         {}
     }
 
+    /// Like [`Self::lock`], but give up if Caliptra's own DMA holds the lock
+    /// (a CM_SHA_DMA_INIT stream). The uC cannot release that lock, so
+    /// [`Self::lock`] would wait forever. No SoC user can use the accelerator
+    /// while the DMA holds it.
+    ///
+    /// # Safety
+    ///
+    /// The caller must be certain that the results of any pending cryptographic
+    /// operations will not be used after this function is called.
+    ///
+    /// This function is safe to call from a trap handler.
+    #[cfg(feature = "runtime")]
+    pub unsafe fn lock_unless_held_by_dma() {
+        let sha512_acc = Sha512AccCsr::new();
+        let dma_user = caliptra_registers::soc_ifc::SocIfcReg::new()
+            .regs()
+            .ss_caliptra_dma_axi_user()
+            .read();
+        while sha512_acc.regs().lock().read().lock()
+            && sha512_acc.regs().status().read().soc_has_lock()
+            && sha512_acc.regs().user().read() != dma_user
+        {}
+    }
+
     /// Try to acquire the accelerator lock.
     ///
     /// This is useful to call from a fatal-error-handling routine.
