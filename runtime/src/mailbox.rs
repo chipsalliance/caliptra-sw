@@ -146,7 +146,8 @@ impl Mailbox {
 
     /// Clears the mailbox
     pub fn flush(&mut self) {
-        let count = self.dlen_words();
+        let max_words = self.mbox_len.div_ceil(4);
+        let count = self.dlen_words().min(max_words);
         let mbox = self.mbox.regs_mut();
         for _ii in 0..count {
             let _ = mbox.dataout().read();
