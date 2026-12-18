@@ -207,7 +207,9 @@ func (s *CptraModel) SendCmd(buf []byte) ([]byte, error) {
 		var req C.struct_caliptra_invoke_dpe_mldsa87_req
 		C.memset(unsafe.Pointer(&req), 0, C.sizeof_struct_caliptra_invoke_dpe_mldsa87_req)
 		C.memcpy(unsafe.Pointer(&req.anon0), unsafe.Pointer(&buf[0]), C.size_t(len(buf)))
-		req.data_size = C.uint32_t(512)
+		// Raw sign commands are larger than 512 bytes.
+		dataSize := max(len(buf), 512)
+		req.data_size = C.uint32_t(dataSize)
 		cptraStatus = C.caliptra_invoke_dpe_mldsa87_command(&req, &resp, false)
 	}
 
@@ -283,7 +285,7 @@ func (s *CptraModel) GetProfileMajorVersion() uint16 {
 
 // GetProfileMinorVersion returns the minor version of the DPE profile.
 func (s *CptraModel) GetProfileMinorVersion() uint16 {
-	return 13
+	return 14
 }
 
 // GetProfileVendorID returns the vendor ID of the DPE profile.

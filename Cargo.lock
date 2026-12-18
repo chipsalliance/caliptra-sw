@@ -591,7 +591,7 @@ dependencies = [
 [[package]]
 name = "caliptra-dpe"
 version = "0.1.0"
-source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=f2b7121b69aa2bd05e69cee57f7a6993a07e5fef#f2b7121b69aa2bd05e69cee57f7a6993a07e5fef"
+source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=4b8ea98479cf795ba79632372b0afe6cd055e084#4b8ea98479cf795ba79632372b0afe6cd055e084"
 dependencies = [
  "arrayvec",
  "asn1 0.13.0",
@@ -611,7 +611,7 @@ dependencies = [
 [[package]]
 name = "caliptra-dpe-crypto"
 version = "0.1.0"
-source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=f2b7121b69aa2bd05e69cee57f7a6993a07e5fef#f2b7121b69aa2bd05e69cee57f7a6993a07e5fef"
+source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=4b8ea98479cf795ba79632372b0afe6cd055e084#4b8ea98479cf795ba79632372b0afe6cd055e084"
 dependencies = [
  "arrayvec",
  "caliptra-cfi-derive",
@@ -625,7 +625,7 @@ dependencies = [
 [[package]]
 name = "caliptra-dpe-platform"
 version = "0.1.0"
-source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=f2b7121b69aa2bd05e69cee57f7a6993a07e5fef#f2b7121b69aa2bd05e69cee57f7a6993a07e5fef"
+source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=4b8ea98479cf795ba79632372b0afe6cd055e084#4b8ea98479cf795ba79632372b0afe6cd055e084"
 dependencies = [
  "arrayvec",
  "caliptra-dpe-crypto",
@@ -636,7 +636,7 @@ dependencies = [
 [[package]]
 name = "caliptra-dpe-response-buffer"
 version = "0.1.0"
-source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=f2b7121b69aa2bd05e69cee57f7a6993a07e5fef#f2b7121b69aa2bd05e69cee57f7a6993a07e5fef"
+source = "git+https://github.com/chipsalliance/caliptra-dpe?rev=4b8ea98479cf795ba79632372b0afe6cd055e084#4b8ea98479cf795ba79632372b0afe6cd055e084"
 
 [[package]]
 name = "caliptra-drivers"
