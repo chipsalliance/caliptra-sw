@@ -1208,6 +1208,11 @@ impl CaliptraError {
             "DMA driver Error: AXI address range overflow"
         ),
         (
+            DRIVER_DMA_RECOVERY_INVALID_IMAGE_SIZE,
+            0x0000f009,
+            "DMA driver Error: Invalid recovery image size"
+        ),
+        (
             DRIVER_SHA3_INVALID_STATE_ERR,
             0x0001f000,
             "SHA3 driver Error: Invalid op state"

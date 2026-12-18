@@ -26,6 +26,7 @@ use caliptra_registers::axi_dma::{
     AxiDmaReg, RegisterBlock,
 };
 use caliptra_registers::i3ccsr::RegisterBlock as I3CRegisterBlock;
+use caliptra_registers::mci::RegisterBlock as MciRegisterBlock;
 use caliptra_registers::otp_ctrl::RegisterBlock as FuseCtrlRegisterBlock;
 use caliptra_registers::sha512_acc::enums::ShaCmdE;
 use caliptra_registers::sha512_acc::RegisterBlock as ShaAccRegisterBlock;
@@ -647,6 +648,27 @@ impl MmioMut for &DmaMmio<'_> {
     }
 }
 
+fn recovery_image_size_bytes(dwords: u32) -> CaliptraResult<u32> {
+    dwords
+        .checked_mul(size_of::<u32>() as u32)
+        .filter(|&bytes| bytes != 0)
+        .ok_or(CaliptraError::DRIVER_DMA_RECOVERY_INVALID_IMAGE_SIZE)
+}
+
+fn checked_mcu_recovery_destination(
+    mci_base: AxiAddr,
+    image_size_bytes: u32,
+    sram_kib: u32,
+    last_exec_block: u32,
+) -> CaliptraResult<AxiAddr> {
+    // The hardware register encodes the last executable 4 KiB block, inclusive.
+    let capacity = (sram_kib * 1024).min((last_exec_block + 1) * 4096);
+    if image_size_bytes > capacity {
+        return Err(CaliptraError::DRIVER_DMA_RECOVERY_INVALID_IMAGE_SIZE);
+    }
+    mci_base.checked_offset(MCU_SRAM_OFFSET, u64::from(image_size_bytes))
+}
+
 // Wrapper around the DMA peripheral that provides access to the I3C recovery interface.
 pub struct DmaRecovery<'a> {
     recovery_base: AxiAddr,
@@ -1021,19 +1043,24 @@ impl<'a> DmaRecovery<'a> {
         aes_mode: AesDmaMode,
     ) -> CaliptraResult<u32> {
         let image_size_bytes = self.request_image(fw_image_index)?;
+        let destination = self.mcu_recovery_destination(image_size_bytes)?;
         let addr = self.recovery_base + Self::INDIRECT_FIFO_DATA_OFFSET;
-        self.transfer_payload_to_axi(
-            addr,
-            image_size_bytes,
-            self.mci_base + MCU_SRAM_OFFSET,
-            true,
-            false,
-            aes_mode,
-        )?;
+        self.transfer_payload_to_axi(addr, image_size_bytes, destination, true, false, aes_mode)?;
         self.wait_for_activation()?;
         // Set the RECOVERY_STATUS:Byte0 Bit[3:0] to 0x2 ('Booting recovery image').
         self.set_recovery_status(Self::RECOVERY_STATUS_BOOTING_RECOVERY_IMAGE, fw_image_index)?;
         Ok(image_size_bytes)
+    }
+
+    fn mcu_recovery_destination(&self, image_size_bytes: u32) -> CaliptraResult<AxiAddr> {
+        let mmio = DmaMmio::new(self.mci_base, self.dma);
+        // SAFETY: the register block uses offsets that DmaMmio adds to mci_base.
+        let mci = unsafe { MciRegisterBlock::new_with_mmio(core::ptr::null_mut(), &mmio) };
+        let (sram_kib, last_exec_block) = mmio.check_error((
+            mci.hw_config1().read().mcu_sram_size(),
+            mci.fw_sram_exec_region_size().read().size(),
+        ))?;
+        checked_mcu_recovery_destination(self.mci_base, image_size_bytes, sram_kib, last_exec_block)
     }
 
     // Downloads an image from the recovery interface to caliptra using FIFO.
@@ -1171,8 +1198,8 @@ impl<'a> DmaRecovery<'a> {
             let recovery = regs_mut.sec_fw_recovery_if();
 
             // Read the image size from INDIRECT_FIFO_CTRL1 register. Image size is in DWORDs.
-            let image_size_dwords = recovery.indirect_fifo_ctrl_1().read();
-            let image_size_bytes = image_size_dwords * size_of::<u32>() as u32;
+            let image_size_bytes =
+                recovery_image_size_bytes(recovery.indirect_fifo_ctrl_1().read())?;
             cprintln!(
                 "[dma-recovery] Payload available, {} bytes",
                 image_size_bytes
@@ -2065,6 +2092,49 @@ impl<'a> DmaEncryptionEngine<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_recovery_image_size_conversion() {
+        let invalid = Err(CaliptraError::DRIVER_DMA_RECOVERY_INVALID_IMAGE_SIZE);
+        let word_bytes = size_of::<u32>() as u32;
+        let max_dwords = u32::MAX / word_bytes;
+        assert_eq!(recovery_image_size_bytes(0), invalid);
+        assert_eq!(recovery_image_size_bytes(1), Ok(word_bytes));
+        assert_eq!(
+            recovery_image_size_bytes(max_dwords),
+            Ok(max_dwords * word_bytes)
+        );
+        assert_eq!(recovery_image_size_bytes(max_dwords + 1), invalid);
+    }
+
+    #[test]
+    fn test_mcu_recovery_respects_execution_and_physical_bounds() {
+        let mci_base = AxiAddr::from(0u64);
+        let destination = Ok(AxiAddr::from(MCU_SRAM_OFFSET));
+        let invalid = Err(CaliptraError::DRIVER_DMA_RECOVERY_INVALID_IMAGE_SIZE);
+        let word_bytes = size_of::<u32>() as u32;
+
+        assert_eq!(
+            checked_mcu_recovery_destination(mci_base, 4096, 8, 0),
+            destination
+        );
+        assert_eq!(
+            checked_mcu_recovery_destination(mci_base, 4096 + word_bytes, 8, 0),
+            invalid
+        );
+        assert_eq!(
+            checked_mcu_recovery_destination(mci_base, 8192, 8, 2),
+            destination
+        );
+        assert_eq!(
+            checked_mcu_recovery_destination(mci_base, 8192 + word_bytes, 8, 2),
+            invalid
+        );
+        assert_eq!(
+            checked_mcu_recovery_destination(mci_base, word_bytes, 0, 0),
+            invalid
+        );
+    }
 
     #[test]
     fn test_axi_address_range_carries_into_high_word() {
