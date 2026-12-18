@@ -94,6 +94,8 @@ pub struct ModelVerilated {
 
     soc_axi_user: u32,
     hw_revision: CaliptraHwVersion,
+    rst_deassert_cycle: u64,
+    ready_for_fuses_cycle: u64,
 }
 
 impl ModelVerilated {
@@ -209,6 +211,8 @@ impl HwModel for ModelVerilated {
 
             soc_axi_user: DEFAULT_AXI_USER,
             hw_revision: params.hw_version,
+            rst_deassert_cycle: 0,
+            ready_for_fuses_cycle: 0,
         };
 
         m.tracing_hint(true);
@@ -220,12 +224,14 @@ impl HwModel for ModelVerilated {
         m.v.input.cptra_pwrgood = true;
         m.v.next_cycle_high(1);
 
+        m.rst_deassert_cycle = m.v.total_cycles();
         m.v.input.cptra_rst_b = true;
         m.v.next_cycle_high(1);
 
         while !m.v.output.ready_for_fuses {
             m.v.next_cycle_high(1);
         }
+        m.ready_for_fuses_cycle = m.v.total_cycles();
         writeln!(m.output().logger(), "ready_for_fuses is high")?;
         Ok(m)
     }
@@ -248,6 +254,17 @@ impl HwModel for ModelVerilated {
         self.process_trng_end();
     }
 
+    fn hw_cycle_count(&mut self) -> Option<u64> {
+        Some(self.v.total_cycles())
+    }
+
+    fn ready_for_fuses_cycles(&self) -> Option<u64> {
+        Some(
+            self.ready_for_fuses_cycle
+                .saturating_sub(self.rst_deassert_cycle),
+        )
+    }
+
     fn output(&mut self) -> &mut crate::Output {
         self.output.sink().set_now(self.v.total_cycles());
         &mut self.output
@@ -258,6 +275,7 @@ impl HwModel for ModelVerilated {
         self.v.input.cptra_rst_b = false;
         self.v.next_cycle_high(1);
 
+        self.rst_deassert_cycle = self.v.total_cycles();
         self.v.input.cptra_rst_b = true;
         self.v.next_cycle_high(1);
 
@@ -265,6 +283,7 @@ impl HwModel for ModelVerilated {
         while !self.v.output.ready_for_fuses {
             self.v.next_cycle_high(1);
         }
+        self.ready_for_fuses_cycle = self.v.total_cycles();
     }
 
     fn cold_reset(&mut self) {
@@ -279,6 +298,7 @@ impl HwModel for ModelVerilated {
         self.v.input.cptra_pwrgood = true;
         self.v.next_cycle_high(1);
 
+        self.rst_deassert_cycle = self.v.total_cycles();
         self.v.input.cptra_rst_b = true;
         self.v.next_cycle_high(1);
 
@@ -286,6 +306,7 @@ impl HwModel for ModelVerilated {
         while !self.v.output.ready_for_fuses {
             self.v.next_cycle_high(1);
         }
+        self.ready_for_fuses_cycle = self.v.total_cycles();
     }
 
     fn ready_for_fw(&self) -> bool {
