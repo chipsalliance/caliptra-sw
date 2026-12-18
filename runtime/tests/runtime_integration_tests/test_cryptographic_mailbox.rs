@@ -846,6 +846,23 @@ fn test_random_stir_itrng() {
         caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_API_REQUEST_DATA_LEN_TOO_LARGE
     );
 
+    // Send a raw request with input_size = u32::MAX to verify runtime rejects overflow
+    let mut raw_req = [0u8; 8];
+    raw_req[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let chksum = caliptra_common::checksum::calc_checksum(
+        u32::from(CommandId::CM_RANDOM_STIR),
+        &raw_req[4..],
+    );
+    raw_req[0..4].copy_from_slice(&chksum.to_le_bytes());
+    let err = model
+        .mailbox_execute(u32::from(CommandId::CM_RANDOM_STIR), &raw_req)
+        .unwrap_err();
+    assert_error(
+        &mut model,
+        caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
+        err,
+    );
+
     // 0 bytes
     let mut cm_random_stir = MailboxReq::CmRandomStir(CmRandomStirReq {
         hdr: MailboxReqHeader::default(),
