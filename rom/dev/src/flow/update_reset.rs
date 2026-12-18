@@ -167,40 +167,40 @@ impl UpdateResetFlow {
             }
             report_boot_status(UpdateResetImageVerificationComplete.into());
 
-            // Populate data vault
-            let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
-            Self::populate_data_vault(data_vault, info, &mut env.hmac, &mut env.trng)?;
+            // FMC relies on the vault metadata matching the runtime in ICCM.
+            // Stop on any installation error so FMC cannot use a partial update.
+            let mut install_verified_image = || -> CaliptraResult<()> {
+                // Populate data vault
+                let data_vault = &mut env.persistent_data.get_mut().rom.data_vault;
+                Self::populate_data_vault(data_vault, info, &mut env.hmac, &mut env.trng)?;
 
-            // Extend PCR0 and PCR1
-            pcr::extend_pcrs(
-                env.persistent_data.get_mut(),
-                &env.soc_ifc,
-                &mut env.pcr_bank,
-                &mut env.sha2_512_384,
-            )?;
-            report_boot_status(UpdateResetExtendPcrComplete.into());
+                // Extend PCR0 and PCR1
+                pcr::extend_pcrs(
+                    env.persistent_data.get_mut(),
+                    &env.soc_ifc,
+                    &mut env.pcr_bank,
+                    &mut env.sha2_512_384,
+                )?;
+                report_boot_status(UpdateResetExtendPcrComplete.into());
 
-            cprintln!(
-                "[update-reset] Img verified w/ Vendor ECC Key Index {}",
-                info.vendor_ecc_pub_key_idx
-            );
+                cprintln!(
+                    "[update-reset] Img verified w/ Vendor ECC Key Index {}",
+                    info.vendor_ecc_pub_key_idx
+                );
 
-            Self::load_image(
-                &manifest,
-                &mut recv_txn,
-                &mut env.soc_ifc,
-                &mut env.dma,
-                staging_addr,
-            )?;
-            if let Err(err) =
-                crate::flow::loaded_image::verify_runtime(&manifest, &mut env.sha2_512_384)
-            {
-                // ICCM no longer contains the previously authenticated runtime, so this
-                // failure cannot use the non-fatal update fallback in `rom_entry`.
+                Self::load_image(
+                    &manifest,
+                    &mut recv_txn,
+                    &mut env.soc_ifc,
+                    &mut env.dma,
+                    staging_addr,
+                )?;
+                crate::flow::loaded_image::verify_runtime(&manifest, &mut env.sha2_512_384)?;
+                recv_txn.complete(true)
+            };
+            if let Err(err) = install_verified_image() {
                 handle_fatal_error(err.into());
             }
-            // Complete only after the loaded ICCM contents have been verified.
-            recv_txn.complete(true)?;
             Ok(())
         };
         if let Err(e) = process_txn() {
