@@ -1,3 +1,69 @@
+# rom-2.2.0
+
+## Caliptra ROM 2.2.0 Release Notes
+
+These notes cover Core ROM changes since `rom-2.1.3-1`, including the
+[2.2.0 RC1 changes](#rom-220rc1). This is a Core ROM release, not a release of
+the combined FMC and Runtime firmware.
+
+### Features
+
+- **Caliptra 2.2 provisioning and handoff:** Use named subsystem configuration
+  registers, independent numeric SoC manifest SVN fuse floors, and the
+  SoC-provisioned owner public-key hash. Use hardware signature-verification
+  verdicts and the 2.2 HMAC final-block protocol.
+- **Measurements and attestation:** Accept early SoC boot measurements through
+  the stash register bank instead of ROM `STASH_MEASUREMENT`. Provision
+  dedicated PCR quote signing keys and erase temporary FMC Alias private
+  material before FMC handoff (#4449, #4470). Include ratcheted owner and
+  vendor settings in FMC Alias certificate `DiceTcbInfo.vendorInfo`
+  ([0b41b883](https://github.com/chipsalliance/caliptra-sw/commit/0b41b8834635fa3e837937941bf0d90d44e661bf)).
+- **Entropy sources:** Configure ES0 and ES1 independently, supporting
+  single-bit and multi-channel health tests. Support dual-iTRNG with a
+  SHA3-384 combiner self-test and no fallback to ES0 if ES1 is absent or
+  failing. Run a separate SHA3-384 conditioner startup self-test for each
+  active entropy source before configuring and locking it (#4448, #4512).
+- **Soft anti-rollback:** Enforce a volatile software SVN floor in ROM across
+  warm and firmware update resets. A cold reset reinitializes the floor
+  from fuse policy (#4573).
+
+### Fixes
+
+- **Boot and Update Reset:** Verify the digest of each newly loaded image in
+  ICCM. During Update Reset, verify the copied Runtime before committing
+  its DataVault, key-ladder, and PCR state. Treat failures after the update
+  starts overwriting ICCM as fatal. Harden the ROM integrity and image
+  verifier checks against control-flow faults (#4589, #4595).
+- **Recovery transfers:** Reject invalid image lengths before starting
+  payload DMA into MCU SRAM. Detect sticky AXI write errors and correctly
+  acknowledge USB recovery activation bits (#4590, #4598,
+  [2ffd1e8b](https://github.com/chipsalliance/caliptra-sw/commit/2ffd1e8b4a5f0714bc0a3b2b97b69adb115fa8e7)).
+- **Key and state cleanup:** Lock the silicon CSR HMAC key and firmware key
+  ladder before FMC handoff. Clear queued entropy and DRBG state and
+  zeroize the active entropy sources and combiner while retaining lock
+  and policy state. Clear cryptographic engine state and scrub persistent
+  data, including padding (#4481, #4557, #4448, #4475, #4441, #4422, #4511).
+- **Health tests and ROM footprint:** Adjust default iTRNG health-test cutoffs
+  and bound CSRNG entropy waits. Reduce ROM size by sharing boot-status,
+  fuse-log, and IDevID CSR code and trimming X.509 templates (#4448, #4539,
+  #4521, #4522, #4524, #4575).
+
+### Compatibility and qualification
+
+- This ROM targets Caliptra 2.2 hardware. It uses
+  [Caliptra-SS `f2534cf1`](https://github.com/chipsalliance/caliptra-ss/commit/f2534cf19232ae7bd744ed2af5eff5f6c1c56a81),
+  which pins Caliptra RTL `v2.2.0` (#4591). Use MCU provisioning and
+  FMC/Runtime firmware that support the 2.2 configuration, handoff, and
+  stash-bank protocols.
+- On subsystem hardware, PCRs 4 and 5 are reserved for ICCM Current and
+  Journey measurements. The Boot Flow Monitor is not enabled.
+- Dual-source operation requires hardware with ES1 and entropy-combiner
+  support. Single-source or bypass testing does not validate dual-source
+  operation. Default entropy thresholds are not an approved qualification
+  profile; integrators must derive cutoffs from their characterized sources.
+
+**Full Changelog**: https://github.com/chipsalliance/caliptra-sw/compare/rom-2.1.3-1...rom-2.2.0
+
 # rom-2.2.0rc1
 
 ## Caliptra ROM 2.2.0 RC1 Release Notes
@@ -86,19 +152,6 @@ Highlights present on `caliptra-2.2-dev`:
   measurements, respectively.
 - Add `CM_KEY_GEN`, command-count self-tests, and live Field Entropy status
   reporting through `FW_INFO` (#4444).
-
-# rom-2.2.0
-
-## Caliptra ROM 2.2.0 Development Notes
-
-This version identifies development builds, not a finalized or qualified release.
-
-- Target the pinned Caliptra 2.2 hardware, named subsystem configuration
-  registers, and numeric SoC manifest SVN fuse layout.
-- Reject ROM `STASH_MEASUREMENT`; boot measurements use the register bank
-  drained by runtime (#4449).
-- Lock the silicon CSR HMAC key before FMC entry on cold, warm, and update
-  reset (#4481).
 
 # fw-2.1.4
 
