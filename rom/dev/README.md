@@ -23,9 +23,9 @@ following topics:
 
 ## Changelog
 
-v2.2 (development):
+v2.2:
 
-Release-candidate notes: [rom-2.2.0rc1](../../CHANGELOG.md#rom-220rc1).
+Release notes: [rom-2.2.0](../../CHANGELOG.md#rom-220).
 
 - Use the [named subsystem configuration registers](#named-subsystem-firmware-configuration-22)
   and [numeric SoC manifest SVN fuse layout](#soc-manifest-svn-fuses-independent-numeric-values-22).
