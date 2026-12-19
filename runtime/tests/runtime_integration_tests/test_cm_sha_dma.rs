@@ -146,6 +146,26 @@ fn test_cm_sha_dma_sha512() {
     check_staged_digest(CmHashAlgorithm::Sha512);
 }
 
+// The DMA writes the SHA accelerator in FIXED requests of up to 16 words, so
+// these lengths end a transfer with every request size from 1 to 16 words, after
+// zero, one or several full requests.
+#[cfg_attr(any(feature = "verilator", feature = "fpga_realtime"), ignore)]
+#[test]
+fn test_cm_sha_dma_request_tail_lengths() {
+    let mut model = subsystem_model();
+    let data: Vec<u8> = (0..0x240).map(|i| (i * 7 + 3) as u8).collect();
+    let axi_addr = model
+        .write_payload_to_ss_staging_area(&data, STAGING_OFFSET)
+        .unwrap();
+
+    for len in (4..=136)
+        .step_by(4)
+        .chain([252, 256, 260, 508, 512, 516, 0x23c])
+    {
+        assert_digest(&mut model, CmHashAlgorithm::Sha384, axi_addr, &data[..len]);
+    }
+}
+
 // Spans three DMA transfers (1 MiB, 1 MiB, remainder) from an offset start.
 // test_sram exists only in the emulator.
 #[cfg_attr(
