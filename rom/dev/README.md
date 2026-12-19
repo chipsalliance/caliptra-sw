@@ -1046,12 +1046,19 @@ ROM supports two commands for firmware download in SUBSYSTEM mode:
    conversion overflow, or lengths exceeding the writable MCU SRAM execution
    region (bounded by the physical SRAM size) before starting payload DMA.
 6. DMA the image from the recovery FIFO to the MCU SRAM staging region.
+   If size validation or the transfer fails, ROM reports `Recovery failed`
+   (`RECOVERY_STATUS` 0xC) when the recovery interface is accessible.
 7. Set RI `DEVICE_STATUS` register, `Device Status` field to 0x4 (`Recovery Pending (waiting for activation)`)
 8. Loop on RI `RECOVERY_CTRL` register `Activate Recovery Image` field to wait for processing the image.
 9. Set RI `RECOVERY_STATUS` register `Device Recovery Status` field to 0x2 (`Booting recovery image`).
 10. Validate the image per the [Image Validation Process](#firmware-image-validation-process).
-11. Reset the `RECOVERY_CTRL` register `Activate Recovery Image` field by writing 0x1.
-12. If the validation is successful, set the `DEVICE_STATUS` register `Device Status` field to 0x5 (`Running Recovery Image ( Recover Reason Code not populated)`)
+11. Acknowledge the full `RECOVERY_CTRL.Activate Recovery Image` field by
+    writing `0xF`, then reset the indirect FIFO control to clear
+    `payload_available`.
+12. If validation succeeds, set the recovery status to `Awaiting recovery image`
+    for the SoC manifest and the device status to
+    `Recovery mode - ready to accept recovery image`. Core Runtime continues
+    recovery.
 13. If the validation fails, set the `RECOVERY_STATUS` register `Device Recovery Status` field to 0xd (`Authentication Error`) and `DEVICE_STATUS` register `Device Status` field to 0xE (`Boot Failure`) with the `Recovery Reason Code` populated for the failure.
 
 #### Image validation
@@ -1319,7 +1326,10 @@ Alias FMC Layer includes the measurement of the FMC and other security states. T
  ROM sets `INTERNAL_CSR_HMAC_KEY_LOCK`, which removes the silicon CSR HMAC key from the HMAC engine (`HMAC512_CTRL.CSR_MODE` then uses an all-zero key when debug is locked). Firmware cannot clear the lock. It is cleared on a Warm or Cold Reset and persists across an Update Reset.
 
 ### Launch FMC
-The ROM initializes and populates the Firmware Handoff Table (FHT) to relay essential parameters to the FMC. The format of the FHT is documented [here](https://github.com/chipsalliance/caliptra-sw/blob/main/fmc/README.md#firmware-handoff-table). Upon successful population, the ROM transfers execution control to the FMC.
+ROM populates the [Firmware Handoff Table (FHT)](../../fmc/README.md#firmware-handoff-table)
+before transferring control to FMC. In FHT 1.1, the
+[`rom_capabilities` bitmap](../../fmc/README.md#rom_capabilities) advertises
+support for dedicated PCR signing keys and the soft anti-rollback SVN floor.
 
 ## Warm reset flow
 ROM does not perform any DICE derivations or firmware validation during warm reset.
@@ -1360,17 +1370,33 @@ Update reset retains the PCR keys in KV7/KV8 in either debug state. ROM restores
 their write/use locks unconditionally before entering FMC, without regenerating
 the keys or changing their public-key certificate bindings.
 
-![UPDATE RESET](doc/svg/update-reset.svg)
-<br> *(Note: Please note that Image validation for the update reset flow has some differences as compared to the cold boot flow. Please refer to the Image Validation Section for further details.)
+### Firmware image update
 
-ROM commits update-reset state only after the replacement Runtime has been loaded and verified:
+ROM authenticates the candidate bundle but replaces only Runtime. It does not
+reload or re-hash the resident FMC.
+
+```text
+Validate bundle and Runtime source range
+  |-- rejected: report non-fatal error and boot retained FMC/Runtime
+  '-- accepted: mark UpdateResetStarted
+                |
+                v
+             Copy Runtime to ICCM and verify the loaded digest
+                |
+                v
+             Commit boot state and launch retained FMC
+```
+
+ROM commits the replacement firmware's boot state only after Runtime has been loaded and verified:
 
 1. Load the manifest, validate the image, and check the Runtime copy source range (mailbox SRAM bounds, or the word-rounded AXI staging span in subsystem mode). A failure here is non-fatal and leaves the ICCM, DataVault, update-reset status and PCRs unchanged, so the prior update-reset status is retained and a later warm reset is not rejected.
 2. Set the DataVault update-reset status to `UpdateResetStarted` immediately before copying the Runtime into ICCM, then verify the SHA-384 digest of the loaded ICCM contents against the manifest. The copy has no recoverable software error return, so there is no error path between setting the status and overwriting ICCM that would require restoring the prior status.
 3. Populate the DataVault (Runtime TCI, SVNs, entry point), ratchet the key ladder if needed, and extend PCR0/PCR1.
 4. Overwrite the stored manifest, set the Runtime version, set the update-reset status to `UpdateResetComplete`, and launch FMC.
 
-Any failure in steps 2-3 is fatal, because the previous Runtime in ICCM may already have been overwritten. A warm reset after step 2 begins is rejected because the update-reset status is `UpdateResetStarted`.
+Failures after the copy begins, including an ICCM digest mismatch or a state
+commit failure, are fatal because the previous Runtime may have been
+overwritten. A warm reset is rejected while the status is `UpdateResetStarted`.
 
 Boot-status ordering is unchanged: `UpdateResetPopulateDataVaultComplete`,
 `UpdateResetExtendKeyLadderComplete`, and `UpdateResetExtendPcrComplete` are
@@ -1380,6 +1406,22 @@ statuses, so not yet seeing `UpdateResetLoadImageComplete` does not mean the
 previous Runtime is still in ICCM.
 
 `INTERNAL_CSR_HMAC_KEY_LOCK` (Caliptra 2.2+) is not cleared by an Update Reset, so the CSR HMAC key stays unavailable throughout. ROM still sets the lock again before handing off to FMC, which has no effect.
+
+### Soft anti-rollback SVN
+
+On provisioned devices with anti-rollback enabled, ROM checks the incoming
+firmware SVN against both the fused minimum and `fw_soft_arb_svn`. The soft
+floor survives Warm Reset and Update Reset. Cold Reset reinitializes it to
+the effective fuse SVN.
+
+Installing firmware with a higher SVN does not automatically raise the soft
+floor. A privileged PL0 caller can raise it explicitly using
+[`INCREASE_FW_SOFT_ARB_SVN`](../../runtime/README.md#increase_fw_soft_arb_svn).
+When Runtime triggers an Update Reset for this command, ROM verifies that the
+requested floor is no lower than the current soft floor and no higher than the
+currently verified firmware SVN. ROM updates the protected DataVault floor
+and hands off to FMC without loading a new image. This floor is separate from
+the historical minimum SVN used by the firmware key ladder.
 
 ## Unknown/spurious reset flow
 
@@ -2351,21 +2393,14 @@ Compare the computed hash with the hash specified in the RT TOC.
   - In this mode there is no validation or load required for any parts of the image.
   - All the contents of ICCM and DCCM are preserved.
 - Update Reset Mode
-  - The image is exactly the same as the initial image which was verified on the cold boot, except that the RT part of the image is changed.
-  - We need to validate the entire image exactly as described in the cold boot flow. In addition to that, also validate the image to make sure that no other part (except the RT image section) is altered.
-  - The validation flow will look like the following:
-    - Validate the preamble exactly like in cold boot flow.
-      - Validate the vendor public key indices from the values in data vault (value saved during cold boot). Fail the validation if there is a mismatch. This is done to make sure that the key being used is the same key that was used during cold boot.
-      - Validate the owner public key digest against the owner public key digest in data vault (value saved during cold boot). This ensures that the owner keys have not changed since last cold boot.
-    - Validate the header exactly like in cold boot.
-    - Validate the toc exactly like in cold boot.
-    - We still need to make sure that the digest of the FMC which was stored in the data vault register at cold boot
-      still matches the FMC image section.
-    - Store the minimum firmware SVN that has run since cold-boot in the data vault.
-    - Ratchet the key ladder if necessary.
-  - If validation fails during ROM boot, the new RT image will not be copied from
-    the mailbox. ROM will boot the existing FMC/Runtime images. Validation
-    errors will be reported via the CPTRA_FW_ERROR_NON_FATAL register.
+  - Authenticate the candidate bundle as in Cold Boot. Require the vendor
+    key indices and owner key digest to match the cold-boot values in DataVault.
+  - Require the staged FMC's digest, load address, and size to match the
+    cold-boot FMC. Leave the resident FMC untouched.
+  - Copy only Runtime to ICCM and verify its loaded digest before committing
+    the new update state. A failed pre-copy validation is reported as
+    non-fatal and leaves the existing image intact. A post-copy digest
+    mismatch is fatal. See the [Update Reset flow](#update-reset-flow).
 
 ## Fake ROM
 
