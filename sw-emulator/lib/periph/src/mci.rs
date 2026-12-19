@@ -465,6 +465,14 @@ impl Mci {
     pub fn cptra_request_mcu_reset(&self) {
         self.regs.borrow_mut().cptra_request_mcu_reset();
     }
+
+    /// Simulate MCU ROM provisioning when only the Caliptra Core is emulated.
+    pub fn provision_mcu_sram_for_core_model(&self) {
+        let exec_blocks = crate::dma::axi_root_bus::MCU_SRAM_SIZE / 4096;
+        // The size register encodes the last executable 4 KiB block.
+        self.regs.borrow_mut().fw_sram_exec_region_size = (exec_blocks - 1) as u32;
+    }
+
     /// Overwrite the raw fuse hash for a given debug unlock level (0-indexed).
     /// This bypasses the SHA-384 computation and directly sets the hash value.
     pub fn set_raw_fuse_hash(&self, level: usize, hash: &[u32; 12]) {

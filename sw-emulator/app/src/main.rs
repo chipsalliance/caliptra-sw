@@ -423,8 +423,10 @@ fn main() -> io::Result<()> {
     };
 
     let mut root_bus = CaliptraRootBus::new(bus_args);
-    // Populate the RRI data
     if subsystem_mode {
+        root_bus
+            .mci_external_regs()
+            .provision_mcu_sram_for_core_model();
         root_bus.dma.axi.recovery.cms_data = vec![current_fw_buf.as_ref().clone()];
     }
 
