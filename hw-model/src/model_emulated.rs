@@ -396,6 +396,9 @@ impl HwModel for ModelEmulated {
         std::hash::Hash::hash_slice(params.rom, &mut hasher);
         let image_tag = hasher.finish();
         let mci_regs = cpu.bus.inner().bus.mci_external_regs();
+        if params.subsystem_mode {
+            mci_regs.provision_mcu_sram_for_core_model();
+        }
 
         let mut m = ModelEmulated {
             output,
@@ -418,14 +421,6 @@ impl HwModel for ModelEmulated {
         };
         // Turn tracing on if the trace path was set
         m.tracing_hint(true);
-
-        if params.subsystem_mode {
-            // The Core-only model stands in for MCU ROM's SRAM provisioning.
-            let mci = m.mci();
-            let exec_blocks = mci.hw_config1().read().mcu_sram_size() / 4;
-            mci.fw_sram_exec_region_size()
-                .write(|w| w.size(exec_blocks - 1));
-        }
 
         Ok(m)
     }
