@@ -195,7 +195,25 @@ jobs:
 
   all_checks_passed:
     needs: [build, test_unit, test_compliance, test_rom, test_integration]
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     steps:
-      - name: All checks passed
-        run: echo "All checks passed"
+      - name: Require all checks to pass
+        env:
+          CHECK_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+
+          jobs = json.loads(os.environ["CHECK_RESULTS"])
+          failures = [
+              f"{name}: {job['result']}"
+              for name, job in jobs.items()
+              if job["result"] != "success"
+          ]
+          if not jobs or failures:
+              sys.exit("Required jobs did not pass: " + (", ".join(failures) or "no results"))
+          print("All checks passed")
+          PY
