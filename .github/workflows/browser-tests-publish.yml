@@ -1,0 +1,40 @@
+# Publishes the browser test site that a pull request from a fork built
+# (see browser-tests.yml). That job gets no credentials. GitHub runs this
+# workflow from the default branch with the repository's own, whatever the
+# pull request changed.
+#
+# The action copies only the test binaries, firmware and test list from the
+# pull request's artifact. The page and its scripts come from the action.
+
+name: Browser tests (publish for forks)
+
+on:
+  workflow_run:
+    workflows: ["Browser tests"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: Publish a fork's tests
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name != github.repository
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      # To download the other run's artifact.
+      actions: read
+      # To sign in to Google Cloud as this workflow.
+      id-token: write
+      deployments: write
+
+    steps:
+      - name: Publish the tests
+        uses: swenson/caliptra-wasm/actions/publish-test-site@b24f996cbb6e80ee6f4cda66dae86a51c7b0185a
+        with:
+          gcs: ${{ vars.TEST_SITE_GCS }}
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          environment: browser-tests
