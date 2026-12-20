@@ -495,6 +495,7 @@ fn send_activate_firmware_cmd(
                     .modify(|r| r.mcu_req(true));
             };
             clear_interrupt(model);
+            return wait_for_mcu_rom_to_finish_activate(model);
         }
     }
     #[cfg(all(
@@ -508,6 +509,27 @@ fn send_activate_firmware_cmd(
         // the MCU will be already in reset state
     }
     model.finish_mailbox_execute()
+}
+
+// When the MCU leaves reset, the MCU ROM's hitless update flow reads the
+// ACTIVATE_FIRMWARE response and releases the mailbox, as it does when MCU
+// firmware sent the command. Waits for that and takes the outcome from
+// Caliptra's error register.
+#[cfg(feature = "fpga_subsystem")]
+fn wait_for_mcu_rom_to_finish_activate(
+    model: &mut DefaultHwModel,
+) -> std::result::Result<Option<Vec<u8>>, ModelError> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !model.soc_mbox().status().read().mbox_fsm_ps().mbox_idle() {
+        if std::time::Instant::now() > deadline {
+            return Err(ModelError::MailboxTimeout);
+        }
+        model.step();
+    }
+    match model.soc_ifc().cptra_fw_error_non_fatal().read() {
+        0 => Ok(None),
+        code => Err(ModelError::MailboxCmdFailed(code)),
+    }
 }
 
 #[cfg_attr(feature = "fpga_subsystem", allow(dead_code))]
@@ -604,12 +626,21 @@ fn activate_mcu_fw_success(manifest_source: AuthManifestSource) {
         },
     });
     activate_cmd.populate_chksum().unwrap();
-    send_activate_firmware_cmd(&mut model, activate_cmd, true)
-        .unwrap()
-        .expect("We should have received a response");
+    let resp = send_activate_firmware_cmd(&mut model, activate_cmd, true).unwrap();
+
+    // The MCU go bit is set once Caliptra has installed and verified the image.
+    #[cfg(feature = "fpga_subsystem")]
+    {
+        assert_eq!(resp, None);
+        assert_ne!(
+            model.soc_ifc().ss_generic_fw_exec_ctrl().at(0).read() & (1 << 2),
+            0
+        );
+    }
 
     #[cfg(not(feature = "fpga_subsystem"))]
     {
+        resp.expect("We should have received a response");
         let updated_mcu_tci = get_mcu_tci(&mut model);
         assert_eq!(updated_mcu_tci.tci_current, mcu_digest);
         assert_eq!(

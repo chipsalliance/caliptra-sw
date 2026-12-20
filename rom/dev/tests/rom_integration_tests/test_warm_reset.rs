@@ -369,9 +369,7 @@ fn test_warm_reset_version() {
     .unwrap();
 
     // Wait for boot
-    while !hw.soc_ifc().cptra_flow_status().read().ready_for_runtime() {
-        hw.step();
-    }
+    hw.step_until_ready_for_runtime();
 
     test_version(
         &mut hw,
