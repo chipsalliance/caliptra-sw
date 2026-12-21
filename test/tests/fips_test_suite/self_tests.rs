@@ -822,10 +822,8 @@ const MLKEM_PCT_TEST_SEEDS: [u8; 64] = [0x5a; 64];
 
 /// FIPS 140-3 https://github.com/chipsalliance/caliptra-sw/issues/4218
 ///
-/// Boots to runtime with the FIPS test hooks firmware and imports an ML-KEM
-/// seed. Returns the model, the seed CMK and a ciphertext encapsulated to the
-/// key pair derived from that seed.
-fn mlkem_pct_test_init() -> (caliptra_hw_model::DefaultHwModel, Cmk, [u8; 1568]) {
+/// Boots to runtime with the FIPS test hooks firmware.
+fn mlkem_pct_test_init() -> caliptra_hw_model::DefaultHwModel {
     let fw_image = caliptra_builder::build_and_sign_image(
         &FMC_WITH_UART,
         &if cfg!(feature = "fpga_subsystem") {
@@ -846,7 +844,7 @@ fn mlkem_pct_test_init() -> (caliptra_hw_model::DefaultHwModel, Cmk, [u8; 1568])
         Crypto::default(),
     );
 
-    let mut hw = fips_test_init_to_rt(
+    fips_test_init_to_rt(
         None,
         Some(BootParams {
             fw_image: Some(&fw_image),
@@ -854,8 +852,10 @@ fn mlkem_pct_test_init() -> (caliptra_hw_model::DefaultHwModel, Cmk, [u8; 1568])
             mcu_fw_image: Some(&DEFAULT_MCU_FW),
             ..Default::default()
         }),
-    );
+    )
+}
 
+fn cm_import_mlkem_seed<T: HwModel>(hw: &mut T) -> Result<Cmk, ModelError> {
     let mut req = MailboxReq::CmImport(CmImportReq {
         key_usage: CmKeyUsage::Mlkem.into(),
         input_size: MLKEM_PCT_TEST_SEEDS.len() as u32,
@@ -864,15 +864,39 @@ fn mlkem_pct_test_init() -> (caliptra_hw_model::DefaultHwModel, Cmk, [u8; 1568])
     });
     req.populate_chksum().unwrap();
     let resp = hw
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())?
+        .unwrap();
+    Ok(CmImportResp::read_from_bytes(resp.as_slice()).unwrap().cmk)
+}
+
+fn cm_key_gen_mlkem_seed<T: HwModel>(hw: &mut T) -> Result<Cmk, ModelError> {
+    let mut req = MailboxReq::CmKeyGen(CmKeyGenReq {
+        key_usage: CmKeyUsage::Mlkem.into(),
+        key_size: MLKEM_PCT_TEST_SEEDS.len() as u32,
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let resp = hw
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())?
+        .unwrap();
+    Ok(CmKeyGenResp::read_from_bytes(resp.as_slice()).unwrap().cmk)
+}
+
+/// Derives the encapsulation key from a seed CMK, encapsulates to it and
+/// decapsulates the ciphertext with the same CMK.
+fn assert_mlkem_seed_cmk_usable<T: HwModel>(hw: &mut T, cmk: &Cmk) {
+    let mut req = MailboxReq::CmMlkemKeyGen(CmMlkemKeyGenReq {
+        cmk: cmk.clone(),
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let resp = hw
         .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
         .unwrap()
         .unwrap();
-    let cmk = CmImportResp::ref_from_bytes(resp.as_slice())
+    let encaps_key = CmMlkemKeyGenResp::read_from_bytes(resp.as_slice())
         .unwrap()
-        .cmk
-        .clone();
-
-    let encaps_key = mlkem_key_gen(&mut hw, &cmk).unwrap().encaps_key;
+        .encaps_key;
 
     let mut req = MailboxReq::CmMlkemEncapsulate(CmMlkemEncapsulateReq {
         key_usage: CmKeyUsage::Aes.into(),
@@ -884,41 +908,20 @@ fn mlkem_pct_test_init() -> (caliptra_hw_model::DefaultHwModel, Cmk, [u8; 1568])
         .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
         .unwrap()
         .unwrap();
-    let ciphertext = CmMlkemEncapsulateResp::ref_from_bytes(resp.as_slice())
+    let ciphertext = CmMlkemEncapsulateResp::read_from_bytes(resp.as_slice())
         .unwrap()
         .ciphertext;
 
-    (hw, cmk, ciphertext)
-}
-
-fn mlkem_key_gen<T: HwModel>(hw: &mut T, cmk: &Cmk) -> Result<CmMlkemKeyGenResp, ModelError> {
-    let mut req = MailboxReq::CmMlkemKeyGen(CmMlkemKeyGenReq {
-        cmk: cmk.clone(),
-        ..Default::default()
-    });
-    req.populate_chksum().unwrap();
-    let resp = hw
-        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())?
-        .unwrap();
-    Ok(CmMlkemKeyGenResp::read_from_bytes(resp.as_slice()).unwrap())
-}
-
-fn mlkem_decapsulate<T: HwModel>(
-    hw: &mut T,
-    cmk: &Cmk,
-    ciphertext: &[u8; 1568],
-) -> Result<CmMlkemDecapsulateResp, ModelError> {
     let mut req = MailboxReq::CmMlkemDecapsulate(CmMlkemDecapsulateReq {
         key_usage: CmKeyUsage::Aes.into(),
         cmk: cmk.clone(),
-        ciphertext: *ciphertext,
+        ciphertext,
         ..Default::default()
     });
     req.populate_chksum().unwrap();
-    let resp = hw
-        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())?
+    hw.mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .unwrap()
         .unwrap();
-    Ok(CmMlkemDecapsulateResp::read_from_bytes(resp.as_slice()).unwrap())
 }
 
 fn assert_mlkem_pct_failure<T: HwModel, R>(hw: &mut T, result: Result<R, ModelError>) {
@@ -936,38 +939,35 @@ fn assert_mlkem_pct_failure<T: HwModel, R>(hw: &mut T, result: Result<R, ModelEr
     assert_eq!(hw.soc_ifc().cptra_fw_error_fatal().read(), 0);
 }
 
-/// CM_MLKEM_DECAPSULATE must run the PCT on a key pair derived from an
-/// imported seed that has not been used by CM_MLKEM_KEY_GEN while the fault
-/// is present.
+/// CM_IMPORT must run the PCT on the key pair generated from an imported
+/// ML-KEM seed, and must not issue a CMK for a seed whose PCT fails.
 #[test]
 #[cfg(not(feature = "test_env_immutable_rom"))]
-pub fn mlkem_decapsulate_pairwise_consistency_error_rt() {
-    let (mut hw, cmk, ciphertext) = mlkem_pct_test_init();
+pub fn mlkem_import_pct_error_rt() {
+    let mut hw = mlkem_pct_test_init();
 
     hook_code_write(&mut hw, FipsTestHook::MLKEM_PAIRWISE_CONSISTENCY_ERROR);
-    let result = mlkem_decapsulate(&mut hw, &cmk, &ciphertext);
+    let result = cm_import_mlkem_seed(&mut hw);
     assert_mlkem_pct_failure(&mut hw, result);
 
-    // The key pair is usable again once its PCT passes
+    // The same seed is accepted once its PCT passes
     hook_code_write(&mut hw, FipsTestHook::RSVD);
-    mlkem_decapsulate(&mut hw, &cmk, &ciphertext).unwrap();
+    let cmk = cm_import_mlkem_seed(&mut hw).unwrap();
+    assert_mlkem_seed_cmk_usable(&mut hw, &cmk);
 }
 
-/// A seed CMK whose key pair failed the PCT in CM_MLKEM_KEY_GEN must not be
-/// usable by CM_MLKEM_DECAPSULATE until the PCT has been repeated and passed.
+/// CM_KEY_GEN must run the PCT on the key pair generated from a new ML-KEM
+/// seed, and must not issue a CMK for a seed whose PCT fails.
 #[test]
 #[cfg(not(feature = "test_env_immutable_rom"))]
-pub fn mlkem_key_gen_pairwise_consistency_error_blocks_decapsulate_rt() {
-    let (mut hw, cmk, ciphertext) = mlkem_pct_test_init();
+pub fn mlkem_cm_key_gen_pct_error_rt() {
+    let mut hw = mlkem_pct_test_init();
 
     hook_code_write(&mut hw, FipsTestHook::MLKEM_PAIRWISE_CONSISTENCY_ERROR);
-    let result = mlkem_key_gen(&mut hw, &cmk);
-    assert_mlkem_pct_failure(&mut hw, result);
-    let result = mlkem_decapsulate(&mut hw, &cmk, &ciphertext);
+    let result = cm_key_gen_mlkem_seed(&mut hw);
     assert_mlkem_pct_failure(&mut hw, result);
 
-    // The key pair is usable again once its PCT passes
     hook_code_write(&mut hw, FipsTestHook::RSVD);
-    mlkem_key_gen(&mut hw, &cmk).unwrap();
-    mlkem_decapsulate(&mut hw, &cmk, &ciphertext).unwrap();
+    let cmk = cm_key_gen_mlkem_seed(&mut hw).unwrap();
+    assert_mlkem_seed_cmk_usable(&mut hw, &cmk);
 }

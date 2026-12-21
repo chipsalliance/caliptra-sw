@@ -330,6 +330,8 @@ impl<'a> MlKem1024<'a> {
         Ok((encaps_key, decaps_key))
     }
 
+    /// # Implementation Guidance for FIPS 140-3, 10.3.A:
+    ///
     /// Pairwise consistency test: verify that the generated encapsulation
     /// and decapsulation keys are consistent.
     fn pct(

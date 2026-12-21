@@ -497,6 +497,18 @@ impl Commands {
         Ok(core::mem::size_of::<CmStatusResp>())
     }
 
+    /// Processes a `CM_IMPORT` request [`CmImportReq`] and returns the imported key
+    /// as an encrypted CMK in [`CmImportResp`].
+    ///
+    /// # FIPS 140-3
+    /// IG 10.3.A requires a pairwise consistency test (PCT) on a key pair generated
+    /// from a seed before the first export or use of that key pair. For ML-KEM
+    /// usage, this function runs the PCT on the key pair generated from the
+    /// imported seed (`mlkem_seed_pct`) before it encrypts the CMK, and returns no
+    /// CMK if the PCT fails. Later key generation from the seed in
+    /// `CM_MLKEM_KEY_GEN` and `CM_MLKEM_DECAPSULATE` is a reconstitution that needs
+    /// no new PCT. ECDSA and ML-DSA key pairs get their PCT in every command that
+    /// uses them.
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     #[inline(never)]
     pub(crate) fn import(
@@ -538,6 +550,14 @@ impl Commands {
         };
         unencrypted_cmk.key_material[..raw_key.len()].copy_from_slice(raw_key);
 
+        if key_usage == CmKeyUsage::Mlkem {
+            let (mut seed_d, mut seed_z) = Self::split_mlkem_seeds(&unencrypted_cmk.key_material)?;
+            let result = Self::mlkem_seed_pct(drivers, MlKem1024Seeds::Arrays(&seed_d, &seed_z));
+            seed_d.zeroize();
+            seed_z.zeroize();
+            result?;
+        }
+
         let encrypted_cmk = drivers.cryptographic_mailbox.encrypt_cmk(
             &mut drivers.aes,
             &mut drivers.trng,
@@ -550,6 +570,15 @@ impl Commands {
         Ok(core::mem::size_of::<CmImportResp>())
     }
 
+    /// Processes a `CM_KEY_GEN` request [`CmKeyGenReq`] and returns a new key from
+    /// the TRNG as an encrypted CMK in [`CmKeyGenResp`].
+    ///
+    /// # FIPS 140-3
+    /// For ML-KEM usage, this function runs the PCT on the key pair generated from
+    /// the new seed (`mlkem_seed_pct`) before it encrypts the CMK, and returns no
+    /// CMK if the PCT fails. The PCT therefore runs before the seed first leaves
+    /// the module inside the CMK, as IG 10.3.A requires for a seed generated in the
+    /// module.
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     #[inline(never)]
     pub(crate) fn key_gen(
@@ -593,6 +622,14 @@ impl Commands {
         for chunk in unencrypted_cmk.key_material[..key_size].chunks_mut(48) {
             let rand: [u8; 48] = drivers.trng.generate()?.into();
             chunk.copy_from_slice(&rand[..chunk.len()]);
+        }
+
+        if key_usage == CmKeyUsage::Mlkem {
+            let (mut seed_d, mut seed_z) = Self::split_mlkem_seeds(&unencrypted_cmk.key_material)?;
+            let result = Self::mlkem_seed_pct(drivers, MlKem1024Seeds::Arrays(&seed_d, &seed_z));
+            seed_d.zeroize();
+            seed_z.zeroize();
+            result?;
         }
 
         let encrypted_cmk = drivers.cryptographic_mailbox.encrypt_cmk(
@@ -2591,6 +2628,52 @@ impl Commands {
         )
     }
 
+    /// Checks the key usage requested for the shared secret CMK of an ML-KEM
+    /// encapsulation or decapsulation. A shared secret must not become an ML-KEM
+    /// seed CMK, because only `CM_IMPORT` and `CM_KEY_GEN` issue those, after
+    /// `mlkem_seed_pct`.
+    fn validate_mlkem_shared_key_usage(key_usage: CmKeyUsage) -> CaliptraResult<()> {
+        match key_usage {
+            CmKeyUsage::Reserved => Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS),
+            CmKeyUsage::Mlkem => Err(CaliptraError::RUNTIME_CMB_INVALID_KEY_USAGE_AND_SIZE),
+            _ => Ok(()),
+        }
+    }
+
+    /// Splits the key material of an ML-KEM seed CMK into seed_d and seed_z.
+    fn split_mlkem_seeds(
+        key_material: &[u8; CMK_MAX_KEY_SIZE_BITS / 8],
+    ) -> CaliptraResult<(MlKem1024Seed, MlKem1024Seed)> {
+        let seed_d: &[u8; MLKEM_SEED_SIZE] = key_material[..MLKEM_SEED_SIZE]
+            .try_into()
+            .map_err(|_| CaliptraError::RUNTIME_INTERNAL)?;
+        let seed_z: &[u8; MLKEM_SEED_SIZE] = key_material[MLKEM_SEED_SIZE..MLKEM_SEED_SIZE * 2]
+            .try_into()
+            .map_err(|_| CaliptraError::RUNTIME_INTERNAL)?;
+        Ok((seed_d.into(), seed_z.into()))
+    }
+
+    /// Runs the pairwise consistency test (PCT) on the ML-KEM key pair generated
+    /// from `seeds` before a CMK for the seeds is issued.
+    ///
+    /// FIPS 140-3 IG 10.3.A requires a PCT before the first export or use of a
+    /// key pair generated from a stored seed, and treats later generations from
+    /// that seed as reconstitution. A CMK cannot be forged, so every ML-KEM seed
+    /// CMK that this firmware issues has passed this test.
+    fn mlkem_seed_pct(drivers: &mut Drivers, seeds: MlKem1024Seeds) -> CaliptraResult<()> {
+        let mut ml_kem = MlKem1024::new(drivers.abr.abr_reg());
+        let (_, mut decaps_key) = ml_kem.key_pair(seeds, &mut drivers.trng, None)?;
+        decaps_key.zeroize();
+        Ok(())
+    }
+
+    /// Decrypts an ML-KEM seed CMK and returns seed_d and seed_z.
+    ///
+    /// # FIPS 140-3
+    /// Accepts only CMKs with ML-KEM usage and a 64-byte seed. This firmware issues
+    /// such CMKs only in `CM_IMPORT` and `CM_KEY_GEN`, after `mlkem_seed_pct`, so
+    /// the caller may treat key generation from the returned seeds as a
+    /// reconstitution.
     fn decrypt_mlkem_seeds(
         drivers: &mut Drivers,
         cmk: &MailboxCmk,
@@ -2604,17 +2687,24 @@ impl Commands {
             encrypted_cmk,
         )?;
 
-        if !matches!(CmKeyUsage::from(cmk.key_usage as u32), CmKeyUsage::Mlkem) {
+        if !matches!(CmKeyUsage::from(cmk.key_usage as u32), CmKeyUsage::Mlkem)
+            || usize::from(cmk.length) != MLKEM_SEED_SIZE * 2
+        {
             Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)
         } else {
-            let seed_d = &cmk.key_material[..MLKEM_SEED_SIZE];
-            let seed_d: &[u8; MLKEM_SEED_SIZE] = seed_d.try_into().unwrap();
-            let seed_z = &cmk.key_material[MLKEM_SEED_SIZE..MLKEM_SEED_SIZE * 2];
-            let seed_z: &[u8; MLKEM_SEED_SIZE] = seed_z.try_into().unwrap();
-            Ok((seed_d.into(), seed_z.into()))
+            Self::split_mlkem_seeds(&cmk.key_material)
         }
     }
 
+    /// Processes a `CM_MLKEM_KEY_GEN` request [`CmMlkemKeyGenReq`] and returns the
+    /// encapsulation key of the seed CMK in [`CmMlkemKeyGenResp`].
+    ///
+    /// # FIPS 140-3
+    /// `MlKem1024::key_pair` always runs the PCT. The key pair of a seed CMK passed
+    /// its PCT when `CM_IMPORT` or `CM_KEY_GEN` issued the CMK, so IG 10.3.A needs
+    /// no new PCT here. Key generation and the PCT are deterministic for a seed, so
+    /// this PCT fails only if the ML-KEM engine faults. Such a failure does not
+    /// block `CM_MLKEM_DECAPSULATE` with the same CMK.
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     #[inline(never)]
     pub(crate) fn mlkem_key_gen(
@@ -2646,6 +2736,15 @@ impl Commands {
         Ok(core::mem::size_of::<CmMlkemKeyGenResp>())
     }
 
+    /// Processes a `CM_MLKEM_ENCAPSULATE` request [`CmMlkemEncapsulateReq`] and
+    /// returns the ciphertext and the shared secret as an encrypted CMK in
+    /// [`CmMlkemEncapsulateResp`].
+    ///
+    /// # FIPS 140-3
+    /// Encapsulation uses only the caller's public encapsulation key, so no PCT
+    /// runs here. The output CMK must not have ML-KEM usage
+    /// (`validate_mlkem_shared_key_usage`): otherwise the shared secret would
+    /// become a seed CMK whose key pair never had a PCT.
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     #[inline(never)]
     pub(crate) fn mlkem_encapsulate(
@@ -2660,9 +2759,7 @@ impl Commands {
             .map_err(|_| CaliptraError::RUNTIME_INTERNAL)?;
 
         let key_usage: CmKeyUsage = cmd.key_usage.into();
-        if key_usage == CmKeyUsage::Reserved {
-            return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-        }
+        Self::validate_mlkem_shared_key_usage(key_usage)?;
 
         let encaps_key: LEArray4x392 = (&cmd.encaps_key).into();
 
@@ -2705,6 +2802,16 @@ impl Commands {
         Ok(core::mem::size_of::<CmMlkemEncapsulateResp>())
     }
 
+    /// Processes a `CM_MLKEM_DECAPSULATE` request [`CmMlkemDecapsulateReq`] and
+    /// returns the shared secret as an encrypted CMK in [`CmMlkemDecapsulateResp`].
+    ///
+    /// # FIPS 140-3
+    /// The key pair of the seed CMK passed its PCT when `CM_IMPORT` or `CM_KEY_GEN`
+    /// issued the CMK. This function generates the key pair again with the
+    /// combined `keygen_decapsulate` operation, which IG 10.3.A treats as a
+    /// reconstitution: it runs no new PCT and keeps the decapsulation key out of
+    /// firmware memory. The output CMK must not have ML-KEM usage
+    /// (`validate_mlkem_shared_key_usage`).
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     #[inline(never)]
     pub(crate) fn mlkem_decapsulate(
@@ -2719,31 +2826,24 @@ impl Commands {
             .map_err(|_| CaliptraError::RUNTIME_INTERNAL)?;
 
         let key_usage: CmKeyUsage = cmd.key_usage.into();
-        if key_usage == CmKeyUsage::Reserved {
-            return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
-        }
+        Self::validate_mlkem_shared_key_usage(key_usage)?;
 
         let (mut seed_d, mut seed_z) = Self::decrypt_mlkem_seeds(drivers, &cmd.cmk)?;
         let ciphertext: LEArray4x392 = (&cmd.ciphertext).into();
 
+        let mut shared_key = MlKem1024SharedKey::default();
         let seeds = MlKem1024Seeds::Arrays(&seed_d, &seed_z);
         let mut ml_kem = MlKem1024::new(drivers.abr.abr_reg());
-
-        // Generate the key pair separately so that the PCT runs before the
-        // decapsulation key is used. The combined keygen and decapsulate skips it.
-        let key_pair = ml_kem.key_pair(seeds, &mut drivers.trng, None);
-        seed_d.zeroize();
-        seed_z.zeroize();
-        let (_, mut decaps_key) = key_pair?;
-
-        let mut shared_key = MlKem1024SharedKey::default();
-        let result = ml_kem.decapsulate(
-            &decaps_key,
+        // The key pair passed its PCT when the seed CMK was issued (see
+        // `mlkem_seed_pct`), so generating it again here is a reconstitution.
+        let result = ml_kem.keygen_decapsulate(
+            seeds,
             &ciphertext,
             &mut drivers.trng,
             MlKem1024SharedKeyOut::Array(&mut shared_key),
         );
-        decaps_key.zeroize();
+        seed_d.zeroize();
+        seed_z.zeroize();
         if let Err(err) = result {
             shared_key.zeroize();
             return Err(err);

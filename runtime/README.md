@@ -2380,7 +2380,7 @@ Command Code: `0x434D_4C4B` ("CMLK")
 
 ### CM_MLKEM_ENCAPSULATE
 
-Performs ML-KEM-1024 encapsulation against the provided encapsulation key, producing a ciphertext and a shared key wrapped as a CMK.
+Performs ML-KEM-1024 encapsulation against the provided encapsulation key, producing a ciphertext and a shared key wrapped as a CMK. The key usage of the output CMK must not be ML-KEM.
 
 The encapsulation algorithm is described in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final).
 
@@ -2403,7 +2403,7 @@ Command Code: `0x434D_4C45` ("CMLE")
 
 ### CM_MLKEM_DECAPSULATE
 
-Performs ML-KEM-1024 decapsulation using the seed in the provided CMK and the given ciphertext, recovering the shared key wrapped as a CMK. This uses the hardware's combined keygen\_decapsulate operation to avoid materializing the full 3168-byte decapsulation key in memory.
+Performs ML-KEM-1024 decapsulation using the seed in the provided CMK and the given ciphertext, recovering the shared key wrapped as a CMK. This uses the hardware's combined keygen\_decapsulate operation to avoid materializing the full 3168-byte decapsulation key in memory. The key pair passed its pairwise consistency test when `CM_IMPORT` or `CM_KEY_GEN` issued the seed CMK. The key usage of the output CMK must not be ML-KEM.
 
 The decapsulation algorithm is described in [FIPS 203](https://csrc.nist.gov/pubs/fips/203/final).
 
@@ -3070,6 +3070,8 @@ Imports the specified key and returns a CMK for it.
 
 Usage information is required so that the key can be verified and used appropriately.
 
+For ML-KEM usage, Caliptra generates the key pair from the seed and runs the FIPS 140-3 pairwise consistency test (PCT) on it before returning the CMK. If the PCT fails, the command fails and returns no CMK.
+
 Command Code: `0x434D_494D` ("CMIM")
 
 *Table: `CM_IMPORT` input arguments*
@@ -3093,6 +3095,8 @@ Command Code: `0x434D_494D` ("CMIM")
 Generates a key using internal TRNG and returns an encrypted CMK for it.
 
 Usage and size information are required so that the key can be verified and used appropriately.
+
+For ML-KEM usage, Caliptra generates the key pair from the new seed and runs the FIPS 140-3 pairwise consistency test (PCT) on it before returning the CMK. If the PCT fails, the command fails and returns no CMK.
 
 Command Code: `0x434D_4B47` ("CMKG")
 
