@@ -728,6 +728,14 @@ fn handle_external_mailbox_cmd(
     // FIRMWARE_VERIFY is handled earlier in handle_command() before this function is called
     cfi_assert_ne(cmd_id, CommandId::FIRMWARE_VERIFY.into());
 
+    // Debug unlock completion is tracked from the outer mailbox command ID.
+    if matches!(
+        CommandId::from(cmd_id),
+        CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_REQ | CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_TOKEN
+    ) {
+        return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
+    }
+
     cprintln!(
         "[rt] Loading external command=0x{:x} ({}), len={} from AXI address: 0x{:x}",
         external_cmd.command_id,
