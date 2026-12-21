@@ -1549,3 +1549,37 @@ fn test_dbg_unlock_prod_rejected_in_passive_mode() {
         ))
     );
 }
+
+#[test]
+#[cfg(not(feature = "fpga_realtime"))]
+fn test_dbg_unlock_rejected_via_external_mailbox_cmd() {
+    let mut model = run_rt_test(RuntimeTestArgs {
+        subsystem_mode: true,
+        ..Default::default()
+    });
+    if !model.subsystem_mode() {
+        return;
+    }
+
+    for inner_cmd in [
+        CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_REQ,
+        CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_TOKEN,
+    ] {
+        let mut cmd = caliptra_api::mailbox::MailboxReq::ExternalMailboxCmd(
+            caliptra_api::mailbox::ExternalMailboxCmdReq {
+                command_id: u32::from(inner_cmd),
+                ..Default::default()
+            },
+        );
+        cmd.populate_chksum().unwrap();
+        assert_eq!(
+            model.mailbox_execute(
+                u32::from(CommandId::EXTERNAL_MAILBOX_CMD),
+                cmd.as_bytes().unwrap(),
+            ),
+            Err(ModelError::MailboxCmdFailed(
+                CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS.into()
+            ))
+        );
+    }
+}
