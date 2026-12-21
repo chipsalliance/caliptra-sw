@@ -29,7 +29,10 @@ use caliptra_auth_man_types::{
     OWNER_AUTH_MANIFEST_SIZE,
 };
 use caliptra_cfi_derive::cfi_impl_fn;
-use caliptra_cfi_lib::{cfi_assert, cfi_assert_bool, cfi_assert_eq, cfi_launder};
+use caliptra_cfi_lib::{
+    cfi_assert, cfi_assert_bool, cfi_assert_eq, cfi_assert_ge, cfi_assert_le, cfi_assert_ne,
+    cfi_launder,
+};
 use caliptra_common::mailbox_api::SetOwnerAuthManifestReq;
 use caliptra_drivers::{
     Array4xN, CaliptraError, CaliptraResult, Ecc384, HashValue, Lifecycle, Mldsa87, Mldsa87PubKey,
@@ -229,25 +232,30 @@ impl SetOwnerAuthManifestCmd {
     /// disabled, mirroring the policy in
     /// [`SetAuthManifestCmd::verify_svn`].
     pub fn verify_owner_svn(soc_ifc: &SocIfc, svn: u32) -> CaliptraResult<()> {
-        let svn_check_required =
-            if cfi_launder(soc_ifc.lifecycle() as u32) == Lifecycle::Unprovisioned as u32 {
-                cfi_assert_eq(soc_ifc.lifecycle() as u32, Lifecycle::Unprovisioned as u32);
-                false
-            } else if cfi_launder(soc_ifc.fuse_bank().anti_rollback_disable()) {
-                cfi_assert!(soc_ifc.fuse_bank().anti_rollback_disable());
-                false
-            } else {
-                true
-            };
+        if cfi_launder(soc_ifc.lifecycle() as u32) == Lifecycle::Unprovisioned as u32 {
+            cfi_assert_eq(soc_ifc.lifecycle() as u32, Lifecycle::Unprovisioned as u32);
+            return Ok(());
+        } else {
+            cfi_assert_ne(soc_ifc.lifecycle() as u32, Lifecycle::Unprovisioned as u32);
+        }
 
-        if svn_check_required {
-            if cfi_launder(svn) > 255 {
-                Err(CaliptraError::RUNTIME_OWNER_AUTH_MANIFEST_SVN_GREATER_THAN_MAX)?;
-            }
-            let min_svn = soc_ifc.ss_owner_manifest_min_svn();
-            if cfi_launder(svn) < min_svn {
-                Err(CaliptraError::RUNTIME_OWNER_AUTH_MANIFEST_SVN_LESS_THAN_MIN)?;
-            }
+        if cfi_launder(soc_ifc.fuse_bank().anti_rollback_disable()) {
+            cfi_assert!(soc_ifc.fuse_bank().anti_rollback_disable());
+            return Ok(());
+        } else {
+            cfi_assert!(!soc_ifc.fuse_bank().anti_rollback_disable());
+        }
+
+        if cfi_launder(svn) > 255 {
+            Err(CaliptraError::RUNTIME_OWNER_AUTH_MANIFEST_SVN_GREATER_THAN_MAX)?;
+        } else {
+            cfi_assert_le(svn, 255);
+        }
+        let min_svn = soc_ifc.ss_owner_manifest_min_svn();
+        if cfi_launder(svn) < min_svn {
+            Err(CaliptraError::RUNTIME_OWNER_AUTH_MANIFEST_SVN_LESS_THAN_MIN)?;
+        } else {
+            cfi_assert_ge(svn, min_svn);
         }
 
         Ok(())
