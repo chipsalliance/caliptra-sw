@@ -11,6 +11,10 @@ use caliptra_image_types::FwVerificationPqcKeyType;
 use caliptra_runtime::FipsVersionCmd;
 use zerocopy::{FromBytes, IntoBytes};
 
+// The subsystem FPGA bitstream is built from caliptra-rtl v2.0.4.
+#[cfg(feature = "fpga_subsystem")]
+const HW_REV_ID: u32 = 0x402;
+#[cfg(not(feature = "fpga_subsystem"))]
 const HW_REV_ID: u32 = 0x302;
 
 #[cfg(not(any(

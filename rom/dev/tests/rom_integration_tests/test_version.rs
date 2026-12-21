@@ -12,6 +12,10 @@ use crate::helpers;
 
 // TODO: Find a better way to get this or make it a don't-care for this test
 //       This is not going to work when we start testing against multiple hw revs
+// The subsystem FPGA bitstream is built from caliptra-rtl v2.0.4.
+#[cfg(feature = "fpga_subsystem")]
+const HW_REV_ID: u32 = 0x402;
+#[cfg(not(feature = "fpga_subsystem"))]
 const HW_REV_ID: u32 = 0x302;
 
 #[test]
