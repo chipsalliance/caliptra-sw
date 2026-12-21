@@ -218,4 +218,28 @@ fn test_stash_measurement_reserved_mcu_fw_id_rejected() {
         CaliptraError::RUNTIME_STASH_MEASUREMENT_RESERVED_FW_ID,
         resp,
     );
+
+    // Passing raw `MCFW` bytes directly must also be rejected rather than
+    // bypassing the reserved FW ID check and producing the `MCFW` TCI type.
+    let mut raw_tci_cmd = MailboxReq::StashMeasurement(StashMeasurementReq {
+        hdr: MailboxReqHeader { chksum: 0 },
+        metadata: *b"MCFW",
+        measurement: [0xBBu8; 48],
+        context: [0u8; 48],
+        svn: 0,
+    });
+    raw_tci_cmd.populate_chksum().unwrap();
+
+    let raw_tci_resp = model
+        .mailbox_execute(
+            u32::from(CommandId::STASH_MEASUREMENT),
+            raw_tci_cmd.as_bytes().unwrap(),
+        )
+        .unwrap_err();
+
+    assert_error(
+        &mut model,
+        CaliptraError::RUNTIME_STASH_MEASUREMENT_RESERVED_FW_ID,
+        raw_tci_resp,
+    );
 }
