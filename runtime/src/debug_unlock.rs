@@ -57,6 +57,10 @@ impl ProductionDebugUnlock {
         cmd_bytes: &[u8],
         resp: &mut [u8],
     ) -> CaliptraResult<usize> {
+        if !soc_ifc.subsystem_mode() {
+            return Err(CaliptraError::SS_DBG_UNLOCK_REQ_IN_PASSIVE_MODE);
+        }
+
         if !soc_ifc.ss_debug_unlock_req()? {
             Err(CaliptraError::SS_DBG_UNLOCK_REQ_BIT_NOT_SET)?;
         }
@@ -108,6 +112,10 @@ impl ProductionDebugUnlock {
         dma: &mut caliptra_drivers::Dma,
         cmd_bytes: &[u8],
     ) -> CaliptraResult<usize> {
+        if !soc_ifc.subsystem_mode() {
+            return Err(CaliptraError::SS_DBG_UNLOCK_REQ_IN_PASSIVE_MODE);
+        }
+
         // Parse the token
         let token = ProductionAuthDebugUnlockToken::read_from_bytes(cmd_bytes)
             .map_err(|_| CaliptraError::RUNTIME_MAILBOX_API_REQUEST_DATA_LEN_TOO_LARGE)?;

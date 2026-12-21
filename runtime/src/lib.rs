@@ -871,8 +871,8 @@ pub fn handle_mailbox_commands(drivers: &mut Drivers) -> CaliptraResult<()> {
             let cmd_id = drivers.mbox.cmd();
             let command_result = handle_command(drivers);
             let command_failed = command_result.is_err();
-            let debug_unlock_mailbox_access_complete =
-                debug_unlock_mailbox_access_complete(cmd_id, command_failed);
+            let debug_unlock_mailbox_access_complete = drivers.soc_ifc.subsystem_mode()
+                && debug_unlock_mailbox_access_complete(cmd_id, command_failed);
             cfi_check!(command_result);
             if debug_unlock_mailbox_access_complete {
                 caliptra_common::wdt::stop_wdt(&mut drivers.soc_ifc);
