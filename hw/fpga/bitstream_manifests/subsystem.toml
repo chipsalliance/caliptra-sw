@@ -2,7 +2,7 @@
 
 [bitstream]
 name = "subsystem-2.0"
-url = "https://storage.googleapis.com/caliptra-github-ci-bitstreams/scratch/runtime_e8c0b225.pdi"
-hash = "766dabfff8f4c1b6345f1ca1b157fb0e183d6a8e9584f23acce194985631c786"
+url = "https://storage.googleapis.com/caliptra-github-ci-bitstreams/v1/e58a1d2145bf15375a84b932d589e88d971ec275/subsystem-2.0-segmented/runtime_e58a1d2.pdi"
+hash = "79ef7ee640dcdb46976b1b7b8809af8f7c3b9bb830a4e65e4d4291c4c126e4cf"
 caliptra_variant = "subsystem"
-caliptra_rtl_commit = "35b0bc5691b2bd0fc180403914cfabe207379089"
+caliptra_rtl_commit = "c9d45534ab46b447861eba2ac8be2cf435a16763"

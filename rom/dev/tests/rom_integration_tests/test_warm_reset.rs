@@ -241,6 +241,10 @@ fn test_warm_reset_during_update_reset() {
     }
 }
 
+// The subsystem FPGA bitstream is built from caliptra-rtl v2.0.4.
+#[cfg(feature = "fpga_subsystem")]
+const HW_REV_ID: u32 = 0x402;
+#[cfg(not(feature = "fpga_subsystem"))]
 const HW_REV_ID: u32 = 0x302;
 
 fn test_version(
