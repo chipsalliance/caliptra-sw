@@ -102,9 +102,6 @@ const ML_DSA87_PRIVKEY_SIZE: usize = SK_LEN;
 /// The number of CPU clock cycles it takes to perform Ml_Dsa87 operation
 const ML_DSA87_OP_TICKS: u64 = 1000;
 
-/// The number of CPU clock cycles to read keys from key vault
-const KEY_RW_TICKS: u64 = 100;
-
 register_bitfields! [
     u32,
 
@@ -472,7 +469,10 @@ impl Mldsa87 {
                     + KvRdSeedStatus::ERROR::CLEAR,
             );
 
-            self.op_seed_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_seed_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(ML_DSA87_SEED_SIZE / 4)),
+            );
         }
 
         Ok(())
