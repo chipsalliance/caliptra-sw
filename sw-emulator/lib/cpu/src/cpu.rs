@@ -176,22 +176,22 @@ impl CodeCoverage {
             Instr::General(_) => 4,
         };
 
-        if (self.org.rom..(self.org.rom + self.org.rom_size)).contains(&pc) {
-            // Mark the bytes corresponding to the executed instruction as true.
-            for i in 0..num_bytes {
-                let byte_index = ((pc - self.org.rom) + i) as usize;
-                if byte_index < self.rom_bit_vec.len() {
-                    self.rom_bit_vec.set(byte_index, true);
-                }
-            }
+        let (bits, start) = if (self.org.rom..(self.org.rom + self.org.rom_size)).contains(&pc) {
+            (&mut self.rom_bit_vec, (pc - self.org.rom) as usize)
         } else if (self.org.iccm..(self.org.iccm + self.org.iccm_size)).contains(&pc) {
-            // Mark the bytes corresponding to the executed instruction as true.
-            for i in 0..num_bytes {
-                let byte_index = ((pc - self.org.iccm) + i) as usize;
-                if byte_index < self.iccm_bit_vec.len() {
-                    self.iccm_bit_vec.set(byte_index, true);
-                }
-            }
+            (&mut self.iccm_bit_vec, (pc - self.org.iccm) as usize)
+        } else {
+            return;
+        };
+        // Most instructions run many times. Instructions are 2-byte aligned,
+        // so the first and last bytes tell whether all of them are marked.
+        let end = start + num_bytes;
+        if bits.get(start) == Some(true) && bits.get(end - 1) == Some(true) {
+            return;
+        }
+        // Mark the bytes corresponding to the executed instruction as true.
+        for i in start..end.min(bits.len()) {
+            bits.set(i, true);
         }
     }
 
@@ -545,6 +545,12 @@ impl<TBus: Bus> Cpu<TBus> {
             _ => unreachable!(),
         };
 
+        let mseccfg = RvMsecCfg(self.read_csr_machine(Csr::MSECCFG)?);
+        let pmpicfg = self.csrs.pmp_match_addr(addr)?;
+        if pmpicfg.is_none() && mseccfg.mmwp() == 0 {
+            return Ok(());
+        }
+
         let mstatus = RvMStatus(self.read_csr_machine(Csr::MSTATUS)?);
         let priv_mode = if mstatus.mprv() != 0
             && (access == RvMemAccessType::Read || access == RvMemAccessType::Write)
@@ -554,9 +560,7 @@ impl<TBus: Bus> Cpu<TBus> {
             self.priv_mode
         };
 
-        let mseccfg = RvMsecCfg(self.read_csr_machine(Csr::MSECCFG)?);
-
-        if let Some(pmpicfg) = self.csrs.pmp_match_addr(addr)? {
+        if let Some(pmpicfg) = pmpicfg {
             if mseccfg.mml() != 0 {
                 // Perform enhanced privilege check
                 let check_mask = (pmpicfg.execute() & 0x1)
@@ -771,8 +775,9 @@ impl<TBus: Bus> Cpu<TBus> {
         let fired_actions = self
             .clock
             .increment_and_process_timer_actions(1, &mut self.bus);
-        if !fired_actions.is_empty() || !self.deferred_actions.is_empty() {
-            if let Some(step_action) = self.handle_timer_actions(fired_actions) {
+        if fired_actions.is_some() || !self.deferred_actions.is_empty() {
+            if let Some(step_action) = self.handle_timer_actions(fired_actions.unwrap_or_default())
+            {
                 return step_action;
             }
         }
@@ -787,14 +792,10 @@ impl<TBus: Bus> Cpu<TBus> {
             return StepAction::Continue;
         }
 
-        let action = match self.exec_instr(instr_tracer) {
+        match self.exec_instr(instr_tracer) {
             Ok(result) => result,
             Err(exception) => self.handle_exception(exception),
-        };
-
-        // handle incoming events at this point, if there are any
-        self.handle_incoming_events();
-        action
+        }
     }
 
     /// Handle the timer actions that fired on this step, and the interrupt
@@ -1134,6 +1135,22 @@ mod tests {
             assert_eq!(cpu.write_xreg(reg.into(), 0xFF).ok(), Some(()));
             assert_eq!(cpu.read_xreg(reg.into()).ok(), Some(0xFF));
         }
+    }
+
+    #[test]
+    fn test_unaligned_fetch_faults_on_second_halfword() {
+        let mut bus = DynamicBus::new();
+        // The low halfword of a 32-bit instruction, at the end of the RAM
+        let ram = Ram::new(vec![0, 0, 0x13, 0]);
+        bus.attach_dev("RAM", 0..=3, Box::new(ram)).unwrap();
+        let clock = Rc::new(Clock::new());
+        let pic = Rc::new(Pic::new());
+        let mut cpu = Cpu::new(bus, clock, pic, CpuArgs::default());
+        cpu.write_pc(2);
+        assert_eq!(
+            cpu.exec_instr(None).err(),
+            Some(RvException::instr_access_fault(4))
+        );
     }
 
     fn new_pmp_cpu(fill_val: u32) -> Cpu<DynamicBus> {
