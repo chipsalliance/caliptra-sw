@@ -5633,6 +5633,60 @@ fn test_mlkem_wrong_key_usage() {
 }
 
 #[test]
+fn test_mlkem_shared_key_rejects_mlkem_usage() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+
+    model.step_until(|m| {
+        m.soc_ifc().cptra_boot_status().read() == u32::from(RtBootStatus::RtReadyForCommands)
+    });
+
+    let cmk = import_key(&mut model, &[0x5a; 64], CmKeyUsage::Mlkem);
+
+    let mut req = MailboxReq::CmMlkemKeyGen(CmMlkemKeyGenReq {
+        cmk: cmk.clone(),
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let resp_bytes = model
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .unwrap()
+        .expect("Should have gotten a response");
+    let key_gen_resp = CmMlkemKeyGenResp::ref_from_bytes(resp_bytes.as_slice()).unwrap();
+
+    // ML-KEM seed CMKs are only issued after their PCT, so neither command may
+    // wrap a shared secret as one.
+    let mut req = MailboxReq::CmMlkemEncapsulate(CmMlkemEncapsulateReq {
+        key_usage: CmKeyUsage::Mlkem.into(),
+        encaps_key: key_gen_resp.encaps_key,
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let err = model
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .expect_err("Encapsulation should reject ML-KEM output usage");
+    assert_error(
+        &mut model,
+        caliptra_drivers::CaliptraError::RUNTIME_CMB_INVALID_KEY_USAGE_AND_SIZE,
+        err,
+    );
+
+    let mut req = MailboxReq::CmMlkemDecapsulate(CmMlkemDecapsulateReq {
+        key_usage: CmKeyUsage::Mlkem.into(),
+        cmk,
+        ..Default::default()
+    });
+    req.populate_chksum().unwrap();
+    let err = model
+        .mailbox_execute(req.cmd_code().into(), req.as_bytes().unwrap())
+        .expect_err("Decapsulation should reject ML-KEM output usage");
+    assert_error(
+        &mut model,
+        caliptra_drivers::CaliptraError::RUNTIME_CMB_INVALID_KEY_USAGE_AND_SIZE,
+        err,
+    );
+}
+
+#[test]
 fn test_mlkem_multiple_encapsulate_decapsulate() {
     let mut model = run_rt_test(RuntimeTestArgs::default());
 
