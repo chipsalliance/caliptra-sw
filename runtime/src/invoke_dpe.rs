@@ -116,7 +116,8 @@ impl InvokeDpeCmd {
         // handle rotation so the caller doesn't lose the handle.
         let mbox_resp = if drivers.soc_ifc.subsystem_mode() {
             let len = if cmd.flags.external_axi_response() {
-                usize::min(mbox_resp.len(), cmd.axi_response.max_size as usize)
+                // Align down to 4-byte words for DMA before calling DPE.
+                usize::min(mbox_resp.len(), cmd.axi_response.max_size as usize) & !3
             } else {
                 // The mailbox size is smaller when subsystem is enabled
                 usize::min(mbox_resp.len(), SUBSYSTEM_MAILBOX_SIZE_LIMIT)
