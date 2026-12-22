@@ -3,12 +3,12 @@ module dpe
 go 1.27.0
 
 require (
-	github.com/chipsalliance/caliptra-dpe/verification/client v0.0.0-20260918212857-f2b7121b69aa
-	github.com/chipsalliance/caliptra-dpe/verification/testing v0.0.0-20260918212857-f2b7121b69aa
+	github.com/chipsalliance/caliptra-dpe/verification/client v0.0.0-20261106005712-4b8ea98479cf
+	github.com/chipsalliance/caliptra-dpe/verification/testing v0.0.0-20261106005712-4b8ea98479cf
 )
 
 require (
-	github.com/chipsalliance/caliptra-dpe/verification/sim v0.0.0-20260918212857-f2b7121b69aa // indirect
+	github.com/chipsalliance/caliptra-dpe/verification/sim v0.0.0-20261106005712-4b8ea98479cf // indirect
 	github.com/github/smimesign v0.2.0 // indirect
 	github.com/golang/protobuf v1.5.3 // indirect
 	github.com/google/go-configfs-tsm v0.2.2 // indirect

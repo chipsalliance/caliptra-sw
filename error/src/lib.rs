@@ -1172,6 +1172,11 @@ impl CaliptraError {
             0x0001f001,
             "SHA3 driver Error: Requested digest greater than mode/strength rate"
         ),
+        (
+            DRIVER_SHA3_MLDSA_CONTEXT_TOO_LONG,
+            0x0001f002,
+            "SHA3 driver Error: ML-DSA context string longer than 255 bytes"
+        ),
         (RUNTIME_INTERNAL, 0x000E0001, "Runtime Error: Internal"),
         (
             RUNTIME_UNIMPLEMENTED_COMMAND,

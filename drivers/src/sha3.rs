@@ -176,10 +176,28 @@ impl Sha3 {
         &mut self,
         pub_key: &[u8],
     ) -> CaliptraResult<MldsaExternalMuOp<'_>> {
+        self.mldsa_external_mu_init_with_context(pub_key, &[])
+    }
+
+    /// Initialize multi-step ML-DSA external mu calculation operation with a
+    /// FIPS 204 context string
+    ///
+    /// Computes `tr = SHAKE256(pub_key, 64)` and initializes a SHAKE256
+    /// operation seeded with `tr || 0x00 || len(ctx) || ctx` per FIPS 204.
+    ///
+    /// Returns `DRIVER_SHA3_MLDSA_CONTEXT_TOO_LONG` if `ctx` exceeds 255 bytes.
+    pub fn mldsa_external_mu_init_with_context(
+        &mut self,
+        pub_key: &[u8],
+        ctx: &[u8],
+    ) -> CaliptraResult<MldsaExternalMuOp<'_>> {
+        let ctx_len = u8::try_from(ctx.len())
+            .map_err(|_| CaliptraError::DRIVER_SHA3_MLDSA_CONTEXT_TOO_LONG)?;
         let tr: [u8; 64] = self.shake256_digest::<16, 64>(pub_key)?.into();
         let mut op = self.shake256_digest_init()?;
         op.update(&tr)?;
-        op.update(&[0x00, 0x00])?;
+        op.update(&[0x00, ctx_len])?;
+        op.update(ctx)?;
         Ok(MldsaExternalMuOp { op })
     }
 

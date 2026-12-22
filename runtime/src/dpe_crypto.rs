@@ -317,6 +317,17 @@ impl DpeCrypto<'_> {
                     .map_err(|_| CryptoError::HashError(0))?;
                 mldsa.sign_external_mu(priv_key, &pub_key, &mu, &sign_rnd, trng)
             }
+            SignData::RawWithContext { context, message } => {
+                let mut op = sha3
+                    .mldsa_external_mu_init_with_context(pub_key_bytes, context)
+                    .map_err(|_| CryptoError::HashError(0))?;
+                op.update(message).map_err(|_| CryptoError::HashError(0))?;
+
+                let mut mu = Mldsa87Mu::default();
+                op.finalize(&mut mu)
+                    .map_err(|_| CryptoError::HashError(0))?;
+                mldsa.sign_external_mu(priv_key, &pub_key, &mu, &sign_rnd, trng)
+            }
             SignData::Mu(mu) => {
                 let mu = Mldsa87Mu::from(mu.0);
                 mldsa.sign_external_mu(priv_key, &pub_key, &mu, &sign_rnd, trng)
