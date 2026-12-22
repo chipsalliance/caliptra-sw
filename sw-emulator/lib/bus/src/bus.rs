@@ -77,6 +77,18 @@ pub trait Bus {
     /// * `BusError` - Exception with cause `BusError::StoreAccessFault` or `BusError::StoreAddrMisaligned`
     fn write(&mut self, size: RvSize, addr: RvAddr, val: RvData) -> Result<(), BusError>;
 
+    /// Fetch the instruction word at `addr`, which must be 4-byte aligned.
+    /// The default is a word [`Bus::read`]. A bus whose `read` applies rules
+    /// that only hold for loads overrides this, and a bus that wraps such a
+    /// bus forwards it.
+    ///
+    /// # Error
+    ///
+    /// * `BusError` - The errors of [`Bus::read`]
+    fn read_instr(&mut self, addr: RvAddr) -> Result<RvData, BusError> {
+        self.read(RvSize::Word, addr)
+    }
+
     /// This method is used to notify peripherals of the passage of time. The
     /// owner of this bus MAY call this function periodically, or in response to
     /// a previously scheduled timer event.
