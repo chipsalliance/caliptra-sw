@@ -127,9 +127,6 @@ const ML_DSA87_OP_TICKS: u64 = 1000;
 /// The number of CPU clock cycles it takes to perform ML-KEM operation
 const ML_KEM_OP_TICKS: u64 = 1000;
 
-/// The number of CPU clock cycles to read keys from key vault
-const KEY_RW_TICKS: u64 = 100;
-
 register_bitfields! [
     u32,
 
@@ -615,8 +612,10 @@ impl Abr {
                 .reg
                 .modify(KvStatus::READY::CLEAR + KvStatus::VALID::CLEAR + KvStatus::ERROR::CLEAR);
 
-            self.mldsa_op_seed_read_complete_action =
-                Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.mldsa_op_seed_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(ML_DSA87_SEED_SIZE / 4)),
+            );
         }
 
         Ok(())
@@ -1053,7 +1052,10 @@ impl Abr {
                 .reg
                 .modify(KvStatus::READY::CLEAR + KvStatus::VALID::CLEAR + KvStatus::ERROR::CLEAR);
 
-            self.mlkem_seed_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.mlkem_seed_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(2 * ML_KEM_1024_SEED_SIZE / 4)),
+            );
         }
 
         Ok(())
@@ -1076,7 +1078,10 @@ impl Abr {
                 .reg
                 .modify(KvStatus::READY::CLEAR + KvStatus::VALID::CLEAR + KvStatus::ERROR::CLEAR);
 
-            self.mlkem_msg_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.mlkem_msg_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(ML_KEM_1024_MESSAGE_SIZE / 4)),
+            );
         }
 
         Ok(())

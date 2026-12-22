@@ -102,13 +102,14 @@ const SHA512_BLOCK_SIZE_WORDS: usize = 128 >> 2;
 const SHA512_HASH_SIZE: usize = 64;
 
 /// The number of CPU clock cycles it takes to perform initialization action.
-const INIT_TICKS: u64 = 1000;
+const INIT_TICKS: u64 = 84;
 
 /// The number of CPU clock cycles it takes to perform the hash update action.
-const UPDATE_TICKS: u64 = 1000;
+const UPDATE_TICKS: u64 = 84;
 
-/// The number of CPU clock cycles read and write keys from key vault
-const KEY_RW_TICKS: u64 = 100;
+/// The number of CPU clock cycles it takes to hash all of the PCRs and the
+/// nonce, which fill 13 blocks with the padding.
+const PCR_GEN_HASH_TICKS: u64 = 1114;
 
 fn sha512_block_words_from_bytes_le(
     arr: &[u8; SHA512_BLOCK_SIZE],
@@ -400,7 +401,14 @@ impl HashSha512Regs {
                     + BlockReadStatus::ERROR::CLEAR,
             );
 
-            self.op_block_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            // A PCR is read as it is. A key is padded to a full block.
+            let words = if block_read_ctrl.is_set(BlockReadControl::PCR_HASH_EXTEND) {
+                KeyVault::PCR_SIZE / 4
+            } else {
+                SHA512_BLOCK_SIZE_WORDS
+            };
+            self.op_block_read_complete_action =
+                Some(self.timer.schedule_poll_in(KeyVault::read_ticks(words)));
         }
 
         Ok(())
@@ -468,7 +476,8 @@ impl HashSha512Regs {
             .reg
             .modify(PcrHashStatus::VALID::CLEAR + PcrHashStatus::READY::CLEAR);
 
-        self.op_pcr_gen_hash_complete_action = Some(self.timer.schedule_poll_in(UPDATE_TICKS));
+        self.op_pcr_gen_hash_complete_action =
+            Some(self.timer.schedule_poll_in(PCR_GEN_HASH_TICKS));
 
         Ok(())
     }
@@ -525,7 +534,10 @@ impl HashSha512Regs {
                     + HashWriteStatus::ERROR::CLEAR,
             );
 
-            self.op_hash_write_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_hash_write_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::write_ticks(KeyVault::PCR_SIZE / 4)),
+            );
         } else if self.control.reg.is_set(Control::LAST)
             && self
                 .block_read_ctrl

@@ -54,10 +54,18 @@ const SHA256_BLOCK_SIZE: usize = 64;
 const SHA256_HASH_SIZE: usize = 32;
 
 /// The number of CPU clock cycles it takes to perform initialization action.
-const INIT_TICKS: u64 = 1000;
+const INIT_TICKS: u64 = 68;
 
 /// The number of CPU clock cycles it takes to perform the hash update action.
-const UPDATE_TICKS: u64 = 1000;
+const UPDATE_TICKS: u64 = 68;
+
+/// The number of CPU clock cycles the Winternitz accelerator takes for each
+/// hash in the chain.
+const WNTZ_HASH_TICKS: u64 = 67;
+
+/// The number of CPU clock cycles the Winternitz accelerator takes in addition
+/// to the hashes.
+const WNTZ_OVERHEAD_TICKS: u64 = 2;
 
 /// SHA-256 Peripheral
 #[derive(Bus)]
@@ -279,7 +287,8 @@ impl HashSha256 {
                 }
 
                 // Schedule a future call to poll() complete the operation.
-                self.op_complete_action = Some(self.timer.schedule_poll_in(INIT_TICKS));
+                let ticks = WNTZ_OVERHEAD_TICKS + WNTZ_HASH_TICKS * u64::from(j - coeff + 1);
+                self.op_complete_action = Some(self.timer.schedule_poll_in(ticks));
             }
         } else {
             let mut block = [0; 64];

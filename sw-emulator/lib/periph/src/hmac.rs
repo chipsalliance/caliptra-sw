@@ -105,13 +105,13 @@ const HMAC_BLOCK_SIZE: usize = 128; // SHA-384/512 block size is 128 bytes
 const HMAC_TAG_SIZE_512: usize = 64; // SHA512 produces 64-byte tags
 
 /// The number of CPU clock cycles it takes to perform initialization action.
-const INIT_TICKS: u64 = 1000;
+///
+/// This and `UPDATE_TICKS` are for the HMAC core of Caliptra 2.1. It has no LAST
+/// command, so it makes a tag after every block.
+const INIT_TICKS: u64 = 280;
 
 /// The number of CPU clock cycles it takes to perform the hash update action.
-const UPDATE_TICKS: u64 = 1000;
-
-/// The number of CPU clock cycles read and write keys from key vault
-pub const KEY_RW_TICKS: u64 = 100;
+const UPDATE_TICKS: u64 = 188;
 
 /// LSFR Seed Size.
 const HMAC_LFSR_SEED_SIZE: usize = 48;
@@ -430,7 +430,11 @@ impl HmacSha {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_key_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            // The vault does not record the size of a key, so this takes the longest.
+            self.op_key_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(HMAC_KEY_SIZE_DWORD_512)),
+            );
         }
 
         Ok(())
@@ -471,7 +475,10 @@ impl HmacSha {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_block_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_block_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(HMAC_BLOCK_SIZE / 4)),
+            );
         }
 
         Ok(())
@@ -570,7 +577,10 @@ impl HmacSha {
                     + TagWriteStatus::ERROR::CLEAR,
             );
 
-            self.op_tag_write_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_tag_write_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::write_ticks(self.key_len())),
+            );
         }
 
         // Update Ready and Valid status bits
