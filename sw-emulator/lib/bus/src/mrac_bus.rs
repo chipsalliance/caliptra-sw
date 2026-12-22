@@ -16,8 +16,8 @@ Abstract:
     - Cacheable regions: reads are widened to 64-bit aligned double-word
       fetches (two word reads from the inner bus).
 
-    IFU (instruction fetch) accesses are handled at the cpu side and bypass
-    this wrapper -- see Cpu::read_instr.
+    IFU (instruction fetch) accesses use Bus::read_instr, which passes
+    through to the inner bus.
 
     Ref: https://chipsalliance.github.io/Cores-VeeR-EL2/html/main/docs_rendered/html/memory-map.html#region-access-control-register-mrac
 
@@ -141,6 +141,10 @@ impl<TBus: Bus> MracBus<TBus> {
 }
 
 impl<TBus: Bus> Bus for MracBus<TBus> {
+    fn read_instr(&mut self, addr: RvAddr) -> Result<RvData, BusError> {
+        self.inner.read_instr(addr)
+    }
+
     fn read(&mut self, size: RvSize, addr: RvAddr) -> Result<RvData, BusError> {
         if !self.enabled {
             return self.inner.read(size, addr);
@@ -518,5 +522,27 @@ mod test {
             result, 0x3322,
             "boundary-crossing halfword at 0x7 should stitch correctly"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::FakeBus;
+
+    #[test]
+    fn test_read_instr_is_not_widened() {
+        // All regions cacheable
+        let mrac = Rc::new(Cell::new(0x5555_5555));
+        let mut bus = MracBus::new(FakeBus::new(), mrac, true);
+
+        bus.read(RvSize::Word, 0x4).unwrap();
+        assert_eq!(
+            "read(RvSize::Word, 0x0)\nread(RvSize::Word, 0x4)\n",
+            bus.inner().log.take()
+        );
+
+        bus.read_instr(0x4).unwrap();
+        assert_eq!("read(RvSize::Word, 0x4)\n", bus.inner().log.take());
     }
 }
