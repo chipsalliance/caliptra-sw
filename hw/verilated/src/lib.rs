@@ -13,6 +13,43 @@ use rand::Rng;
 
 pub type GenericOutputWiresChangedCallbackFn = dyn Fn(&CaliptraVerilated, u64);
 
+/// Error returned by [`CaliptraVerilated::start_tracing`].
+#[derive(Debug)]
+pub enum TraceError {
+    /// The path contains a NUL byte.
+    InvalidPath(NulError),
+    /// The library was built without VCD trace support.
+    NotSupported,
+}
+
+impl std::fmt::Display for TraceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            TraceError::InvalidPath(e) => write!(f, "invalid trace path: {e}"),
+            TraceError::NotSupported => write!(
+                f,
+                "caliptra-verilated was built without VCD trace support; \
+                 rebuild with CALIPTRA_VERILATOR_TRACE=1"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TraceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            TraceError::InvalidPath(e) => Some(e),
+            TraceError::NotSupported => None,
+        }
+    }
+}
+
+impl From<NulError> for TraceError {
+    fn from(e: NulError) -> Self {
+        TraceError::InvalidPath(e)
+    }
+}
+
 pub struct CaliptraVerilated {
     v: *mut bindings::caliptra_verilated,
     pub input: SigIn,
@@ -88,10 +125,22 @@ impl CaliptraVerilated {
         self.total_cycles
     }
 
+    /// Returns true if the library was built with VCD trace support
+    /// (`CALIPTRA_VERILATOR_TRACE=1`).
+    pub fn trace_supported() -> bool {
+        unsafe { bindings::caliptra_verilated_trace_supported() }
+    }
+
     /// Starts tracing to VCD file `path`, with SystemVerilog module depth
     /// `depth`. If tracing was previously started to another file, that file
     /// will be closed and all new traces will be written to this file.
-    pub fn start_tracing(&mut self, path: &str, depth: i32) -> Result<(), NulError> {
+    ///
+    /// Returns [`TraceError::NotSupported`] if the library was built without
+    /// trace support. On error, any trace already in progress continues.
+    pub fn start_tracing(&mut self, path: &str, depth: i32) -> Result<(), TraceError> {
+        if !Self::trace_supported() {
+            return Err(TraceError::NotSupported);
+        }
         unsafe {
             bindings::caliptra_verilated_trace(self.v, CString::new(path)?.as_ptr(), depth);
         }
@@ -260,6 +309,18 @@ mod tests {
     #[test]
     fn test_tracing() {
         if !cfg!(feature = "verilator") {
+            return;
+        }
+        if !CaliptraVerilated::trace_supported() {
+            let mut v = CaliptraVerilated::new(InitArgs {
+                security_state: 0,
+                cptra_obf_key: [0u32; 8],
+                cptra_csr_hmac_key: [0u32; 16],
+            });
+            assert!(matches!(
+                v.start_tracing("/tmp/caliptra_verilated_test.vcd", 99),
+                Err(TraceError::NotSupported)
+            ));
             return;
         }
         let mut v = CaliptraVerilated::new(InitArgs {

@@ -7,9 +7,15 @@ Licensed under the Apache-2.0 license.
 #include "verilated_vcd_c.h"
 
 struct caliptra_verilated {
+  // Each model has its own context, so models in different threads do not
+  // share a thread pool or trace settings. Declared before `v` so that it is
+  // constructed first and destroyed last.
+  std::unique_ptr<VerilatedContext> context;
   Vcaliptra_verilated v;
   std::unique_ptr<VerilatedVcdC> tfp;
   uint64_t sim_time = 0;
+
+  caliptra_verilated() : context(new VerilatedContext), v(context.get()) {}
 };
 
 struct caliptra_verilated* caliptra_verilated_new(struct caliptra_verilated_init_args* init_args) {
@@ -26,9 +32,18 @@ void caliptra_verilated_destroy(struct caliptra_verilated* model) {
   delete model;
 }
 
+bool caliptra_verilated_trace_supported(void) {
+#ifdef CALIPTRA_VERILATED_TRACE
+  return true;
+#else
+  return false;
+#endif
+}
+
 void caliptra_verilated_trace(struct caliptra_verilated* model,
                               const char* vcd_out_path, int depth) {
-  Verilated::traceEverOn(vcd_out_path ? true : false);
+#ifdef CALIPTRA_VERILATED_TRACE
+  model->context->traceEverOn(vcd_out_path ? true : false);
   if (model->tfp.get()) {
     model->tfp->close();
   }
@@ -40,6 +55,11 @@ void caliptra_verilated_trace(struct caliptra_verilated* model,
     model->v.trace(model->tfp.get(), depth);
     model->tfp->open(vcd_out_path);
   }
+#else
+  (void)model;
+  (void)vcd_out_path;
+  (void)depth;
+#endif
 }
 
 void caliptra_verilated_eval(struct caliptra_verilated* model,
