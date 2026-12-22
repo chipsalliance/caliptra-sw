@@ -167,6 +167,7 @@ behavior or checks state/data without expecting a ROM error code.
 | Reject update reset when no firmware mailbox command is available | `test_update_reset_no_mailbox_cmd` | `ROM_UPDATE_RESET_FLOW_MAILBOX_ACCESS_FAILURE` |
 | Reject update reset when the pending mailbox command is not firmware load | `test_update_reset_non_fw_load_cmd` | `ROM_UPDATE_RESET_FLOW_INVALID_FIRMWARE_COMMAND` |
 | Reject update reset with an invalid firmware image | `test_update_reset_verify_image_failure` | `IMAGE_VERIFIER_ERR_MANIFEST_MARKER_MISMATCH` |
+| Stop before loading the new runtime if ROM cannot clear the locked FMC current PCR | `test_update_reset_pcr_failure_is_fatal` | Fatal `DRIVER_PCR_BANK_ERASE_WRITE_LOCK_SET_FAILURE` |
 | Verify update-reset boot status reporting | `test_update_reset_boot_status` | N/A |
 | Reject update reset when the vendor ECC key index does not match datavault state | `test_update_reset_vendor_ecc_pub_key_idx_dv_mismatch` | `IMAGE_VERIFIER_ERR_UPDATE_RESET_VENDOR_ECC_PUB_KEY_IDX_MISMATCH` |
 | Reject update reset when the vendor LMS/PQC key index does not match datavault state | `test_update_reset_vendor_lms_pub_key_idx_dv_mismatch` | `IMAGE_VERIFIER_ERR_UPDATE_RESET_VENDOR_PQC_PUB_KEY_IDX_MISMATCH` |

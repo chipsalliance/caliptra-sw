@@ -172,7 +172,10 @@ KAT | KAT_CSRNG_RESEED_FAILURE                     | 0x900C0005
 
 <br><br>
 # **Non-Fatal Errors**
-These errors can be returned on the Update Reset flow. They are considered non-fatal when returned from the Update Reset flow. They are reported via the cptra_fw_error_non_fatal register.
+During update reset, ROM writes the errors listed below to `cptra_fw_error_non_fatal` if it rejects the request or image before installation.
+
+Once ROM begins writing runtime metadata to the data vault, any installation error is fatal. ROM writes the same error code to `cptra_fw_error_fatal` and `cptra_fw_error_non_fatal` and stops before the FMC handoff.
+
 Component | Error | Code |
 ---|---|---|
 ROM | ROM_UPDATE_RESET_FLOW_MANIFEST_READ_FAILURE    | 0x01040002
