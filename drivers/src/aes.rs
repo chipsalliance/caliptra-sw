@@ -42,6 +42,11 @@ const _: () = assert!(AES_BLOCK_SIZE_BYTES == core::mem::size_of::<AesBlock>());
 const _: () = assert!(32 == core::mem::size_of::<AesKeyBlock>());
 
 pub const AES_BLOCK_SIZE_WORDS: usize = AES_BLOCK_SIZE_BYTES / 4;
+/// Minimum AES-GCM tag length accepted for verification (96 bits).
+/// NIST SP 800-38D section 5.2.1.2 permits 96..=128-bit tags for general use.
+pub const AES_GCM_MIN_TAG_SIZE_BYTES: usize = 12;
+/// Maximum (full) AES-GCM tag length (128 bits).
+pub const AES_GCM_MAX_TAG_SIZE_BYTES: usize = AES_BLOCK_SIZE_BYTES;
 const AES_MAX_DATA_SIZE: usize = 1024 * 1024;
 pub const AES_GCM_CONTEXT_SIZE_BYTES: usize = 100;
 pub const AES_CONTEXT_SIZE_BYTES: usize = 128;
@@ -421,16 +426,18 @@ impl Aes {
         plaintext: &mut [u8],
         tag: &[u8],
     ) -> CaliptraResult<(usize, bool)> {
-        if tag.len() > AES_BLOCK_SIZE_BYTES {
+        if !(AES_GCM_MIN_TAG_SIZE_BYTES..=AES_GCM_MAX_TAG_SIZE_BYTES).contains(&tag.len()) {
             Err(CaliptraError::RUNTIME_DRIVER_AES_INVALID_TAG_SIZE)?;
         }
         let (written, computed_tag) =
             self.aes_256_gcm_final(context, ciphertext, plaintext, AesOperation::Decrypt)?;
 
-        // NIST SP 800-38D truncation: a caller-supplied tag shorter than the
-        // full 16-byte tag is compared against the most-significant tag.len()
-        // bytes of the computed tag, not the full computed tag.
-        let computed_tag = &computed_tag.as_bytes()[..tag.len()];
+        // A truncated tag is compared against the leading tag.len() bytes of
+        // the computed tag (NIST SP 800-38D section 5.2.1.2).
+        let computed_tag = computed_tag
+            .as_bytes()
+            .get(..tag.len())
+            .ok_or(CaliptraError::RUNTIME_DRIVER_AES_INVALID_TAG_SIZE)?;
         let tag_matches = constant_time_eq(tag, computed_tag);
         Ok((written, tag_matches))
     }
@@ -458,7 +465,6 @@ impl Aes {
             context.ghash_state,
             op,
         )?;
-        let mut wrote_text = false;
 
         // check if we need to process the previous buffer
         let mut len = context.buffer_len as usize;
@@ -473,7 +479,6 @@ impl Aes {
                 input = &input[take..];
                 len += take;
                 self.read_write_data_gcm(&buffer, GcmPhase::Text, Some(output))?;
-                wrote_text = true;
                 output = &mut output[AES_BLOCK_SIZE_BYTES..];
                 written += AES_BLOCK_SIZE_BYTES;
                 input
@@ -496,7 +501,6 @@ impl Aes {
                 Err(CaliptraError::RUNTIME_DRIVER_AES_INVALID_SLICE)?;
             }
             self.read_write_data_gcm(&input[..take], GcmPhase::Text, Some(output))?;
-            wrote_text = true;
             output = &mut output[take..];
             input = &input[take..];
             len += take;
@@ -506,26 +510,14 @@ impl Aes {
         // Do the final block
         if !input.is_empty() {
             self.read_write_data_gcm(input, GcmPhase::Text, Some(output))?;
-            wrote_text = true;
             len += input.len();
             written += input.len();
         }
 
-        // The GCM control register's phase-transition table only allows
-        // GCM_RESTORE to be followed by GCM_INIT, GCM_AAD, or GCM_TEXT --
-        // never directly by GCM_TAG. If restore() issued a GcmPhase::Restore
-        // (aad_len>0, or >=1 full block already buffered from a prior
-        // update()) but this call had no ciphertext left to feed through a
-        // real GcmPhase::Text write (e.g. an AAD-only/GMAC-shaped message,
-        // or a message whose ciphertext was an exact multiple of the block
-        // size and fully consumed by prior update() calls), writing
-        // GcmPhase::Tag next is silently ignored by the hardware -- the
-        // phase register stays stuck at GCM_RESTORE and the mailbox hangs
-        // waiting for a completion that never comes. Issue a zero-length
-        // GcmPhase::Text transition first so the phase register legally
-        // advances through TEXT before TAG.
-        if restored && !wrote_text {
-            self.gcm_set_text(0);
+        // RESTORE cannot transition directly to TAG. If nothing was written
+        // after a restore, enter TEXT without submitting data.
+        if restored && written == 0 {
+            self.gcm_set_text(AES_BLOCK_SIZE_BYTES as u32);
         }
 
         // Compute and return the tag
@@ -550,15 +542,7 @@ impl Aes {
     }
 
     /// Restores the GHASH state.
-    /// Returns whether a `GcmPhase::Restore` was actually issued to the
-    /// hardware. If it was, the GCM phase-transition table only allows the
-    /// *next* phase write to be `Init`, `Aad`, or `Text` -- never `Tag`
-    /// directly (see the phase-legality case statement in the AES-GCM
-    /// control register RTL). Callers that reach this point with a `true`
-    /// result and no further `Text` data to process must still issue a
-    /// zero-length `Text` phase transition (see `gcm_set_text`) before
-    /// computing the tag, or the hardware will silently ignore the `Tag`
-    /// phase write and hang.
+    /// Returns whether `GcmPhase::Restore` was issued to the hardware.
     fn restore(
         &mut self,
         key: AesKey,

@@ -84,7 +84,8 @@ pub use abr::Abr;
 pub use aes::{
     Aes, AesCmacOp, AesContext, AesGcm, AesGcmContext, AesGcmIv, AesGcmIvBlock, AesGcmOp,
     AesGcmTag, AesKey, AesOperation, AES_BLOCK_SIZE_BYTES, AES_BLOCK_SIZE_WORDS,
-    AES_CONTEXT_SIZE_BYTES, AES_GCM_CONTEXT_SIZE_BYTES,
+    AES_CONTEXT_SIZE_BYTES, AES_GCM_CONTEXT_SIZE_BYTES, AES_GCM_MAX_TAG_SIZE_BYTES,
+    AES_GCM_MIN_TAG_SIZE_BYTES,
 };
 pub use array::{
     Array4x12, Array4x16, Array4x28, Array4x4, Array4x5, Array4x8, Array4xN, LEArray4x1157,
