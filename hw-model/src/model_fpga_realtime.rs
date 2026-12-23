@@ -142,6 +142,7 @@ pub struct ModelFpgaRealtime {
     openocd: Option<Child>,
 
     hw_revision: CaliptraHwVersion,
+    ready_for_fuses_cycles: u64,
 }
 
 /// Time between refills of the ITRNG FIFO. Once entropy_src requests data it takes one nibble
@@ -527,6 +528,7 @@ impl HwModel for ModelFpgaRealtime {
             openocd: None,
 
             hw_revision: params.hw_version,
+            ready_for_fuses_cycles: 0,
         };
 
         // Check if the FPGA image is valid
@@ -642,8 +644,11 @@ impl HwModel for ModelFpgaRealtime {
 
         // Bring Caliptra out of reset and wait for ready_for_fuses
         m.set_cptra_pwrgood(true);
+        let rst_c0 = m.cycle_count();
         m.set_cptra_rst_b(true);
         while !m.is_ready_for_fuses() {}
+        let rst_c1 = m.cycle_count();
+        m.ready_for_fuses_cycles = u64::from(rst_c1.wrapping_sub(rst_c0));
         writeln!(m.output().logger(), "ready_for_fuses is high")?;
 
         // Checking the FPGA model needs to happen after Caliptra's registers are available.
@@ -672,6 +677,14 @@ impl HwModel for ModelFpgaRealtime {
         self.trng_mode
     }
 
+    fn hw_cycle_count(&mut self) -> Option<u64> {
+        Some(u64::from(self.cycle_count()))
+    }
+
+    fn ready_for_fuses_cycles(&self) -> Option<u64> {
+        Some(self.ready_for_fuses_cycles)
+    }
+
     fn output(&mut self) -> &mut crate::Output {
         let cycle = self.cycle_count();
         self.output.sink().set_now(u64::from(cycle));
@@ -681,9 +694,12 @@ impl HwModel for ModelFpgaRealtime {
     fn warm_reset(&mut self) {
         // Toggle reset pin
         self.set_cptra_rst_b(false);
+        let c0 = self.cycle_count();
         self.set_cptra_rst_b(true);
         // Wait for ready_for_fuses
         while !self.is_ready_for_fuses() {}
+        let c1 = self.cycle_count();
+        self.ready_for_fuses_cycles = u64::from(c1.wrapping_sub(c0));
     }
 
     fn cold_reset(&mut self) {
@@ -691,9 +707,12 @@ impl HwModel for ModelFpgaRealtime {
         self.set_cptra_rst_b(false);
         self.set_cptra_pwrgood(false);
         self.set_cptra_pwrgood(true);
+        let c0 = self.cycle_count();
         self.set_cptra_rst_b(true);
         // Wait for ready_for_fuses
         while !self.is_ready_for_fuses() {}
+        let c1 = self.cycle_count();
+        self.ready_for_fuses_cycles = u64::from(c1.wrapping_sub(c0));
     }
 
     fn ready_for_fw(&self) -> bool {

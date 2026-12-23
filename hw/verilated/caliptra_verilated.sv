@@ -129,7 +129,7 @@ module caliptra_verilated
     logic mbox_sram_we;
     logic [CPTRA_MBOX_ADDR_W-1:0] mbox_sram_addr;
     logic [CPTRA_MBOX_DATA_AND_ECC_W-1:0] mbox_sram_wdata;
-    logic [CPTRA_MBOX_DATA_AND_ECC_W-1:0] mbox_sram_wdata_bitflip;
+    logic [CPTRA_MBOX_DATA_AND_ECC_W-1:0] mbox_sram_wdata_bitflip = '0;
     logic [CPTRA_MBOX_DATA_AND_ECC_W-1:0] mbox_sram_rdata;
 
     // AXI subordinate interface
@@ -277,9 +277,19 @@ caliptra_top caliptra_top_dut (
 
     .cptra_error_fatal(cptra_error_fatal),
     .cptra_error_non_fatal(),
+`ifdef CALIPTRA_HW_REV_2_1
+    .etrng_req(etrng_req),
+    .itrng_data(itrng_data),
+    .itrng_valid(itrng_valid),
+`else
     .etrng0_req(etrng_req),
+    .etrng1_req(),
     .itrng0_data(itrng_data),
     .itrng0_valid(itrng_valid),
+    .itrng1_data(4'h0),
+    .itrng1_valid(1'b0),
+    .itrng1_en(1'b0),
+`endif
 
     // Subsystem mode straps - tied to standalone/non-subsystem values
     .strap_ss_caliptra_base_addr                            (64'h0),
@@ -301,6 +311,9 @@ caliptra_top caliptra_top_dut (
 
     // OCP LOCK disabled in standalone mode
     .ss_ocp_lock_en                                         (1'b0),
+`ifndef CALIPTRA_HW_REV_2_1
+    .ss_dcls_en                                             (1'b0),
+`endif
 
     // Subsystem mode debug outputs - not connected
     .ss_dbg_manuf_enable    (),
@@ -341,19 +354,19 @@ caliptra_veer_sram_export veer_sram_export_inst (
 );
 
 assign real_mem.clk = core_clk;
-assign real_mem.iccm_clken = cpu_mem.iccm_clken | ext_iccm_we;
-assign real_mem.iccm_wren_bank = cpu_mem.iccm_wren_bank | ext_iccm_we;
-assign real_mem.iccm_addr_bank = ext_iccm_we ? {ext_xccm_addr[12:0], ext_xccm_addr[12:0], ext_xccm_addr[12:0], ext_xccm_addr[12:0]} : cpu_mem.iccm_addr_bank;
-assign real_mem.iccm_bank_wr_data = ext_iccm_we ? ext_xccm_wdata[31:0] : cpu_mem.iccm_bank_wr_data;
-assign real_mem.iccm_bank_wr_ecc = ext_iccm_we ? ext_xccm_wdata[38:32] : cpu_mem.iccm_bank_wr_ecc;
+assign real_mem.iccm_clken = cpu_mem.iccm_clken | {4{ext_iccm_we}};
+assign real_mem.iccm_wren_bank = cpu_mem.iccm_wren_bank | {4{ext_iccm_we}};
+assign real_mem.iccm_addr_bank = ext_iccm_we ? {4{ext_xccm_addr[13:0]}} : cpu_mem.iccm_addr_bank;
+assign real_mem.iccm_bank_wr_data = ext_iccm_we ? {4{ext_xccm_wdata[31:0]}} : cpu_mem.iccm_bank_wr_data;
+assign real_mem.iccm_bank_wr_ecc = ext_iccm_we ? {4{ext_xccm_wdata[38:32]}} : cpu_mem.iccm_bank_wr_ecc;
 assign cpu_mem.iccm_bank_dout = real_mem.iccm_bank_dout;
 assign cpu_mem.iccm_bank_ecc = real_mem.iccm_bank_ecc;
 
-assign real_mem.dccm_clken = cpu_mem.dccm_clken | ext_dccm_we;
-assign real_mem.dccm_wren_bank = cpu_mem.dccm_wren_bank | ext_dccm_we;
-assign real_mem.dccm_addr_bank = ext_dccm_we ? {ext_xccm_addr[12:0], ext_xccm_addr[12:0], ext_xccm_addr[12:0], ext_xccm_addr[12:0]} : cpu_mem.dccm_addr_bank;
-assign real_mem.dccm_wr_data_bank = ext_dccm_we ? ext_xccm_wdata[31:0] : cpu_mem.dccm_wr_data_bank;
-assign real_mem.dccm_wr_ecc_bank = ext_dccm_we ? ext_xccm_wdata[38:32] : cpu_mem.dccm_wr_ecc_bank;
+assign real_mem.dccm_clken = cpu_mem.dccm_clken | {4{ext_dccm_we}};
+assign real_mem.dccm_wren_bank = cpu_mem.dccm_wren_bank | {4{ext_dccm_we}};
+assign real_mem.dccm_addr_bank = ext_dccm_we ? {4{ext_xccm_addr[13:0]}} : cpu_mem.dccm_addr_bank;
+assign real_mem.dccm_wr_data_bank = ext_dccm_we ? {4{ext_xccm_wdata[31:0]}} : cpu_mem.dccm_wr_data_bank;
+assign real_mem.dccm_wr_ecc_bank = ext_dccm_we ? {4{ext_xccm_wdata[38:32]}} : cpu_mem.dccm_wr_ecc_bank;
 assign cpu_mem.dccm_bank_dout = real_mem.dccm_bank_dout;
 assign cpu_mem.dccm_bank_ecc = real_mem.dccm_bank_ecc;
 
@@ -519,6 +532,22 @@ abr_1r1w_ram #(
     .raddr_i (abr_memory_export.mem_inst2_raddr_i),
     .rdata_o (abr_memory_export.mem_inst2_rdata_o)
 );
+
+`ifdef CALIPTRA_HW_REV_2_1
+// Memory instance 3 (Caliptra 2.1 masked SRAM) - true 1R1W dual-port
+abr_1r1w_ram #(
+    .DEPTH     (ABR_MEM_INST3_DEPTH),
+    .DATA_WIDTH(ABR_MEM_MASKED_DATA_WIDTH)
+) abr_mem_inst3 (
+    .clk_i   (core_clk),
+    .we_i    (abr_memory_export.mem_inst3_we_i),
+    .waddr_i (abr_memory_export.mem_inst3_waddr_i),
+    .wdata_i (abr_memory_export.mem_inst3_wdata_i),
+    .re_i    (abr_memory_export.mem_inst3_re_i),
+    .raddr_i (abr_memory_export.mem_inst3_raddr_i),
+    .rdata_o (abr_memory_export.mem_inst3_rdata_o)
+);
+`endif
 
 // SK memory bank 0 - true 1R1W dual-port
 abr_1r1w_ram #(
