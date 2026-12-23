@@ -19,6 +19,11 @@ pub const PCR_ID_FMC_CURRENT: PcrId = PcrId::PcrId0;
 pub const PCR_ID_FMC_JOURNEY: PcrId = PcrId::PcrId1;
 pub const PCR_ID_STASH_MEASUREMENT: PcrId = PcrId::PcrId31;
 
+/// DeviceStatus PCR log entry layout: owner fields, then vendor fields ending with subsystem mode.
+pub const DEVICE_STATUS_SIZE: usize = 18;
+pub const DEVICE_STATUS_VENDOR_INFO_OFFSET: usize = 11;
+pub const DEVICE_STATUS_SUBSYSTEM_MODE_OFFSET: usize = 17;
+
 // PcrLogEntryId is used to identify the PCR entry and
 // the size of the data in PcrLogEntry::pcr_data.
 #[repr(u16)]
@@ -70,7 +75,7 @@ impl PcrLogEntry {
     pub fn measured_data(&self) -> &[u8] {
         let data_len = match PcrLogEntryId::from(self.id) {
             PcrLogEntryId::Invalid => 0,
-            PcrLogEntryId::DeviceStatus => 18,
+            PcrLogEntryId::DeviceStatus => DEVICE_STATUS_SIZE,
             PcrLogEntryId::VendorPubKeyInfoHash => 48,
             PcrLogEntryId::OwnerPubKeyHash => 48,
             PcrLogEntryId::FmcTci => 48,
