@@ -204,6 +204,8 @@ pub mod fips_self_test_cmd {
 
     #[cfg_attr(feature = "cfi", cfi_mod_fn)]
     pub(crate) fn execute(env: &mut Drivers) -> CaliptraResult<()> {
+        // The KATs and the image check need the SHA accelerator.
+        env.end_sha_dma_stream();
         caliptra_drivers::report_boot_status(RtFipSelfTestStarted.into());
         execute_kats(env)?;
         rom_integrity_test(env)?;
@@ -297,6 +299,8 @@ impl FipsShutdownCmd {
     #[cfg_attr(feature = "cfi", cfi_impl_fn)]
     #[inline(never)]
     pub(crate) fn execute(env: &mut Drivers) -> CaliptraResult<usize> {
+        // Zeroize waits for the SHA accelerator lock.
+        env.end_sha_dma_stream();
         FipsModule::zeroize(env)?;
         env.is_shutdown = true;
 
