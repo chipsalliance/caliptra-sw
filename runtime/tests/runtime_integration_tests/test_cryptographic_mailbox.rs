@@ -455,6 +455,43 @@ fn test_delete() {
     assert_eq!(status_resp.total_usage_storage, 256);
 }
 
+// Test that a deleted CMK stays invalid when a new key is imported after it.
+#[test]
+fn test_deleted_key_stays_invalid() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let deleted = import_key(&mut model, &[0xaa; 32], CmKeyUsage::Aes);
+    delete_key(&mut model, &deleted);
+    let cmk = import_key(&mut model, &[0xbb; 32], CmKeyUsage::Aes);
+
+    let mut encrypt_init = MailboxReq::CmAesGcmEncryptInit(CmAesGcmEncryptInitReq {
+        cmk: deleted,
+        ..Default::default()
+    });
+    encrypt_init.populate_chksum().unwrap();
+    let err = model
+        .mailbox_execute(
+            u32::from(CommandId::CM_AES_GCM_ENCRYPT_INIT),
+            encrypt_init.as_bytes().unwrap(),
+        )
+        .unwrap_err();
+    assert_error(
+        &mut model,
+        caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
+        err,
+    );
+
+    mailbox_gcm_encrypt(
+        &mut model,
+        &cmk,
+        &[],
+        &[1; 16],
+        MAX_CMB_DATA_SIZE,
+        MailboxRespHeader::FIPS_STATUS_APPROVED,
+    );
+}
+
 #[test]
 fn test_clear() {
     let mut model = run_rt_test(RuntimeTestArgs::default());
