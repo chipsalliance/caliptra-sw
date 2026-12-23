@@ -27,7 +27,7 @@ use caliptra_api::mailbox::{
 use caliptra_cfi_derive::cfi_impl_fn;
 use caliptra_cfi_lib::{cfi_assert_bool, cfi_assert_ne, CfiCounter};
 use caliptra_common::{
-    crypto::{Crypto, EncryptedCmk, UnencryptedCmk},
+    crypto::{CmkId, Crypto, EncryptedCmk, UnencryptedCmk},
     mailbox_api::{CommandId, MailboxReqHeader, ZeroizeUdsFeResp},
     verifier::FirmwareImageVerificationEnv,
     FuseLogEntryId,
@@ -1242,7 +1242,8 @@ impl FirmwareProcessor {
             version: 1,
             length: key_material.len() as u16,
             key_usage: CmKeyUsage::Hmac as u32 as u8,
-            id: [0u8; 3],
+            // A literal, because `CmkId::default()` changes the frozen ROM binary.
+            id: CmkId([0u8; 3]),
             usage_counter: 0,
             key_material,
         };
