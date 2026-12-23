@@ -1197,7 +1197,7 @@ Command Code: `0x4754_4744` ("GTGD")
 
 Retrieves information about the current Runtime Firmware, FMC, and ROM.
 
-NOTE: Additional fields and info may be appended to the response in subsequent FW versions.
+`FW_INFO` is frozen. New information is provided by `FW_INFO_EXT`.
 
 Command Code: `0x494E_464F` ("INFO")
 
@@ -1251,6 +1251,48 @@ errors, hidden digests (on hardware with secret-digest readback masking), and
 timeouts report error for the affected partition while leaving the
 other firmware information available. This metadata does not establish whether
 FE contributed to an existing certificate.
+
+### FW_INFO_EXT
+
+Returns the frozen `FW_INFO` body followed by extensible typed information records.
+The command is read-only and available to any valid PAUSER.
+
+Command Code: `0x494E_4658` ("INFX")
+
+*Table: `FW_INFO_EXT` input arguments*
+
+| **Name**  | **Type** | **Description**
+| --------  | -------- | ---------------
+| chksum    | u32      | Checksum over other input arguments, computed by the caller. Little endian.
+
+*Table: `FW_INFO_EXT` output arguments*
+
+| **Name**     | **Type**      | **Description**
+| --------     | --------      | ---------------
+| chksum       | u32           | Checksum over other output arguments, computed by Caliptra. Little endian.
+| fips\_status | u32           | Indicates if the command is FIPS approved or an error.
+| data\_size   | u32           | Length in bytes of the valid data in the data field.
+| data         | u8[data_size] | Packed information records. Maximum 2,048 bytes.
+
+`data` is a packed sequence of records with no padding. Each record contains a
+2-byte little-endian `type_len`, a 2-byte little-endian `value_len`, the
+non-empty printable ASCII `type`, and the `value`.
+
+In Caliptra 2.1 and later, the initial records are emitted in this order:
+
+| Record | Type | Value |
+| --- | --- | --- |
+| 0 | `FW_INFO` | The `FW_INFO` response body without its 8-byte mailbox header (392 bytes). |
+| 1 | `CALIPTRA_2_X_FUSE_VENDOR_INFO` | Raw bytes underlying `fwids[0]` in the matching FMC Alias TCB Info entry (54 bytes on ROM 2.1.0-2.1.2; 55 bytes on ROM 2.1.3+). |
+| 2 | `CALIPTRA_2_X_FUSE_OWNER_INFO` | Raw bytes underlying `fwids[0]` in the matching FMC Alias TCB Info entry (59 bytes). |
+
+The bytes of each measurement record are exactly the bytes ROM hashes for the
+corresponding `fwids[0]` digest in the FMC Alias certificate. Hashes use
+SHA-384. Existing record types and layouts are immutable; future data is added
+only as trailing records, and every new `(type, value_len)` pair identifies one
+layout. Callers validate required records and may skip unknown trailing records.
+`FW_INFO` remains unchanged; unsupported `FW_INFO_EXT` means evidence is
+unavailable and must not trigger fallback to `FW_INFO`.
 
 ### VERSION
 

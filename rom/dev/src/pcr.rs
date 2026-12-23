@@ -24,7 +24,7 @@ Note:
 #[cfg(feature = "cfi")]
 use caliptra_cfi_derive::{cfi_impl_fn, cfi_mod_fn};
 use caliptra_common::{
-    pcr::{PCR_ID_FMC_CURRENT, PCR_ID_FMC_JOURNEY},
+    pcr::{DEVICE_STATUS_SIZE, PCR_ID_FMC_CURRENT, PCR_ID_FMC_JOURNEY},
     PcrLogEntry, PcrLogEntryId,
 };
 use caliptra_drivers::{
@@ -91,7 +91,7 @@ pub(crate) fn extend_pcrs(
 
     // NOTE: The contents of this PCR and the FMC Alias TCB info must stay in sync.
     //       Ordering and grouping is irrelevant but both must contain the same info
-    let device_status: [u8; 18] = [
+    let device_status: [u8; DEVICE_STATUS_SIZE] = [
         owner_pub_keys_digest_in_fuses as u8,
         soc_ifc.fuse_bank().anti_rollback_disable() as u8,
         soc_ifc.fuse_bank().vendor_ecc_pub_key_revocation().bits() as u8,

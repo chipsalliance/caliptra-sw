@@ -286,13 +286,7 @@ pub fn gen_fmc_alias_vendor_device_info_hash(
     // For ROM, always include subsystem_mode.
     // For post-ROM firmware (FMC/runtime), check ROM version for backward
     // compatibility with older ROMs (2.1.0, 2.1.1, 2.1.2).
-    const ROM_VERSION_2_1_0: u16 = 0x1040;
-    const ROM_VERSION_2_1_1: u16 = 0x1041;
-    const ROM_VERSION_2_1_2: u16 = 0x1042;
-    let rom_with_subsystem_mode = !matches!(
-        soc_ifc.rom_fw_rev_id(),
-        ROM_VERSION_2_1_0 | ROM_VERSION_2_1_1 | ROM_VERSION_2_1_2
-    );
+    let rom_with_subsystem_mode = rom_fw_includes_subsystem_mode(soc_ifc);
     if cfg!(feature = "rom") || rom_with_subsystem_mode {
         hasher.update(&[soc_ifc.subsystem_mode() as u8])?;
     }
@@ -300,4 +294,16 @@ pub fn gen_fmc_alias_vendor_device_info_hash(
     hasher.finalize(&mut fuse_vendor_info_digest)?;
 
     Ok(fuse_vendor_info_digest.into())
+}
+
+/// Returns whether the ROM revision includes subsystem mode in the vendor FWID.
+pub fn rom_fw_includes_subsystem_mode(soc_ifc: &SocIfc) -> bool {
+    const ROM_VERSION_2_1_0: u16 = 0x1040;
+    const ROM_VERSION_2_1_1: u16 = 0x1041;
+    const ROM_VERSION_2_1_2: u16 = 0x1042;
+
+    !matches!(
+        soc_ifc.rom_fw_rev_id(),
+        ROM_VERSION_2_1_0 | ROM_VERSION_2_1_1 | ROM_VERSION_2_1_2
+    )
 }

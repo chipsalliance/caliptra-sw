@@ -14,6 +14,9 @@ Abstract:
 
 #![allow(clippy::result_large_err)]
 
+use caliptra_x509::{
+    TCB_TYPE_CALIPTRA_2_X_FUSE_OWNER_INFO, TCB_TYPE_CALIPTRA_2_X_FUSE_VENDOR_INFO,
+};
 use openssl::asn1::{Asn1Object, Asn1OctetString};
 use openssl::bn::BigNumContext;
 use openssl::ec::EcGroup;
@@ -515,7 +518,7 @@ pub fn make_fmc_dice_tcb_info_ext(
         fwids: Some(asn1::SequenceOfWriter::new(&owner_device_asn1_fwids)),
         flags: None,
         vendor_info: None,
-        tcb_type: Some(b"CALIPTRA_2_X_FUSE_OWNER_INFO"),
+        tcb_type: Some(TCB_TYPE_CALIPTRA_2_X_FUSE_OWNER_INFO),
         flags_mask: None,
     };
 
@@ -531,7 +534,7 @@ pub fn make_fmc_dice_tcb_info_ext(
         fwids: Some(asn1::SequenceOfWriter::new(&vendor_device_asn1_fwids)),
         flags: None,
         vendor_info: None,
-        tcb_type: Some(b"CALIPTRA_2_X_FUSE_VENDOR_INFO"),
+        tcb_type: Some(TCB_TYPE_CALIPTRA_2_X_FUSE_VENDOR_INFO),
         flags_mask: None,
     };
 
