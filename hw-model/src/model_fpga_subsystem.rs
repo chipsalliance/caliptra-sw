@@ -2882,10 +2882,27 @@ impl HwModel for ModelFpgaSubsystem {
         std::thread::sleep(Duration::from_millis(20));
         self.step();
 
+        const WARM_RESET_FUSES_TIMEOUT: Duration = Duration::from_secs(10);
+        let deadline = Instant::now() + WARM_RESET_FUSES_TIMEOUT;
         while !self
             .mci_boot_milestones()
             .contains(McuBootMilestones::CPTRA_FUSES_WRITTEN)
         {
+            if Instant::now() >= deadline {
+                let mci = self.mci();
+                panic!(
+                    "warm reset: MCU ROM did not write the fuses within {WARM_RESET_FUSES_TIMEOUT:?}; \
+                     host MCI: FW_FLOW_STATUS={:#010x} HW_FLOW_STATUS={:#010x} RESET_REASON={:#010x} \
+                     RESET_STATUS={:#010x} SECURITY_STATE={:#010x} GENERIC_INPUT_WIRES=[{:#010x}, {:#010x}]",
+                    mci.fw_flow_status().read(),
+                    u32::from(mci.hw_flow_status().read()),
+                    u32::from(mci.reset_reason().read()),
+                    u32::from(mci.reset_status().read()),
+                    u32::from(mci.security_state().read()),
+                    mci.generic_input_wires().at(0).read(),
+                    mci.generic_input_wires().at(1).read(),
+                );
+            }
             std::thread::sleep(Duration::from_millis(1));
             self.step();
         }
