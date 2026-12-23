@@ -2840,7 +2840,7 @@ This finalizes the computation of the AES GCM decryption and produces the final 
 
 The context MUST be passed in from `CM_AES_GCM_DECRYPT_INIT` or `CM_AES_GCM_DECRYPT_UPDATE`.
 
-Tags between 0 and 16 bytes are supported but must be passed (on the right) with zeroes to 16 bytes.
+Tags between 12 and 16 bytes (96 to 128 bits, per NIST SP 800-38D section 5.2.1.2) are supported but must be padded (on the right) with zeroes to 16 bytes. Other tag sizes are rejected with `RUNTIME_MAILBOX_INVALID_PARAMS`.
 
 The caller MUST verify that the tag verified field is set to 1 before using the result.
 
@@ -2851,7 +2851,7 @@ Command Code: `0x434D_4446` ("CMDF")
 | --------------- | ------------------- | --------------------------------- |
 | chksum          | u32                 |                                   |
 | context         | AES_GCM_CONTEXT     |                                   |
-| tag size        | u32                 | Can be 8, 9, ..., 16              |
+| tag size        | u32                 | Can be 12, 13, ..., 16            |
 | tag             | u8[16]              | Right-padded with zeroes          |
 | ciphertext size | u32                 | MAY be 0                          |
 | ciphertext      | u8[ciphertext size] | Data to decrypt                   |

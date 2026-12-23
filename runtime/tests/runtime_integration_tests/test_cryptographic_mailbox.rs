@@ -977,40 +977,26 @@ fn test_aes_gcm_edge_cases() {
         .populate_chksum()
         .expect_err("Should have failed");
 
-    // check tag too large or small
-    let mut cm_aes_decrypt_final = MailboxReq::CmAesGcmDecryptFinal(CmAesGcmDecryptFinalReq {
-        tag_len: 7,
-        ..Default::default()
-    });
-    cm_aes_decrypt_final.populate_chksum().unwrap();
-    let err = model
-        .mailbox_execute(
-            u32::from(CommandId::CM_AES_GCM_DECRYPT_FINAL),
-            cm_aes_decrypt_final.as_bytes().unwrap(),
-        )
-        .expect_err("Should have failed");
-    assert_error(
-        &mut model,
-        caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
-        err,
-    );
-
-    let mut cm_aes_decrypt_final = MailboxReq::CmAesGcmDecryptFinal(CmAesGcmDecryptFinalReq {
-        tag_len: 17,
-        ..Default::default()
-    });
-    cm_aes_decrypt_final.populate_chksum().unwrap();
-    let err = model
-        .mailbox_execute(
-            u32::from(CommandId::CM_AES_GCM_DECRYPT_FINAL),
-            cm_aes_decrypt_final.as_bytes().unwrap(),
-        )
-        .expect_err("Should have failed");
-    assert_error(
-        &mut model,
-        caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
-        err,
-    );
+    // Check tag too large or small. Only 12..=16 byte tags are accepted
+    // (NIST SP 800-38D section 5.2.1.2).
+    for tag_len in [0, 7, 8, 11, 17] {
+        let mut cm_aes_decrypt_final = MailboxReq::CmAesGcmDecryptFinal(CmAesGcmDecryptFinalReq {
+            tag_len,
+            ..Default::default()
+        });
+        cm_aes_decrypt_final.populate_chksum().unwrap();
+        let err = model
+            .mailbox_execute(
+                u32::from(CommandId::CM_AES_GCM_DECRYPT_FINAL),
+                cm_aes_decrypt_final.as_bytes().unwrap(),
+            )
+            .expect_err("Should have failed");
+        assert_error(
+            &mut model,
+            caliptra_drivers::CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS,
+            err,
+        );
+    }
 
     // TODO: check the rest of the edge cases
 }
@@ -1700,8 +1686,33 @@ fn mailbox_gcm_encrypt(
     model: &mut DefaultHwModel,
     cmk: &Cmk,
     aad: &[u8],
-    mut plaintext: &[u8],
+    plaintext: &[u8],
     split: usize,
+    check_fips_status: u32,
+) -> ([u8; 12], [u8; 16], Vec<u8>) {
+    let (updates, final_chunk) = gcm_streaming_chunks(plaintext, split);
+    mailbox_gcm_encrypt_chunks(model, cmk, aad, &updates, final_chunk, check_fips_status)
+}
+
+/// Splits `data` into `split`-sized UPDATE chunks plus a non-empty FINAL chunk
+/// (the FINAL chunk is only empty when `data` is empty).
+fn gcm_streaming_chunks(mut data: &[u8], split: usize) -> (Vec<&[u8]>, &[u8]) {
+    let mut updates = vec![];
+    while data.len() > split {
+        updates.push(&data[..split]);
+        data = &data[split..];
+    }
+    (updates, data)
+}
+
+/// Streams a GCM encryption: one CM_AES_GCM_ENCRYPT_UPDATE per entry in
+/// `updates`, then a CM_AES_GCM_ENCRYPT_FINAL carrying `final_chunk`.
+fn mailbox_gcm_encrypt_chunks(
+    model: &mut DefaultHwModel,
+    cmk: &Cmk,
+    aad: &[u8],
+    updates: &[&[u8]],
+    final_chunk: &[u8],
     check_fips_status: u32,
 ) -> ([u8; 12], [u8; 16], Vec<u8>) {
     let mut cm_aes_encrypt_init = CmAesGcmEncryptInitReq {
@@ -1728,16 +1739,16 @@ fn mailbox_gcm_encrypt(
 
     let mut context = resp.context;
 
-    while plaintext.len() > split {
+    for chunk in updates {
+        let split = chunk.len();
         let mut cm_aes_encrypt_update = CmAesGcmEncryptUpdateReq {
             hdr: MailboxReqHeader::default(),
             context,
             plaintext_size: split as u32,
             plaintext: [0; MAX_CMB_DATA_SIZE],
         };
-        cm_aes_encrypt_update.plaintext[..split].copy_from_slice(&plaintext[..split]);
+        cm_aes_encrypt_update.plaintext[..split].copy_from_slice(chunk);
         let mut cm_aes_encrypt_update = MailboxReq::CmAesGcmEncryptUpdate(cm_aes_encrypt_update);
-        plaintext = &plaintext[split..];
         cm_aes_encrypt_update.populate_chksum().unwrap();
 
         let update_resp_bytes = model
@@ -1771,10 +1782,10 @@ fn mailbox_gcm_encrypt(
     let mut cm_aes_encrypt_final = CmAesGcmEncryptFinalReq {
         hdr: MailboxReqHeader::default(),
         context,
-        plaintext_size: plaintext.len() as u32,
+        plaintext_size: final_chunk.len() as u32,
         plaintext: [0; MAX_CMB_DATA_SIZE],
     };
-    cm_aes_encrypt_final.plaintext[..plaintext.len()].copy_from_slice(plaintext);
+    cm_aes_encrypt_final.plaintext[..final_chunk.len()].copy_from_slice(final_chunk);
     let mut cm_aes_encrypt_final = MailboxReq::CmAesGcmEncryptFinal(cm_aes_encrypt_final);
     cm_aes_encrypt_final.populate_chksum().unwrap();
 
@@ -1797,7 +1808,7 @@ fn mailbox_gcm_encrypt(
     };
     assert_eq!(final_resp.hdr.hdr.fips_status, check_fips_status);
     let len = final_resp.hdr.ciphertext_size as usize;
-    assert!(len <= split + AES_BLOCK_SIZE_BYTES);
+    assert!(len <= final_chunk.len() + AES_BLOCK_SIZE_BYTES);
     final_resp.ciphertext[..len]
         .copy_from_slice(&final_resp_bytes[FINAL_HEADER_SIZE..FINAL_HEADER_SIZE + len]);
     ciphertext.extend_from_slice(&final_resp.ciphertext[..final_resp.hdr.ciphertext_size as usize]);
@@ -1932,9 +1943,36 @@ fn mailbox_gcm_decrypt(
     cmk: &Cmk,
     iv: &[u8; 12],
     aad: &[u8],
-    mut ciphertext: &[u8],
+    ciphertext: &[u8],
     tag: &[u8; 16],
     split: usize,
+    check_fips_status: u32,
+) -> (bool, Vec<u8>) {
+    let (updates, final_chunk) = gcm_streaming_chunks(ciphertext, split);
+    mailbox_gcm_decrypt_chunks(
+        model,
+        cmk,
+        iv,
+        aad,
+        &updates,
+        final_chunk,
+        tag,
+        check_fips_status,
+    )
+}
+
+/// Streams a GCM decryption: one CM_AES_GCM_DECRYPT_UPDATE per entry in
+/// `updates`, then a CM_AES_GCM_DECRYPT_FINAL carrying `final_chunk` and
+/// `tag` (which may be truncated, i.e. shorter than 16 bytes).
+#[allow(clippy::too_many_arguments)]
+fn mailbox_gcm_decrypt_chunks(
+    model: &mut DefaultHwModel,
+    cmk: &Cmk,
+    iv: &[u8; 12],
+    aad: &[u8],
+    updates: &[&[u8]],
+    final_chunk: &[u8],
+    tag: &[u8],
     check_fips_status: u32,
 ) -> (bool, Vec<u8>) {
     let mut cm_aes_decrypt_init = CmAesGcmDecryptInitReq {
@@ -1962,16 +2000,16 @@ fn mailbox_gcm_decrypt(
 
     let mut context = resp.context;
 
-    while ciphertext.len() > split {
+    for chunk in updates {
+        let split = chunk.len();
         let mut cm_aes_decrypt_update = CmAesGcmDecryptUpdateReq {
             hdr: MailboxReqHeader::default(),
             context,
             ciphertext_size: split as u32,
             ciphertext: [0; MAX_CMB_DATA_SIZE],
         };
-        cm_aes_decrypt_update.ciphertext[..split].copy_from_slice(&ciphertext[..split]);
+        cm_aes_decrypt_update.ciphertext[..split].copy_from_slice(chunk);
         let mut cm_aes_decrypt_update = MailboxReq::CmAesGcmDecryptUpdate(cm_aes_decrypt_update);
-        ciphertext = &ciphertext[split..];
         cm_aes_decrypt_update.populate_chksum().unwrap();
 
         let update_resp_bytes = model
@@ -2002,15 +2040,18 @@ fn mailbox_gcm_decrypt(
         context = update_resp.hdr.context;
     }
 
+    // Truncated tags are right-padded with zeroes to 16 bytes.
+    let mut padded_tag = [0u8; 16];
+    padded_tag[..tag.len()].copy_from_slice(tag);
     let mut cm_aes_decrypt_final = CmAesGcmDecryptFinalReq {
         hdr: MailboxReqHeader::default(),
         context,
         tag_len: tag.len() as u32,
-        tag: transmute!(*tag),
-        ciphertext_size: ciphertext.len() as u32,
+        tag: transmute!(padded_tag),
+        ciphertext_size: final_chunk.len() as u32,
         ciphertext: [0; MAX_CMB_DATA_SIZE],
     };
-    cm_aes_decrypt_final.ciphertext[..ciphertext.len()].copy_from_slice(ciphertext);
+    cm_aes_decrypt_final.ciphertext[..final_chunk.len()].copy_from_slice(final_chunk);
     let mut cm_aes_decrypt_final = MailboxReq::CmAesGcmDecryptFinal(cm_aes_decrypt_final);
     cm_aes_decrypt_final.populate_chksum().unwrap();
 
@@ -2033,7 +2074,7 @@ fn mailbox_gcm_decrypt(
     };
     assert_eq!(final_resp.hdr.hdr.fips_status, check_fips_status);
     let len = final_resp.hdr.plaintext_size as usize;
-    assert!(len <= split + AES_BLOCK_SIZE_BYTES);
+    assert!(len <= final_chunk.len() + AES_BLOCK_SIZE_BYTES);
     final_resp.plaintext[..len]
         .copy_from_slice(&final_resp_bytes[FINAL_HEADER_SIZE..FINAL_HEADER_SIZE + len]);
     plaintext.extend_from_slice(&final_resp.plaintext[..final_resp.hdr.plaintext_size as usize]);
@@ -5926,6 +5967,181 @@ fn test_gcm_streaming_ghash_tamper_undetected_mailbox() {
     );
     assert_ne!(plaintext[..48], decrypted[..48]);
     assert!(!tag_verified);
+}
+
+/// AAD-only (GMAC-shaped) messages: CM_AES_GCM_*_FINAL with no text after an
+/// INIT that carried AAD. The driver restores the GHASH state and must pass
+/// through the TEXT phase before TAG; RESTORE -> TAG is an illegal hardware
+/// phase transition.
+#[test]
+fn test_aes_gcm_aad_only() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let key = [0x3cu8; 32];
+    let cmk = import_key(&mut model, &key, CmKeyUsage::Aes);
+
+    for aad_len in [1, 15, 16, 17, 64, MAX_CMB_DATA_SIZE] {
+        let aad: Vec<u8> = (0..aad_len).map(|i| (i as u8) ^ 0x5a).collect();
+
+        let (iv, tag, ciphertext) = mailbox_gcm_encrypt_chunks(
+            &mut model,
+            &cmk,
+            &aad,
+            &[],
+            &[],
+            MailboxRespHeader::FIPS_STATUS_APPROVED,
+        );
+        assert!(ciphertext.is_empty());
+        let (ref_tag, _) = rustcrypto_gcm_encrypt(&key, &iv, &aad, &[]);
+        assert_eq!(tag, ref_tag, "tag mismatch (aad_len={aad_len})");
+
+        let (ok, plaintext) = mailbox_gcm_decrypt_chunks(
+            &mut model,
+            &cmk,
+            &iv,
+            &aad,
+            &[],
+            &[],
+            &tag,
+            MailboxRespHeader::FIPS_STATUS_APPROVED,
+        );
+        assert!(ok, "tag should verify (aad_len={aad_len})");
+        assert!(plaintext.is_empty());
+
+        let mut bad_tag = tag;
+        bad_tag[0] ^= 1;
+        let (ok, _) = mailbox_gcm_decrypt_chunks(
+            &mut model,
+            &cmk,
+            &iv,
+            &aad,
+            &[],
+            &[],
+            &bad_tag,
+            MailboxRespHeader::FIPS_STATUS_APPROVED,
+        );
+        assert!(!ok, "corrupted tag must not verify (aad_len={aad_len})");
+    }
+}
+
+/// Block-aligned CM_AES_GCM_*_UPDATE calls followed by an empty FINAL. The
+/// UPDATE consumes every full block, so FINAL restores the GHASH state and
+/// has no text to write before computing the tag.
+#[test]
+fn test_aes_gcm_block_aligned_update_empty_final() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let key = [0xc3u8; 32];
+    let cmk = import_key(&mut model, &key, CmKeyUsage::Aes);
+
+    let aads: [&[u8]; 2] = [&[], &[0x11; 20]];
+    for aad in aads {
+        for pt_len in [16, 32, 64] {
+            let plaintext: Vec<u8> = (0..pt_len).map(|i| (i as u8).wrapping_mul(7)).collect();
+            // Either the whole message in one UPDATE, or one UPDATE per block.
+            for split in [pt_len, AES_BLOCK_SIZE_BYTES] {
+                let updates: Vec<&[u8]> = plaintext.chunks(split).collect();
+
+                let (iv, tag, ciphertext) = mailbox_gcm_encrypt_chunks(
+                    &mut model,
+                    &cmk,
+                    aad,
+                    &updates,
+                    &[],
+                    MailboxRespHeader::FIPS_STATUS_APPROVED,
+                );
+                let (ref_tag, ref_ct) = rustcrypto_gcm_encrypt(&key, &iv, aad, &plaintext);
+                let ctx = format!("aad_len={}, pt_len={pt_len}, split={split}", aad.len());
+                assert_eq!(ciphertext, ref_ct, "ciphertext mismatch ({ctx})");
+                assert_eq!(tag, ref_tag, "tag mismatch ({ctx})");
+
+                let ct_updates: Vec<&[u8]> = ciphertext.chunks(split).collect();
+                let (ok, decrypted) = mailbox_gcm_decrypt_chunks(
+                    &mut model,
+                    &cmk,
+                    &iv,
+                    aad,
+                    &ct_updates,
+                    &[],
+                    &tag,
+                    MailboxRespHeader::FIPS_STATUS_APPROVED,
+                );
+                assert!(ok, "tag should verify ({ctx})");
+                assert_eq!(decrypted, plaintext, "plaintext mismatch ({ctx})");
+
+                let mut bad_tag = tag;
+                bad_tag[15] ^= 0x80;
+                let (ok, _) = mailbox_gcm_decrypt_chunks(
+                    &mut model,
+                    &cmk,
+                    &iv,
+                    aad,
+                    &ct_updates,
+                    &[],
+                    &bad_tag,
+                    MailboxRespHeader::FIPS_STATUS_APPROVED,
+                );
+                assert!(!ok, "corrupted tag must not verify ({ctx})");
+            }
+        }
+    }
+}
+
+/// Truncated tags (12..=16 bytes) are compared against the leading bytes of
+/// the computed tag.
+#[test]
+fn test_aes_gcm_truncated_tag() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    let key = [0x77u8; 32];
+    let cmk = import_key(&mut model, &key, CmKeyUsage::Aes);
+
+    let aad = [0x42u8; 13];
+    let plaintext: Vec<u8> = (0..40u8).collect();
+    let (iv, tag, ciphertext) = mailbox_gcm_encrypt(
+        &mut model,
+        &cmk,
+        &aad,
+        &plaintext,
+        MAX_CMB_DATA_SIZE,
+        MailboxRespHeader::FIPS_STATUS_APPROVED,
+    );
+
+    for tag_len in 12..=16 {
+        let (ok, decrypted) = mailbox_gcm_decrypt_chunks(
+            &mut model,
+            &cmk,
+            &iv,
+            &aad,
+            &[],
+            &ciphertext,
+            &tag[..tag_len],
+            MailboxRespHeader::FIPS_STATUS_APPROVED,
+        );
+        assert!(ok, "truncated tag should verify (tag_len={tag_len})");
+        assert_eq!(decrypted, plaintext);
+
+        // Corrupt the last byte that is actually compared.
+        let mut bad_tag = tag;
+        bad_tag[tag_len - 1] ^= 1;
+        let (ok, _) = mailbox_gcm_decrypt_chunks(
+            &mut model,
+            &cmk,
+            &iv,
+            &aad,
+            &[],
+            &ciphertext,
+            &bad_tag[..tag_len],
+            MailboxRespHeader::FIPS_STATUS_APPROVED,
+        );
+        assert!(
+            !ok,
+            "corrupted truncated tag must not verify (tag_len={tag_len})"
+        );
+    }
 }
 
 /// Exercise streaming AES-GCM with **empty AAD** across a sweep of
