@@ -2091,6 +2091,11 @@ impl CaliptraError {
             0x000E00B9,
             "Runtime Error: SHA DMA range overlaps a protected AXI region"
         ),
+        (
+            RUNTIME_AUTH_MANIFEST_UEID_REQUIRED,
+            0x000E00BA,
+            "Runtime Error: UEID_BOUND_PREAMBLE auth manifest is missing the UEID image metadata entry"
+        ),
         // FMC Errors
         (FMC_GLOBAL_NMI, 0x000F0001, "FMC Error: Global NMI"),
         (
