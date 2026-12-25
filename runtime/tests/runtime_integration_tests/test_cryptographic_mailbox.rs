@@ -2944,6 +2944,108 @@ fn rustcrypto_hmac(hash_algorithm: CmHashAlgorithm, key: &[u8], data: &[u8]) -> 
 type Hkdf384 = Hkdf<Sha384>;
 type Hkdf512 = Hkdf<Sha512>;
 
+fn rustcrypto_hkdf_extract(hash_algorithm: CmHashAlgorithm, ikm: &[u8], salt: &[u8]) -> Vec<u8> {
+    match hash_algorithm {
+        CmHashAlgorithm::Sha384 => Hkdf384::extract(Some(salt), ikm).0.to_vec(),
+        CmHashAlgorithm::Sha512 => Hkdf512::extract(Some(salt), ikm).0.to_vec(),
+        _ => panic!("Invalid hash algorithm"),
+    }
+}
+
+/// The CM_HKDF_EXTRACT PRK is HashLen bytes (RFC 5869) whatever the IKM
+/// length, so it must work as a CM_HMAC key with the same hash.
+fn assert_prk_hmac(
+    model: &mut DefaultHwModel,
+    prk: &Cmk,
+    hash_algorithm: CmHashAlgorithm,
+    expected_prk: &[u8],
+) {
+    let data = b"prk length check";
+    let mut cm_hmac = CmHmacReq {
+        cmk: prk.clone(),
+        hash_algorithm: hash_algorithm.into(),
+        data_size: data.len() as u32,
+        ..Default::default()
+    };
+    cm_hmac.data[..data.len()].copy_from_slice(data);
+    let mut cm_hmac = MailboxReq::CmHmac(cm_hmac);
+    cm_hmac.populate_chksum().unwrap();
+
+    let resp_bytes = model
+        .mailbox_execute(u32::from(CommandId::CM_HMAC), cm_hmac.as_bytes().unwrap())
+        .expect("CM_HMAC with PRK should succeed")
+        .unwrap();
+    const HMAC_HEADER_SIZE: usize = size_of::<MailboxRespHeaderVarSize>();
+    let hdr = MailboxRespHeaderVarSize::read_from_bytes(&resp_bytes[..HMAC_HEADER_SIZE]).unwrap();
+    let len = hdr.data_len as usize;
+    assert_eq!(
+        resp_bytes[HMAC_HEADER_SIZE..HMAC_HEADER_SIZE + len],
+        rustcrypto_hmac(hash_algorithm, expected_prk, data)
+    );
+}
+
+#[test]
+fn test_hkdf_extract_prk_length() {
+    let mut seeded_rng = StdRng::from_seed([2u8; 32]);
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    model.step_until_ready_for_runtime();
+
+    for ikm_len in [48, 64] {
+        for hash_algorithm in [CmHashAlgorithm::Sha384, CmHashAlgorithm::Sha512] {
+            let hash_len = match hash_algorithm {
+                CmHashAlgorithm::Sha384 => 48,
+                CmHashAlgorithm::Sha512 => 64,
+                CmHashAlgorithm::Reserved => panic!(),
+            };
+            let mut ikm = vec![0u8; ikm_len];
+            seeded_rng.fill_bytes(&mut ikm);
+            let mut salt = vec![0u8; hash_len];
+            seeded_rng.fill_bytes(&mut salt);
+            let ikm_cmk = import_key(&mut model, &ikm, CmKeyUsage::Hmac);
+            let salt_cmk = import_key(&mut model, &salt, CmKeyUsage::Hmac);
+
+            let mut cm_hkdf_extract = MailboxReq::CmHkdfExtract(CmHkdfExtractReq {
+                ikm: ikm_cmk,
+                hash_algorithm: hash_algorithm.into(),
+                salt: salt_cmk,
+                ..Default::default()
+            });
+            cm_hkdf_extract.populate_chksum().unwrap();
+            let resp_bytes = model
+                .mailbox_execute(
+                    u32::from(CommandId::CM_HKDF_EXTRACT),
+                    cm_hkdf_extract.as_bytes().unwrap(),
+                )
+                .expect("Should have succeeded")
+                .unwrap();
+            let resp = CmHkdfExtractResp::ref_from_bytes(resp_bytes.as_slice())
+                .expect("Response should be correct size");
+
+            let expected_prk = rustcrypto_hkdf_extract(hash_algorithm, &ikm, &salt);
+            assert_prk_hmac(&mut model, &resp.prk, hash_algorithm, &expected_prk);
+
+            // A 48-byte PRK must not be accepted for HMAC-SHA-512.
+            if hash_algorithm == CmHashAlgorithm::Sha384 {
+                let cm_hmac = CmHmacReq {
+                    cmk: resp.prk.clone(),
+                    hash_algorithm: CmHashAlgorithm::Sha512.into(),
+                    ..Default::default()
+                };
+                let mut cm_hmac = MailboxReq::CmHmac(cm_hmac);
+                cm_hmac.populate_chksum().unwrap();
+                let err = model
+                    .mailbox_execute(u32::from(CommandId::CM_HMAC), cm_hmac.as_bytes().unwrap())
+                    .expect_err("Should have failed");
+                assert_error(
+                    &mut model,
+                    caliptra_drivers::CaliptraError::CMB_HMAC_INVALID_KEY_USAGE_AND_SIZE,
+                    err,
+                );
+            }
+        }
+    }
+}
+
 fn rustcrypto_hkdf(
     hash_algorithm: CmHashAlgorithm,
     ikm: &[u8],
@@ -3160,6 +3262,11 @@ fn test_mlkem_hkdf() {
             resp.hdr.fips_status,
             MailboxRespHeader::FIPS_STATUS_APPROVED
         );
+
+        // The 32-byte ML-KEM shared secret must still give a HashLen PRK.
+        let expected_prk =
+            rustcrypto_hkdf_extract(hash_algorithm, shared_k.as_slice(), &salt[..hash_len]);
+        assert_prk_hmac(&mut model, &resp.prk, hash_algorithm, &expected_prk);
 
         let len = seeded_rng.gen_range(0..MAX_CMB_DATA_SIZE);
         let mut info = vec![0u8; len];
