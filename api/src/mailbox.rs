@@ -3127,20 +3127,12 @@ impl Default for Cmk {
     }
 }
 
-/// Key usage of the raw shared secret output by [`CommandId::CM_ECDH_FINISH`].
-/// SP 800-56A Rev. 3 Section 5.8 only allows a shared secret as input to a KDF,
-/// so only [`CommandId::CM_HKDF_EXTRACT`] accepts it as input key material. It is not a [`CmKeyUsage`]
-/// value, so the key usage checks of all other commands reject it.
+/// Key usage that a mailbox command can request for a CMK.
 ///
 /// # Note
 ///
-/// The value of [`CMK_ECDH_SHARED_SECRET_KEY_USAGE`] is reserved for the internal
-/// ECDH shared secret. It must never be used as a value for a [`CmKeyUsage`].
-///
-/// The **consumer** must match on this specific usage and accept only if the key
-/// material processing adherers to SP 800-56A.
-pub const CMK_ECDH_SHARED_SECRET_KEY_USAGE: u8 = 1 << 7;
-
+/// The value `0x80` is reserved for the internal ECDH shared secret (`CmkUsage` in
+/// `caliptra_common::crypto`). It must never be used as a value for a [`CmKeyUsage`].
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CmKeyUsage {

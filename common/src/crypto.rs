@@ -12,6 +12,7 @@ Abstract:
 
 --*/
 use crate::keyids::KEY_ID_TMP;
+use caliptra_api::mailbox::CmKeyUsage;
 use caliptra_drivers::{
     hpke::kem::{HybridEncapsulationKey, MlKemEncapsulationKey},
     okmutref, okref, AesGcmIv, AesGcmOp, AesKey, Array4x12, CaliptraResult, Ecc384,
@@ -72,6 +73,43 @@ impl UnencryptedCmk {
     #[allow(unused)]
     pub fn key_id(&self) -> u32 {
         self.id[0] as u32 | ((self.id[1] as u32) << 8) | ((self.id[2] as u32) << 16)
+    }
+}
+
+/// Decoded [`UnencryptedCmk::key_usage`]: a usage that mailbox commands can request,
+/// or a usage that only the firmware assigns.
+///
+/// The internal usages are not [`CmKeyUsage`] values, so a mailbox request cannot
+/// select them and commands that decode the key usage as [`CmKeyUsage`] reject them.
+/// A command that accepts an internal usage must match on that variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmkUsage {
+    Public(CmKeyUsage),
+    /// The raw shared secret output by `CM_ECDH_FINISH`. SP 800-56A Rev. 3 Section 5.8
+    /// only allows a shared secret as input to a KDF, so only `CM_HKDF_EXTRACT`
+    /// accepts it as input key material.
+    EcdhSharedSecret,
+}
+
+impl CmkUsage {
+    const ECDH_SHARED_SECRET: u8 = 1 << 7;
+}
+
+impl From<u8> for CmkUsage {
+    fn from(value: u8) -> Self {
+        match value {
+            Self::ECDH_SHARED_SECRET => CmkUsage::EcdhSharedSecret,
+            _ => CmkUsage::Public(CmKeyUsage::from(value as u32)),
+        }
+    }
+}
+
+impl From<CmkUsage> for u8 {
+    fn from(value: CmkUsage) -> Self {
+        match value {
+            CmkUsage::Public(usage) => usage as u32 as u8,
+            CmkUsage::EcdhSharedSecret => CmkUsage::ECDH_SHARED_SECRET,
+        }
     }
 }
 
