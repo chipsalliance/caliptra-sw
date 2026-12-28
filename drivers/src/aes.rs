@@ -42,6 +42,11 @@ const _: () = assert!(AES_BLOCK_SIZE_BYTES == core::mem::size_of::<AesBlock>());
 const _: () = assert!(32 == core::mem::size_of::<AesKeyBlock>());
 
 pub const AES_BLOCK_SIZE_WORDS: usize = AES_BLOCK_SIZE_BYTES / 4;
+/// Minimum AES-GCM tag length accepted for verification (96 bits).
+/// NIST SP 800-38D section 5.2.1.2 permits 96..=128-bit tags for general use.
+pub const AES_GCM_MIN_TAG_SIZE_BYTES: usize = 12;
+/// Maximum (full) AES-GCM tag length (128 bits).
+pub const AES_GCM_MAX_TAG_SIZE_BYTES: usize = AES_BLOCK_SIZE_BYTES;
 const AES_MAX_DATA_SIZE: usize = 1024 * 1024;
 pub const AES_GCM_CONTEXT_SIZE_BYTES: usize = 100;
 pub const AES_CONTEXT_SIZE_BYTES: usize = 128;
@@ -421,13 +426,18 @@ impl Aes {
         plaintext: &mut [u8],
         tag: &[u8],
     ) -> CaliptraResult<(usize, bool)> {
-        if tag.len() > AES_BLOCK_SIZE_BYTES {
+        if !(AES_GCM_MIN_TAG_SIZE_BYTES..=AES_GCM_MAX_TAG_SIZE_BYTES).contains(&tag.len()) {
             Err(CaliptraError::RUNTIME_DRIVER_AES_INVALID_TAG_SIZE)?;
         }
         let (written, computed_tag) =
             self.aes_256_gcm_final(context, ciphertext, plaintext, AesOperation::Decrypt)?;
 
-        let computed_tag = computed_tag.as_bytes();
+        // A truncated tag is compared against the leading tag.len() bytes of
+        // the computed tag (NIST SP 800-38D section 5.2.1.2).
+        let computed_tag = computed_tag
+            .as_bytes()
+            .get(..tag.len())
+            .ok_or(CaliptraError::RUNTIME_DRIVER_AES_INVALID_TAG_SIZE)?;
         let tag_matches = constant_time_eq(tag, computed_tag);
         Ok((written, tag_matches))
     }
@@ -447,7 +457,7 @@ impl Aes {
             Err(CaliptraError::RUNTIME_DRIVER_AES_INVALID_SLICE)?;
         }
 
-        self.restore(
+        let restored = self.restore(
             AesKey::Array(&context.key),
             &context.iv,
             context.aad_len,
@@ -504,6 +514,12 @@ impl Aes {
             written += input.len();
         }
 
+        // RESTORE cannot transition directly to TAG. If nothing was written
+        // after a restore, enter TEXT without submitting data.
+        if restored && written == 0 {
+            self.gcm_set_text(AES_BLOCK_SIZE_BYTES as u32);
+        }
+
         // Compute and return the tag
         let tag = self.compute_tag(context.aad_len as usize, len)?;
         Ok((written, tag))
@@ -526,6 +542,7 @@ impl Aes {
     }
 
     /// Restores the GHASH state.
+    /// Returns whether `GcmPhase::Restore` was issued to the hardware.
     fn restore(
         &mut self,
         key: AesKey,
@@ -534,7 +551,7 @@ impl Aes {
         len: u32,
         ghash_state: AesBlock,
         op: AesOperation,
-    ) -> CaliptraResult<()> {
+    ) -> CaliptraResult<bool> {
         // No zerocopy since we can't guarantee that the
         // byte array is aligned to 4-byte boundaries.
         let iv = [
@@ -595,7 +612,7 @@ impl Aes {
             // been processed by the hardware. Issuing GcmPhase::Restore with a
             // zero GHASH state corrupts subsequent tag computation.
             if aad_len == 0 && (len as usize) < AES_BLOCK_SIZE_BYTES {
-                return Ok(());
+                return Ok(false);
             }
 
             // Restore the GHASH state to data_in registers, which will load the state into the
@@ -612,7 +629,7 @@ impl Aes {
                 aes.iv().at(i).write(|_| ivi);
             }
             wait_for_idle(&aes);
-            Ok::<(), CaliptraError>(())
+            Ok::<bool, CaliptraError>(true)
         })
     }
 

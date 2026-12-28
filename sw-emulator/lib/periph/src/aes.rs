@@ -16,6 +16,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use tock_registers::interfaces::{Readable, Writeable};
 use tock_registers::register_bitfields;
+use tock_registers::registers::InMemoryRegister;
 
 register_bitfields! [
     u32,
@@ -220,6 +221,21 @@ impl AesRegs {
             Err(BusError::StoreAccessFault)?
         }
 
+        // Model the hardware phase-transition rules: an illegal transition is
+        // silently dropped and the current phase is kept.
+        // num_valid_bytes is a separate field and is still updated.
+        let requested = InMemoryRegister::<u32, GcmCtrl::Register>::new(val)
+            .read_as_enum(GcmCtrl::PHASE)
+            .unwrap_or(GcmCtrl::PHASE::Value::INIT);
+        let current = self.gcm_phase();
+        if !Self::gcm_phase_transition_allowed(current, requested) {
+            let phase_mask = GcmCtrl::PHASE.mask << GcmCtrl::PHASE.shift;
+            self.ctrl_gcm_shadowed
+                .reg
+                .set((val & !phase_mask) | (current as u32) << GcmCtrl::PHASE.shift);
+            return Ok(());
+        }
+
         self.ctrl_gcm_shadowed.reg.set(val);
 
         match self.gcm_phase() {
@@ -244,6 +260,26 @@ impl AesRegs {
             GcmCtrl::PHASE::Value::TAG => {}
         }
         Ok(())
+    }
+
+    /// Allowed GCM phase transitions, mirroring `aes_ctrl_gcm_reg_shadowed.sv`.
+    /// (The RTL additionally gates INIT -> * on `init_done` and AAD/TEXT -> SAVE
+    /// on `!first_block`, which are not modeled here.)
+    fn gcm_phase_transition_allowed(
+        current: GcmCtrl::PHASE::Value,
+        requested: GcmCtrl::PHASE::Value,
+    ) -> bool {
+        use GcmCtrl::PHASE::Value::*;
+        if current == requested {
+            return true;
+        }
+        match current {
+            INIT => matches!(requested, RESTORE | AAD | TEXT | TAG),
+            RESTORE => matches!(requested, INIT | AAD | TEXT),
+            AAD => matches!(requested, INIT | TEXT | SAVE | TAG),
+            TEXT => matches!(requested, INIT | SAVE | TAG),
+            SAVE | TAG => requested == INIT,
+        }
     }
 
     fn gcm_phase(&self) -> GcmCtrl::PHASE::Value {

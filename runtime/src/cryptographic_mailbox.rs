@@ -56,7 +56,8 @@ use caliptra_drivers::{
     LEArray4x3, LEArray4x392, LEArray4x4, LEArray4x8, MlKem1024, MlKem1024Message,
     MlKem1024MessageSource, MlKem1024Seed, MlKem1024Seeds, MlKem1024SharedKey,
     MlKem1024SharedKeyOut, Mldsa87Result, Mldsa87Seed, PersistentDataAccessor, Sha2_512_384, Trng,
-    AES_BLOCK_SIZE_BYTES, AES_CONTEXT_SIZE_BYTES, AES_GCM_CONTEXT_SIZE_BYTES, MAX_SEED_WORDS,
+    AES_BLOCK_SIZE_BYTES, AES_CONTEXT_SIZE_BYTES, AES_GCM_CONTEXT_SIZE_BYTES,
+    AES_GCM_MAX_TAG_SIZE_BYTES, AES_GCM_MIN_TAG_SIZE_BYTES, MAX_SEED_WORDS,
 };
 use caliptra_error::CaliptraError;
 use caliptra_image_types::{
@@ -1828,12 +1829,16 @@ impl Commands {
         if cmd.ciphertext_size as usize > MAX_CMB_DATA_SIZE {
             Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
         }
-        if cmd.tag_len as usize > 16 || (cmd.tag_len as usize) < 8 {
+        if !(AES_GCM_MIN_TAG_SIZE_BYTES..=AES_GCM_MAX_TAG_SIZE_BYTES)
+            .contains(&(cmd.tag_len as usize))
+        {
             Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
         }
 
         let tag_arr: [u8; 16] = transmute!(cmd.tag);
-        let tag = &tag_arr[..cmd.tag_len as usize];
+        let tag = tag_arr
+            .get(..cmd.tag_len as usize)
+            .ok_or(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS)?;
         let ciphertext = &cmd.ciphertext[..cmd.ciphertext_size as usize];
 
         let encrypted_context = EncryptedAesGcmContext::ref_from_bytes(&cmd.context[..])
