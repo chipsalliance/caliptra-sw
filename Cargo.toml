@@ -274,3 +274,6 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.caliptra-drivers]
 opt-level = 3
+# The emulator's crypto peripherals spend most of their time in dependencies.
+[profile.test.package."*"]
+opt-level = 3
