@@ -160,6 +160,19 @@ pub struct KeyVaultSnapshot {
 }
 
 impl KeyVault {
+    /// The number of clock cycles an engine takes to read `words` words from the
+    /// vault, from the write to its read control register until its status
+    /// register shows VALID.
+    pub(crate) const fn read_ticks(words: usize) -> u64 {
+        words as u64 + 4
+    }
+
+    /// The number of clock cycles an engine takes to write `words` words to the
+    /// vault after its operation completes.
+    pub(crate) const fn write_ticks(words: usize) -> u64 {
+        words as u64 + 1
+    }
+
     pub const PCR_SIZE: usize = 48;
     pub const KEY_COUNT: u32 = 24;
     pub const KEY_SIZE: usize = 64;

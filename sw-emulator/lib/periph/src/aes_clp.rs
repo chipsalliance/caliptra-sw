@@ -1,6 +1,6 @@
 // Licensed under the Apache-2.0 license
 
-use crate::hmac::{KeyReadControl, KeyReadStatus, TagWriteControl, TagWriteStatus, KEY_RW_TICKS};
+use crate::hmac::{KeyReadControl, KeyReadStatus, TagWriteControl, TagWriteStatus};
 use crate::{KeyUsage, KeyVault};
 use caliptra_emu_bus::{
     ActionHandle, BusError, Clock, Event, ReadOnlyRegister, ReadWriteRegister, Timer,
@@ -13,6 +13,10 @@ use std::sync::mpsc;
 use tock_registers::interfaces::{ReadWriteable, Readable};
 use tock_registers::registers::InMemoryRegister;
 use zerocopy::IntoBytes;
+
+/// The number of clock cycles to write the 64 bytes of a released key to the key
+/// vault.
+const KEY_WRITE_TICKS: u64 = KeyVault::write_ticks(16);
 
 #[derive(Debug, PartialEq)]
 pub enum AesKeyReleaseState {
@@ -170,7 +174,8 @@ impl AesClp {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_key_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_key_read_complete_action =
+                Some(self.timer.schedule_poll_in(KeyVault::read_ticks(8)));
         }
 
         Ok(())
@@ -239,7 +244,7 @@ impl AesClp {
 
             let mut key_op = self.key_destination.borrow_mut();
             key_op.state = AesKeyReleaseState::Armed;
-            self.op_key_write_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_key_write_complete_action = Some(self.timer.schedule_poll_in(KEY_WRITE_TICKS));
         }
 
         Ok(())
@@ -257,8 +262,7 @@ impl AesClp {
         // Schedule another poll.
         let mut key_op = self.key_destination.borrow_mut();
         if key_op.state != AesKeyReleaseState::Complete {
-            self.op_key_write_complete_action =
-                Some(self.timer.schedule_poll_in(KEY_RW_TICKS * 10000));
+            self.op_key_write_complete_action = Some(self.timer.schedule_poll_in(KEY_WRITE_TICKS));
             return;
         };
 
@@ -433,7 +437,7 @@ mod tests {
 
         // 4. Step clock to let AesClp write to KeyVault
         // AesClp checks for completion in poll()
-        clock.increment_and_process_timer_actions(KEY_RW_TICKS + 10, &mut aes_clp);
+        clock.increment_and_process_timer_actions(KEY_WRITE_TICKS + 10, &mut aes_clp);
 
         // 5. Verify KeyVault content
         let mut key_usage = KeyUsage::default();
