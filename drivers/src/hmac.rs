@@ -15,12 +15,12 @@ Abstract:
 use crate::kv_access::{KvAccess, KvAccessErr};
 use crate::{
     array::Array4x32, wait, Array4x12, Array4x16, CaliptraError, CaliptraResult, KeyReadArgs,
-    KeyWriteArgs, Trng,
+    KeyWriteArgs, SocIfc, Trng,
 };
 
 #[cfg(feature = "cfi")]
 use caliptra_cfi_derive::cfi_impl_fn;
-use caliptra_registers::hmac::HmacReg;
+use caliptra_registers::{hmac::HmacReg, soc_ifc::SocIfcReg};
 
 const HMAC_BLOCK_SIZE_BYTES: usize = 128;
 const HMAC_BLOCK_LEN_OFFSET: usize = 112;
@@ -346,6 +346,39 @@ impl Hmac {
     pub unsafe fn zeroize() {
         let mut hmac = HmacReg::new();
         Self::zeroize_regs(&mut hmac);
+    }
+
+    /// Zeroize the hardware registers, then wait until the engine and its
+    /// key vault read and write interfaces are idle again.
+    ///
+    /// Return a boolean where a `false` indicates that a fatal hardware error
+    /// was raised.
+    ///
+    /// # Safety
+    ///
+    /// The caller must be certain that the results of any pending cryptographic
+    /// operations will not be used after this function is called.
+    ///
+    /// This function is safe to call from a trap handler.
+    pub unsafe fn zeroize_and_wait() -> bool {
+        let soc_ifc = SocIfc::new(SocIfcReg::new());
+        if soc_ifc.unmasked_hw_fatal() {
+            return false;
+        }
+
+        Self::zeroize();
+
+        let hmac = HmacReg::new();
+        let hmac = hmac.regs();
+        wait::until(|| {
+            soc_ifc.unmasked_hw_fatal()
+                || (hmac.hmac512_status().read().ready()
+                    && hmac.hmac512_kv_rd_key_status().read().ready()
+                    && hmac.hmac512_kv_rd_block_status().read().ready()
+                    && hmac.hmac512_kv_wr_status().read().ready())
+        });
+
+        !soc_ifc.unmasked_hw_fatal()
     }
 
     ///

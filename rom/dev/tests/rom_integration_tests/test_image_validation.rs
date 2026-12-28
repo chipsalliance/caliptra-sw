@@ -411,6 +411,64 @@ fn test_preamble_zero_vendor_pubkey_info_digest() {
     }
 }
 
+#[cfg(feature = "verilator")]
+#[test]
+fn test_fwld_rejection_does_not_raise_crypto_error() {
+    let lifecycle = DeviceLifecycle::Production;
+    let pqc_key_type = FwVerificationPqcKeyType::MLDSA;
+    let rom = caliptra_builder::build_firmware_rom(&caliptra_builder::firmware::ROM).unwrap();
+    let image_bundle = helpers::build_image_bundle(ImageOptions {
+        pqc_key_type,
+        ..Default::default()
+    });
+    let fuses = Fuses {
+        life_cycle: lifecycle,
+        vendor_pk_hash: [0; 12],
+        fuse_pqc_key_type: pqc_key_type as u32,
+        ..Default::default()
+    };
+    let mut security_state = SecurityState::from(lifecycle as u32);
+    security_state.set_debug_locked(fuses.debug_locked);
+    let mut hw = caliptra_hw_model::new(
+        InitParams {
+            rom: &rom,
+            fuses,
+            security_state,
+            random_sram_puf: false,
+            ..Default::default()
+        },
+        BootParams::default(),
+    )
+    .unwrap();
+    hw.step_until_or_timeout("ROM ready for FWLD", 30_000_000, |model| {
+        model.ready_for_fw()
+    });
+    assert_eq!(u32::from(hw.soc_ifc().cptra_hw_error_fatal().read()), 0);
+
+    let error = CaliptraError::IMAGE_VERIFIER_ERR_VENDOR_PUB_KEY_DIGEST_INVALID;
+    helpers::assert_fatal_fw_load(
+        &mut hw,
+        pqc_key_type,
+        &image_bundle.to_bytes().unwrap(),
+        error,
+    );
+
+    let soc_ifc = hw.soc_ifc();
+    assert_eq!(soc_ifc.cptra_fw_error_fatal().read(), u32::from(error));
+    assert_eq!(soc_ifc.cptra_fw_error_non_fatal().read(), u32::from(error));
+    assert_eq!(
+        soc_ifc.cptra_boot_status().read(),
+        u32::from(FwProcessorManifestLoadComplete),
+    );
+    assert!(!hw.boot_complete());
+    let hw_error = hw.soc_ifc().cptra_hw_error_fatal().read();
+    assert!(
+        !hw_error.crypto_err(),
+        "FWLD rejection cleanup raised crypto_err (hardware fatal status {:#010x})",
+        u32::from(hw_error),
+    );
+}
+
 #[test]
 fn test_preamble_vendor_pubkey_info_digest_mismatch() {
     for life_cycle in helpers::LIFECYCLES_PROVISIONED.iter() {

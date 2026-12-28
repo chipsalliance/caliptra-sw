@@ -759,6 +759,12 @@ impl SocIfc {
     pub fn get_clock_period(&self) -> u32 {
         self.soc_ifc.regs().cptra_timer_config().read()
     }
+
+    pub fn unmasked_hw_fatal(&self) -> bool {
+        let status = u32::from(self.soc_ifc.regs().cptra_hw_error_fatal().read());
+        status != 0
+            && status & !u32::from(self.soc_ifc.regs().internal_hw_error_fatal_mask().read()) != 0
+    }
 }
 
 bitfield::bitfield! {
