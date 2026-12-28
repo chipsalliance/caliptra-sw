@@ -21,6 +21,7 @@ use caliptra_drivers::{
     Mldsa87Signature, PersistentData, Sha2_512_384, Trng,
 };
 use caliptra_error::CaliptraError;
+use ufmt::derive::uDebug;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -57,22 +58,50 @@ pub enum PubKey<'a> {
 pub const CMK_MAX_KEY_SIZE_BITS: usize = 512;
 pub const UNENCRYPTED_CMK_SIZE_BYTES: usize = 80;
 
+/// 24-bit CMK key id, stored in little-endian byte order.
+///
+/// Keys whose usage is not tracked have the default id 0.
+#[repr(transparent)]
+#[derive(
+    uDebug,
+    Debug,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    FromBytes,
+    Immutable,
+    IntoBytes,
+    KnownLayout,
+    Zeroize,
+)]
+pub struct CmkId(pub [u8; 3]);
+
+impl From<u32> for CmkId {
+    /// Keeps the low 24 bits of `value` and discards the rest.
+    fn from(value: u32) -> Self {
+        let [b0, b1, b2, _] = value.to_le_bytes();
+        Self([b0, b1, b2])
+    }
+}
+
+impl From<CmkId> for u32 {
+    fn from(value: CmkId) -> u32 {
+        let [b0, b1, b2] = value.0;
+        u32::from_le_bytes([b0, b1, b2, 0])
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, FromBytes, Immutable, IntoBytes, KnownLayout, Zeroize, ZeroizeOnDrop)]
 pub struct UnencryptedCmk {
     pub version: u16,
     pub length: u16,
     pub key_usage: u8,
-    pub id: [u8; 3],
+    pub id: CmkId,
     pub usage_counter: u64,
     pub key_material: [u8; CMK_MAX_KEY_SIZE_BITS / 8],
-}
-
-impl UnencryptedCmk {
-    #[allow(unused)]
-    pub fn key_id(&self) -> u32 {
-        self.id[0] as u32 | ((self.id[1] as u32) << 8) | ((self.id[2] as u32) << 16)
-    }
 }
 
 #[repr(C)]
