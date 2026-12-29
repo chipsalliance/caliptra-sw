@@ -284,7 +284,7 @@ fn test_fw_info() {
             },
         )
         .unwrap();
-        model.step_until(|m| m.soc_ifc().cptra_flow_status().read().ready_for_runtime());
+        model.step_until_ready_for_runtime();
 
         let rom_info = find_rom_info(&rom).unwrap();
 

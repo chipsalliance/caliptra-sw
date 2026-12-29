@@ -1031,50 +1031,6 @@ impl<'a> DmaRecovery<'a> {
         Ok(())
     }
 
-    // TODO: remove this when the FPGA can do fixed burst transfers
-    #[cfg(any(feature = "fpga_realtime", feature = "fpga_subsystem"))]
-    fn exec_dma_read(&self, read_transaction: DmaReadTransaction) -> CaliptraResult<()> {
-        // Flush DMA before doing anything
-        self.dma.flush();
-
-        for i in (0..read_transaction.length).step_by(4) {
-            // if this is an I3C transfer, wait for payload available
-            if matches!(
-                read_transaction.block_mode,
-                BlockMode::RecoveryIndirectFifoData
-            ) {
-                while !self.dma.payload_available() {}
-            }
-
-            // translate to single dword transfer
-            match read_transaction.target {
-                DmaReadTarget::AxiWr(addr, fixed) => {
-                    let word = self.dma.read_dword(
-                        read_transaction.read_addr
-                            + if read_transaction.fixed_addr { 0 } else { i },
-                    );
-                    self.dma.write_dword(addr + if fixed { 0 } else { i }, word);
-                }
-                DmaReadTarget::Mbox(offset) => {
-                    let rd_tx = DmaReadTransaction {
-                        read_addr: read_transaction.read_addr
-                            + if read_transaction.fixed_addr { 0 } else { i },
-                        fixed_addr: false,
-                        length: 4,
-                        target: DmaReadTarget::Mbox(offset + i as u32),
-                        block_mode: BlockMode::Other, // since this is a single dword transfer, we need to set the block size to 0 explicitly
-                    };
-                    self.dma.flush();
-                    self.dma.setup_dma_read(rd_tx);
-                    self.dma.wait_for_dma_complete();
-                }
-                _ => Err(CaliptraError::DRIVER_DMA_TRANSACTION_ERROR)?,
-            };
-        }
-        Ok(())
-    }
-
-    #[cfg(not(any(feature = "fpga_realtime", feature = "fpga_subsystem")))]
     fn exec_dma_read(&self, read_transaction: DmaReadTransaction) -> CaliptraResult<()> {
         self.dma.flush();
         self.dma.setup_dma_read(read_transaction);
