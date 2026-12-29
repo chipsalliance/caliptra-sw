@@ -39,9 +39,6 @@ const ECC384_NONCE_SIZE: usize = 48;
 /// The number of CPU clock cycles it takes to perform ECC operation
 const ECC384_OP_TICKS: u64 = 1000;
 
-/// The number of CPU clock cycles read and write keys from key vault
-const KEY_RW_TICKS: u64 = 100;
-
 register_bitfields! [
     u32,
 
@@ -380,7 +377,10 @@ impl AsymEcc384 {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_key_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_key_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(ECC384_COORD_SIZE / 4)),
+            );
         }
 
         Ok(())
@@ -421,7 +421,10 @@ impl AsymEcc384 {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_seed_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_seed_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(ECC384_COORD_SIZE / 4)),
+            );
         }
 
         Ok(())
@@ -668,7 +671,10 @@ impl AsymEcc384 {
                     + KeyWriteStatus::ERROR::CLEAR,
             );
 
-            self.op_key_write_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_key_write_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::write_ticks(ECC384_COORD_SIZE / 4)),
+            );
         } else {
             // Make the private key available to the uC
             self.priv_key_out = self.priv_key_in;
@@ -773,7 +779,10 @@ impl AsymEcc384 {
             );
             self.priv_key_in = words_from_bytes_le(&shared_key);
             self.priv_key_in_set_internally = true;
-            self.op_key_write_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_key_write_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::write_ticks(ECC384_COORD_SIZE / 4)),
+            );
         } else if self.priv_key_in_set_internally {
             // If key read is enabled, store in priv_key_in but don't schedule write operation
             self.priv_key_in = words_from_bytes_le(&shared_key);

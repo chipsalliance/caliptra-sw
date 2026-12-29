@@ -106,13 +106,14 @@ const HMAC_BLOCK_SIZE: usize = 128; // SHA-384/512 block size is 128 bytes
 const HMAC_TAG_SIZE_512: usize = 64; // SHA512 produces 64-byte tags
 
 /// The number of CPU clock cycles it takes to perform initialization action.
-const INIT_TICKS: u64 = 1000;
+const INIT_TICKS: u64 = 279;
 
 /// The number of CPU clock cycles it takes to perform the hash update action.
-const UPDATE_TICKS: u64 = 1000;
+const UPDATE_TICKS: u64 = 95;
 
-/// The number of CPU clock cycles read and write keys from key vault
-pub const KEY_RW_TICKS: u64 = 100;
+/// The number of CPU clock cycles that LAST adds to either action, to make the
+/// tag from the inner digest.
+const LAST_TICKS: u64 = 185;
 
 /// LSFR Seed Size.
 const HMAC_LFSR_SEED_SIZE: usize = 24;
@@ -370,6 +371,7 @@ impl HmacSha {
 
         if self.control.reg.is_set(Control::INIT) || self.control.reg.is_set(Control::NEXT) {
             self.last_block = self.control.reg.is_set(Control::LAST);
+            let last_ticks = if self.last_block { LAST_TICKS } else { 0 };
             // Reset the Ready and Valid status bits
             self.status
                 .reg
@@ -410,7 +412,8 @@ impl HmacSha {
                 }
 
                 // Schedule a future call to poll() complete the operation.
-                self.op_complete_action = Some(self.timer.schedule_poll_in(INIT_TICKS));
+                self.op_complete_action =
+                    Some(self.timer.schedule_poll_in(INIT_TICKS + last_ticks));
             } else if self.control.reg.is_set(Control::NEXT) {
                 // OPAD uses the live key registers, including reloaded KV material.
                 if mode512 {
@@ -426,7 +429,8 @@ impl HmacSha {
                 self.hmac.update(&bytes_from_words_le(&self.block));
 
                 // Schedule a future call to poll() complete the operation.
-                self.op_complete_action = Some(self.timer.schedule_poll_in(UPDATE_TICKS));
+                self.op_complete_action =
+                    Some(self.timer.schedule_poll_in(UPDATE_TICKS + last_ticks));
             }
         }
 
@@ -473,7 +477,11 @@ impl HmacSha {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_key_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            // This is the time for the longest key.
+            self.op_key_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(HMAC_KEY_SIZE_DWORD_512)),
+            );
         }
 
         Ok(())
@@ -514,7 +522,10 @@ impl HmacSha {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_block_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_block_read_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::read_ticks(HMAC_BLOCK_SIZE / 4)),
+            );
         }
 
         Ok(())
@@ -627,7 +638,10 @@ impl HmacSha {
                     + TagWriteStatus::ERROR::CLEAR,
             );
 
-            self.op_tag_write_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_tag_write_complete_action = Some(
+                self.timer
+                    .schedule_poll_in(KeyVault::write_ticks(self.key_len())),
+            );
             self.tag_write_ctrl
                 .reg
                 .modify(TagWriteControl::KEY_WRITE_EN::CLEAR);
@@ -937,7 +951,7 @@ mod tests {
                 (Control::INIT::SET + Control::LAST::SET + mode).value,
             )
             .unwrap();
-            clock.increment_and_process_timer_actions(INIT_TICKS, &mut hmac);
+            clock.increment_and_process_timer_actions(INIT_TICKS + LAST_TICKS, &mut hmac);
             assert_eq!(read_tag_bytes(&mut hmac, key_len), expected);
         }
     }
@@ -969,7 +983,7 @@ mod tests {
                         Control::LAST.val(u32::from((index + 1) * HMAC_BLOCK_SIZE == padded.len()));
                     hmac.write(RvSize::Word, OFFSET_CONTROL, (command + last + mode).value)
                         .unwrap();
-                    clock.increment_and_process_timer_actions(INIT_TICKS, &mut hmac);
+                    clock.increment_and_process_timer_actions(INIT_TICKS + LAST_TICKS, &mut hmac);
                     assert_eq!(hmac.read(RvSize::Word, OFFSET_STATUS).unwrap(), 3);
                 }
                 let expected = if mode512 {
@@ -1007,7 +1021,7 @@ mod tests {
             (Control::NEXT::SET + Control::LAST::SET).value,
         )
         .unwrap();
-        clock.increment_and_process_timer_actions(UPDATE_TICKS, &mut hmac);
+        clock.increment_and_process_timer_actions(UPDATE_TICKS + LAST_TICKS, &mut hmac);
 
         let mut ipad = [0x36; HMAC_BLOCK_SIZE];
         let mut opad = [0x5c; HMAC_BLOCK_SIZE];
@@ -1050,7 +1064,7 @@ mod tests {
         .unwrap();
         hmac.write(RvSize::Word, OFFSET_CONTROL, Control::NEXT::SET.value)
             .unwrap();
-        clock.increment_and_process_timer_actions(INIT_TICKS, &mut hmac);
+        clock.increment_and_process_timer_actions(INIT_TICKS + LAST_TICKS, &mut hmac);
         assert_eq!(
             read_tag_bytes(&mut hmac, 48),
             reference_hmac::<Sha384>(&key, data)
@@ -1073,7 +1087,8 @@ mod tests {
         write_be_words(&mut hmac, OFFSET_BLOCK, &padded[..HMAC_BLOCK_SIZE]);
         hmac.write(RvSize::Word, OFFSET_CONTROL, Control::INIT::SET.value)
             .unwrap();
-        clock.increment_and_process_timer_actions(INIT_TICKS + KEY_RW_TICKS, &mut hmac);
+        clock
+            .increment_and_process_timer_actions(INIT_TICKS + KeyVault::write_ticks(12), &mut hmac);
         assert_eq!(&vault.read_key(4, usage).unwrap()[..48], &sentinel);
         assert_eq!(hmac.read(RvSize::Word, OFFSET_TAG_STATUS).unwrap(), 1);
 
@@ -1090,10 +1105,10 @@ mod tests {
             (Control::NEXT::SET + Control::LAST::SET).value,
         )
         .unwrap();
-        clock.increment_and_process_timer_actions(UPDATE_TICKS, &mut hmac);
+        clock.increment_and_process_timer_actions(UPDATE_TICKS + LAST_TICKS, &mut hmac);
         assert_eq!(hmac.read(RvSize::Word, OFFSET_TAG_STATUS).unwrap(), 0);
         assert_eq!(hmac.read(RvSize::Word, OFFSET_TAG_CONTROL).unwrap() & 1, 0);
-        clock.increment_and_process_timer_actions(KEY_RW_TICKS, &mut hmac);
+        clock.increment_and_process_timer_actions(KeyVault::write_ticks(12), &mut hmac);
         let mut actual = vault.read_key(4, usage).unwrap()[..48].to_vec();
         actual.to_little_endian();
         assert_eq!(actual, reference_hmac::<Sha384>(&key, &data));
@@ -1108,7 +1123,10 @@ mod tests {
         .unwrap();
         hmac.write(RvSize::Word, OFFSET_CONTROL, Control::ZEROIZE::SET.value)
             .unwrap();
-        clock.increment_and_process_timer_actions(INIT_TICKS + KEY_RW_TICKS, &mut hmac);
+        clock.increment_and_process_timer_actions(
+            INIT_TICKS + LAST_TICKS + KeyVault::write_ticks(12),
+            &mut hmac,
+        );
         assert_eq!(hmac.read(RvSize::Word, OFFSET_STATUS).unwrap(), 1);
         assert_eq!(hmac.read(RvSize::Word, OFFSET_TAG_CONTROL).unwrap() & 1, 0);
         assert_eq!(read_tag_bytes(&mut hmac, 48), vec![0; 48]);
