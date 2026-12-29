@@ -35,6 +35,10 @@ const NOTIF_CPTRA_MCU_RESET_REQ_STS_MASK: u32 = 0x2;
 const RESET_STATUS_R_OFFSET: u32 = 0x3c;
 const RESET_STATUS_MCU_RESET_MASK: u32 = 0x2;
 const MAX_EXEC_GO_BIT_INDEX: u8 = 127;
+/// FW_EXEC_CTRL bit that releases MCU from reset. This is wired to MCI in
+/// Caliptra SS (`cptra_ss_cptra_generic_fw_exec_ctrl_2_mcu_o`), so the MCU
+/// image must use it and no other image may.
+const MCU_EXEC_GO_BIT: u8 = 2;
 
 pub struct ActivateFirmwareCmd;
 impl ActivateFirmwareCmd {
@@ -137,6 +141,11 @@ impl ActivateFirmwareCmd {
             if exec_bit == 0 || exec_bit == 1 || exec_bit > MAX_EXEC_GO_BIT_INDEX {
                 return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
             }
+            // activate_fw() identifies the MCU image by its go bit, so the
+            // fw_id and go bit must agree.
+            if (fw_id == ActivateFirmwareReq::MCU_IMAGE_ID) != (exec_bit == MCU_EXEC_GO_BIT) {
+                return Err(CaliptraError::RUNTIME_MAILBOX_INVALID_PARAMS);
+            }
             Self::set_bit(&mut images_to_activate_bitmap, exec_bit as usize);
         }
 
@@ -170,8 +179,7 @@ impl ActivateFirmwareCmd {
 
         let mut temp_bitmap: [u32; 4] = [0; 4];
 
-        let mcu_activate_requested =
-            Self::is_bit_set(activate_bitmap, ActivateFirmwareReq::MCU_IMAGE_ID as usize);
+        let mcu_activate_requested = Self::is_bit_set(activate_bitmap, MCU_EXEC_GO_BIT as usize);
 
         // INITIAL_ACTIVATE is the first-boot path after encrypted firmware:
         // MCU ROM has already loaded firmware into MCU SRAM via
@@ -196,7 +204,7 @@ impl ActivateFirmwareCmd {
             if drivers.persistent_data.get().rom.boot_mode != BootMode::EncryptedFirmware {
                 return Err(());
             }
-            if Self::is_bit_set(&go_bitmap, ActivateFirmwareReq::MCU_IMAGE_ID as usize) {
+            if Self::is_bit_set(&go_bitmap, MCU_EXEC_GO_BIT as usize) {
                 return Err(());
             }
         }

@@ -1057,6 +1057,70 @@ fn test_dbg_unlock_prod_wrong_cmd() {
 
 #[test]
 #[cfg(not(feature = "fpga_realtime"))]
+fn test_dbg_unlock_prod_wrong_token_cmd() {
+    let security_state = *SecurityState::default()
+        .set_debug_locked(true)
+        .set_device_lifecycle(DeviceLifecycle::Production);
+
+    let dbg_manuf_service = *DbgManufServiceRegReq::default().set_prod_dbg_unlock_req(true);
+
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
+        feature = "fpga_subsystem"
+    )))
+    .unwrap();
+
+    let mut hw = caliptra_hw_model::new(
+        caliptra_hw_model::InitParams {
+            rom: &rom,
+            security_state,
+            dbg_manuf_service,
+            prod_dbg_unlock_keypairs: vec![(&[0; 96], &[0; 2592])],
+            debug_intent: true,
+            subsystem_mode: true,
+            ..Default::default()
+        },
+        caliptra_hw_model::BootParams::default(),
+    )
+    .unwrap();
+
+    let unlock_level = 1u8;
+
+    let request = ProductionAuthDebugUnlockReq {
+        length: {
+            let req_len = size_of::<ProductionAuthDebugUnlockReq>() - size_of::<MailboxReqHeader>();
+            (req_len / size_of::<u32>()) as u32
+        },
+        unlock_level,
+        ..Default::default()
+    };
+    let checksum = caliptra_common::checksum::calc_checksum(
+        u32::from(CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_REQ),
+        &request.as_bytes()[4..],
+    );
+    let request = ProductionAuthDebugUnlockReq {
+        hdr: MailboxReqHeader { chksum: checksum },
+        ..request
+    };
+    hw.mailbox_execute(
+        CommandId::PRODUCTION_AUTH_DEBUG_UNLOCK_REQ.into(),
+        request.as_bytes(),
+    )
+    .unwrap()
+    .unwrap();
+
+    // Send the token with an unexpected command ID. ROM must fail the
+    // command rather than waiting forever for the mailbox to go idle.
+    let token = ProductionAuthDebugUnlockToken::default();
+    assert_eq!(
+        hw.mailbox_execute(0, token.as_bytes()),
+        Err(ModelError::MailboxCmdFailed(
+            CaliptraError::SS_DBG_UNLOCK_PROD_INVALID_TOKEN_MBOX_CMD.into()
+        ))
+    );
+}
+
+#[test]
+#[cfg(not(feature = "fpga_realtime"))]
 fn test_dbg_unlock_prod_unlock_levels_success() {
     for unlock_level in 1..=8 {
         println!("unlock_level: {}", unlock_level);
