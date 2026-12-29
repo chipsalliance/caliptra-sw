@@ -25,6 +25,7 @@ bit-vec.workspace = true
 caliptra-api-types.workspace = true
 caliptra-emu-bus.workspace = true
 caliptra-emu-cpu.workspace = true
+caliptra-emu-crypto.workspace = true
 caliptra-emu-periph.workspace = true
 caliptra-emu-types.workspace = true
 caliptra-hw-model-types.workspace = true

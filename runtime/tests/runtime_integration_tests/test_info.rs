@@ -128,9 +128,8 @@ fn test_fw_info_fe_metadata() {
         for (digest, marker, status) in cases {
             for partition in 0..4 {
                 let offset = (80 + partition * 24) / 4;
-                let bank = model.otp_fuse_bank_mut();
-                bank[offset + 2..offset + 4].copy_from_slice(&digest);
-                bank[offset + 4..offset + 6].copy_from_slice(&marker);
+                model.write_otp_fuse_bank(offset + 2, &digest);
+                model.write_otp_fuse_bank(offset + 4, &marker);
             }
             assert_eq!(get_fwinfo(&mut model).fe_status, status * 0x55);
         }
@@ -139,9 +138,8 @@ fn test_fw_info_fe_metadata() {
             .enumerate()
         {
             let offset = (80 + partition * 24) / 4;
-            let bank = model.otp_fuse_bank_mut();
-            bank[offset + 2..offset + 4].copy_from_slice(&digest);
-            bank[offset + 4..offset + 6].copy_from_slice(&marker);
+            model.write_otp_fuse_bank(offset + 2, &digest);
+            model.write_otp_fuse_bank(offset + 4, &marker);
         }
         assert_eq!(get_fwinfo(&mut model).fe_status, 0xe4);
     }
@@ -240,10 +238,9 @@ fn test_fw_info_fe_redacted_digests() {
             debug_intent,
             ..Default::default()
         });
-        let bank = model.otp_fuse_bank_mut();
-        bank[22..24].copy_from_slice(&[0, 1]); // FE0 digest
-        bank[36..38].copy_from_slice(&[u32::MAX; 2]); // FE2 marker
-        bank[42..44].copy_from_slice(&[0, 1]); // FE3 partial marker
+        model.write_otp_fuse_bank(22, &[0, 1]); // FE0 digest
+        model.write_otp_fuse_bank(36, &[u32::MAX; 2]); // FE2 marker
+        model.write_otp_fuse_bank(42, &[0, 1]); // FE3 partial marker
 
         if !debug_intent {
             assert_eq!(

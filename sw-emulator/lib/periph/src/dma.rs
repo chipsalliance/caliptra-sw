@@ -13,9 +13,7 @@ File contains DMA peripheral implementation.
 --*/
 
 use crate::helpers::words_from_bytes_le;
-use crate::{
-    mci::Mci, Aes, KeyUsage, KeyVault, MailboxRam, Sha512Accelerator, SocRegistersInternal,
-};
+use crate::{mci::Mci, Aes, KeyUsage, KeyVault, MailboxRam, Sha512Accelerator};
 use caliptra_emu_bus::{
     ActionHandle, Bus, BusError, Clock, Event, ReadOnlyRegister, ReadWriteRegister, Timer,
     WriteOnlyRegister,
@@ -34,6 +32,7 @@ use axi_root_bus::{AxiAddr, AxiRootBus};
 pub mod encryption_engine;
 pub mod otp_fc;
 pub mod recovery;
+use otp_fc::FuseController;
 
 const RECOVERY_STATUS_OFFSET: u64 = 0x40;
 const AWATING_RECOVERY_IMAGE: u32 = 0x1;
@@ -97,6 +96,7 @@ register_bitfields! [
 
 #[derive(Bus)]
 #[poll_fn(poll)]
+#[warm_reset_fn(warm_reset)]
 #[incoming_event_fn(incoming_event)]
 #[register_outgoing_events_fn(register_outgoing_events)]
 pub struct Dma {
@@ -220,7 +220,7 @@ impl Dma {
     pub fn new(
         clock: &Clock,
         mailbox: MailboxRam,
-        soc_reg: SocRegistersInternal,
+        otp_fc: FuseController,
         sha512_acc: Sha512Accelerator,
         mci: Mci,
         aes: Aes,
@@ -247,7 +247,7 @@ impl Dma {
             op_payload_available_action: None,
             fifo: VecDeque::with_capacity(Self::FIFO_SIZE),
             axi: AxiRootBus::new(
-                soc_reg,
+                otp_fc,
                 sha512_acc,
                 mci,
                 test_sram,
@@ -668,6 +668,11 @@ impl Dma {
             // check again next cycle
             self.timer.schedule_poll_in(1);
         }
+        self.axi.otp_fc.poll();
+    }
+
+    fn warm_reset(&mut self) {
+        self.axi.otp_fc.warm_reset();
     }
 
     fn incoming_event(&mut self, event: Rc<Event>) {
@@ -686,7 +691,9 @@ mod tests {
 
     use tock_registers::registers::InMemoryRegister;
 
-    use crate::{aes_clp::AesKeyReleaseOp, CaliptraRootBusArgs, Iccm, MailboxInternal};
+    use crate::{
+        aes_clp::AesKeyReleaseOp, CaliptraRootBusArgs, Iccm, MailboxInternal, SocRegistersInternal,
+    };
 
     use super::*;
 
@@ -777,6 +784,7 @@ mod tests {
         };
         let mailbox_internal = MailboxInternal::new(&clock, mbox_ram.clone());
         let mci = Mci::new(vec![]);
+        let hw_version = args.hw_version;
         let soc_reg = SocRegistersInternal::new(mailbox_internal, iccm, mci.clone(), args);
         let aes_key = Rc::new(RefCell::new(None));
         let aes = crate::Aes::new(aes_key, Rc::new(RefCell::new(AesKeyReleaseOp::default())));
@@ -784,7 +792,7 @@ mod tests {
         let mut dma = Dma::new(
             &clock,
             mbox_ram.clone(),
-            soc_reg,
+            FuseController::new(&clock, soc_reg, hw_version, vec![]),
             Sha512Accelerator::new(&clock, mbox_ram.clone()),
             mci.clone(),
             aes,
