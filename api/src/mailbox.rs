@@ -31,6 +31,8 @@ pub const MAX_CMB_AES_GCM_OUTPUT_SIZE: usize = MAX_CMB_DATA_SIZE + 16;
 pub const CMB_SHA_CONTEXT_SIZE: usize = 200;
 /// Maximum response data size
 pub const MAX_RESP_DATA_SIZE: usize = 9216; // 9K
+/// Maximum FW_INFO_EXT record data size, excluding the response header and data_size field
+pub const FW_INFO_EXT_MAX_DATA_SIZE: usize = 2048;
 /// Maximum response data size for envelope signed CSR (supports MLDSA CSR)
 pub const MAX_ATTESTED_CSR_RESP_DATA_SIZE: usize = 12800; // 12.5K, 32-bit aligned
 /// Unencrypted context size for the CMB AES generic commands.
@@ -227,6 +229,7 @@ impl CommandId {
     pub const INVOKE_DPE_MLDSA87: Self = Self(0x4450454D); // "DPEM"
     pub const DISABLE_ATTESTATION: Self = Self(0x4453424C); // "DSBL"
     pub const FW_INFO: Self = Self(0x494E464F); // "INFO"
+    pub const FW_INFO_EXT: Self = Self(0x494E4658); // "INFX"
     pub const DPE_TAG_TCI: Self = Self(0x54514754); // "TAGT"
     pub const DPE_GET_TAGGED_TCI: Self = Self(0x47544744); // "GTGD"
     pub const INCREMENT_PCR_RESET_COUNTER: Self = Self(0x50435252); // "PCRR"
@@ -482,6 +485,7 @@ pub enum MailboxResp {
     GetFmcAliasMlDsa87Cert(GetFmcAliasMlDsa87CertResp),
     FipsVersion(FipsVersionResp),
     FwInfo(FwInfoResp),
+    FwInfoExt(FwInfoExtResp),
     Capabilities(CapabilitiesResp),
     GetTaggedTci(GetTaggedTciResp),
     GetRtAliasCert(GetRtAliasCertResp),
@@ -572,6 +576,7 @@ impl MailboxResp {
             MailboxResp::InvokeDpeCommand(resp) => resp.as_bytes_partial(),
             MailboxResp::FipsVersion(resp) => Ok(resp.as_bytes()),
             MailboxResp::FwInfo(resp) => Ok(resp.as_bytes()),
+            MailboxResp::FwInfoExt(resp) => resp.as_bytes_partial(),
             MailboxResp::Capabilities(resp) => Ok(resp.as_bytes()),
             MailboxResp::GetTaggedTci(resp) => Ok(resp.as_bytes()),
             MailboxResp::GetFmcAliasEcc384Cert(resp) => resp.as_bytes_partial(),
@@ -662,6 +667,7 @@ impl MailboxResp {
             MailboxResp::InvokeDpeCommand(resp) => resp.as_bytes_partial_mut(),
             MailboxResp::FipsVersion(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::FwInfo(resp) => Ok(resp.as_mut_bytes()),
+            MailboxResp::FwInfoExt(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::Capabilities(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::GetTaggedTci(resp) => Ok(resp.as_mut_bytes()),
             MailboxResp::GetFmcAliasEcc384Cert(resp) => resp.as_bytes_partial_mut(),
@@ -806,6 +812,7 @@ pub enum MailboxReq {
     InvokeDpeMldsa87Command(InvokeDpeMldsa87Req),
     FipsVersion(MailboxReqHeader),
     FwInfo(MailboxReqHeader),
+    FwInfoExt(MailboxReqHeader),
     PopulateIdevEcc384Cert(PopulateIdevEcc384CertReq),
     PopulateIdevMldsa87Cert(PopulateIdevMldsa87CertReq),
     GetIdevEcc384Cert(GetIdevEcc384CertReq),
@@ -918,6 +925,7 @@ impl MailboxReq {
             MailboxReq::InvokeDpeMldsa87Command(req) => req.as_bytes_partial(),
             MailboxReq::FipsVersion(req) => Ok(req.as_bytes()),
             MailboxReq::FwInfo(req) => Ok(req.as_bytes()),
+            MailboxReq::FwInfoExt(req) => Ok(req.as_bytes()),
             MailboxReq::GetLdevEcc384Cert(req) => Ok(req.as_bytes()),
             MailboxReq::GetLdevMldsa87Cert(req) => Ok(req.as_bytes()),
             MailboxReq::PopulateIdevEcc384Cert(req) => req.as_bytes_partial(),
@@ -1032,6 +1040,7 @@ impl MailboxReq {
             MailboxReq::InvokeDpeMldsa87Command(req) => req.as_bytes_partial_mut(),
             MailboxReq::FipsVersion(req) => Ok(req.as_mut_bytes()),
             MailboxReq::FwInfo(req) => Ok(req.as_mut_bytes()),
+            MailboxReq::FwInfoExt(req) => Ok(req.as_mut_bytes()),
             MailboxReq::PopulateIdevEcc384Cert(req) => req.as_bytes_partial_mut(),
             MailboxReq::PopulateIdevMldsa87Cert(req) => req.as_bytes_partial_mut(),
             MailboxReq::GetIdevEcc384Cert(req) => req.as_bytes_partial_mut(),
@@ -1144,6 +1153,7 @@ impl MailboxReq {
             MailboxReq::InvokeDpeMldsa87Command(_) => CommandId::INVOKE_DPE_MLDSA87,
             MailboxReq::FipsVersion(_) => CommandId::VERSION,
             MailboxReq::FwInfo(_) => CommandId::FW_INFO,
+            MailboxReq::FwInfoExt(_) => CommandId::FW_INFO_EXT,
             MailboxReq::PopulateIdevEcc384Cert(_) => CommandId::POPULATE_IDEV_ECC384_CERT,
             MailboxReq::PopulateIdevMldsa87Cert(_) => CommandId::POPULATE_IDEV_MLDSA87_CERT,
             MailboxReq::GetIdevEcc384Cert(_) => CommandId::GET_IDEV_ECC384_CERT,
@@ -2144,6 +2154,7 @@ impl Request for GetFmcAliasMlDsa87CertReq {
 pub type GetFmcAliasMlDsa87CertResp = VarSizeDataResp;
 
 pub type GetPcrLogResp = VarSizeDataResp;
+pub type FwInfoExtResp = VarSizeDataResp;
 
 // FIPS_SELF_TEST
 // No command-specific input args

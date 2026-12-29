@@ -2,6 +2,7 @@
 #![allow(unused_imports)]
 #![allow(dead_code)]
 #![allow(unexpected_cfgs)]
+#![allow(clippy::result_large_err)]
 
 use crate::common::{default_soc_manifest_bytes, run_rt_test, RuntimeTestArgs};
 use crate::common::{DEFAULT_MCU_FW, PQC_KEY_TYPE};
@@ -15,6 +16,7 @@ use caliptra_common::{
     mailbox_api::{
         CapabilitiesResp, CommandId, FeProgReq, FwInfoResp, GetIdevEcc384InfoResp,
         GetIdevMldsa87InfoResp, MailboxReq, MailboxReqHeader, MailboxRespHeader,
+        MailboxRespHeaderVarSize,
     },
 };
 use caliptra_hw_model::{
@@ -26,7 +28,41 @@ use caliptra_image_gen::ImageGenerator;
 use caliptra_image_types::RomInfo;
 use caliptra_runtime::RtBootStatus;
 use core::mem::size_of;
+use sha2::{Digest, Sha384};
+use x509_parser::prelude::*;
 use zerocopy::{FromBytes, IntoBytes};
+
+#[derive(asn1::Asn1Read)]
+struct Fwid<'a> {
+    _hash_alg: asn1::ObjectIdentifier,
+    digest: &'a [u8],
+}
+
+#[derive(asn1::Asn1Read)]
+struct TcbInfo<'a> {
+    #[implicit(0)]
+    _vendor: Option<asn1::Utf8String<'a>>,
+    #[implicit(1)]
+    _model: Option<asn1::Utf8String<'a>>,
+    #[implicit(2)]
+    _version: Option<asn1::Utf8String<'a>>,
+    #[implicit(3)]
+    _svn: Option<u64>,
+    #[implicit(4)]
+    _layer: Option<u64>,
+    #[implicit(5)]
+    _index: Option<u64>,
+    #[implicit(6)]
+    fwids: Option<asn1::SequenceOf<'a, Fwid<'a>>>,
+    #[implicit(7)]
+    _flags: Option<asn1::BitString<'a>>,
+    #[implicit(8)]
+    _vendor_info: Option<&'a [u8]>,
+    #[implicit(9)]
+    tcb_type: Option<&'a [u8]>,
+    #[implicit(10)]
+    _flags_mask: Option<asn1::BitString<'a>>,
+}
 
 fn find_rom_info(rom: &[u8]) -> Option<RomInfo> {
     // RomInfo is 64-byte aligned and the last data in the ROM bin
@@ -77,6 +113,82 @@ pub fn get_fwinfo_allow_attestation_disabled(model: &mut DefaultHwModel) -> FwIn
         MailboxRespHeader::FIPS_STATUS_APPROVED
     );
     info
+}
+
+fn next_fw_info_ext_record<'a>(data: &'a [u8], offset: &mut usize) -> (&'a [u8], &'a [u8]) {
+    let header = &data[*offset..*offset + 4];
+    let type_len = u16::from_le_bytes(header[..2].try_into().unwrap()) as usize;
+    let value_len = u16::from_le_bytes(header[2..].try_into().unwrap()) as usize;
+    let type_start = *offset + 4;
+    let value_start = type_start + type_len;
+    let end = value_start + value_len;
+    let record_type = &data[type_start..value_start];
+    let value = &data[value_start..end];
+    *offset = end;
+    (record_type, value)
+}
+
+#[test]
+fn test_fw_info_ext_matches_fmc_alias_fwids() {
+    let mut model = run_rt_test(RuntimeTestArgs::default());
+    let fw_info = get_fwinfo(&mut model);
+    let mut request = MailboxReq::FwInfoExt(MailboxReqHeader::default());
+    request.populate_chksum().unwrap();
+    let response = model
+        .mailbox_execute(u32::from(request.cmd_code()), request.as_bytes().unwrap())
+        .unwrap()
+        .unwrap();
+    let (header, _) = MailboxRespHeaderVarSize::ref_from_prefix(response.as_slice()).unwrap();
+    let data_len = header.data_len as usize;
+    assert_eq!(
+        response.len(),
+        size_of::<MailboxRespHeaderVarSize>() + data_len
+    );
+    assert!(caliptra_common::checksum::verify_checksum(
+        header.hdr.chksum,
+        0,
+        &response[size_of::<u32>()..],
+    ));
+
+    let data = &response[size_of::<MailboxRespHeaderVarSize>()..];
+    assert_eq!(data.len(), data_len);
+    let mut offset = 0;
+    let (record_type, fw_info_value) = next_fw_info_ext_record(data, &mut offset);
+    assert_eq!(record_type, b"FW_INFO");
+    assert_eq!(
+        fw_info_value,
+        &fw_info.as_bytes()[size_of::<MailboxRespHeader>()..]
+    );
+    let (record_type, vendor_value) = next_fw_info_ext_record(data, &mut offset);
+    assert_eq!(record_type, b"CALIPTRA_2_X_FUSE_VENDOR_INFO");
+    assert!(matches!(vendor_value.len(), 54 | 55));
+    let (record_type, owner_value) = next_fw_info_ext_record(data, &mut offset);
+    assert_eq!(record_type, b"CALIPTRA_2_X_FUSE_OWNER_INFO");
+    assert_eq!(owner_value.len(), 59);
+    assert_eq!(offset, data.len());
+
+    let cert_resp = crate::common::get_ecc_fmc_alias_cert(&mut model);
+    let cert_der = &cert_resp.data[..cert_resp.data_size as usize];
+    let (_, cert) = X509Certificate::from_der(cert_der).unwrap();
+    let multi_tcb_info_oid = x509_parser::oid_registry::asn1_rs::oid!(2.23.133 .5 .4 .5);
+    let ext = cert
+        .get_extension_unique(&multi_tcb_info_oid)
+        .unwrap()
+        .expect("MultiTcbInfo extension missing");
+    let tcb_infos = asn1::parse_single::<asn1::SequenceOf<TcbInfo>>(ext.value).unwrap();
+    let mut tcb_infos: Vec<TcbInfo> = tcb_infos.collect();
+
+    for (record_type, value) in [
+        (b"CALIPTRA_2_X_FUSE_VENDOR_INFO".as_slice(), vendor_value),
+        (b"CALIPTRA_2_X_FUSE_OWNER_INFO".as_slice(), owner_value),
+    ] {
+        let tcb_info = tcb_infos
+            .iter_mut()
+            .find(|tcb_info| tcb_info.tcb_type == Some(record_type))
+            .expect("TCB info entry missing");
+        let fwid = tcb_info.fwids.take().unwrap().next().unwrap();
+        assert_eq!(Sha384::digest(value).as_slice(), fwid.digest);
+    }
 }
 
 fn fw_info_subsystem_model(init_params: InitParams<'_>) -> DefaultHwModel {

@@ -1370,6 +1370,7 @@ version = "0.1.0"
 dependencies = [
  "asn1 0.23.0",
  "bitfield",
+ "caliptra-x509",
  "const-oid 0.9.6",
  "convert_case",
  "der 0.7.10",

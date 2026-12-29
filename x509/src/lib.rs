@@ -66,6 +66,9 @@ use zeroize::Zeroize;
 pub const NOT_BEFORE: &str = "20230101000000Z";
 pub const NOT_AFTER: &str = "99991231235959Z";
 
+pub const TCB_TYPE_CALIPTRA_2_X_FUSE_OWNER_INFO: &[u8] = b"CALIPTRA_2_X_FUSE_OWNER_INFO";
+pub const TCB_TYPE_CALIPTRA_2_X_FUSE_VENDOR_INFO: &[u8] = b"CALIPTRA_2_X_FUSE_VENDOR_INFO";
+
 #[derive(Debug, Zeroize)]
 pub struct NotBefore {
     pub value: [u8; 15],

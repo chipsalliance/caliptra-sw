@@ -105,7 +105,7 @@ pub use populate_idev::PopulateIDevIdEcc384CertCmd;
 pub use get_fmc_alias_csr::GetFmcAliasCsrCmd;
 pub use get_idev_csr::{GetIdevCsrCmd, GetIdevMldsaCsrCmd};
 pub use get_image_info::GetImageInfoCmd;
-pub use info::{FwInfoCmd, IDevIdInfoCmd};
+pub use info::{FwInfoCmd, FwInfoExtCmd, IDevIdInfoCmd};
 pub use invoke_dpe::InvokeDpeCmd;
 pub use key_ladder::KeyLadder;
 pub use pcr::{GetPcrLogCmd, IncrementPcrResetCounterCmd};
@@ -427,6 +427,7 @@ fn execute_command(
         CommandId::AUTHORIZE_AND_STASH => AuthorizeAndStashCmd::execute(drivers, cmd_bytes, resp),
         CommandId::CAPABILITIES => CapabilitiesCmd::execute(drivers, resp),
         CommandId::FW_INFO => FwInfoCmd::execute(drivers, resp),
+        CommandId::FW_INFO_EXT => FwInfoExtCmd::execute(drivers, resp),
         CommandId::DPE_TAG_TCI => TagTciCmd::execute(drivers, cmd_bytes),
         CommandId::DPE_GET_TAGGED_TCI => GetTaggedTciCmd::execute(drivers, cmd_bytes, resp),
         CommandId::POPULATE_IDEV_ECC384_CERT => {
