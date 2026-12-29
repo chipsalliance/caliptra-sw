@@ -755,6 +755,9 @@ impl Drivers {
     fn release_mcu_sram(drivers: &mut Drivers) -> CaliptraResult<()> {
         // Check if MCU previous Cold-Reset or Update-Reset was successful.
         let mcu_firmware_loaded = drivers.persistent_data.get().fw.mcu_firmware_loaded;
+        if cfi_launder(mcu_firmware_loaded) != McuFwStatus::Loaded.into() {
+            return Ok(());
+        }
 
         cfi_assert_eq(mcu_firmware_loaded, McuFwStatus::Loaded.into());
         Self::request_mcu_reset(drivers, McuResetReason::FwBoot);
