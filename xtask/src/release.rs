@@ -528,19 +528,20 @@ fn check_changelog(release_name: &str) -> Result<()> {
 fn extract_changelog(release_name: &str) -> Result<String> {
     let content = std::fs::read_to_string(PROJECT_ROOT.join("CHANGELOG.md"))
         .context("Could not find CHANGELOG.md")?;
+    extract_changelog_section(&content, release_name)
+}
+
+fn extract_changelog_section(content: &str, release_name: &str) -> Result<String> {
     let mut in_section = false;
     let mut section = String::new();
 
     for line in content.lines() {
-        // Break loop once we read the whole section. There may be subsections so break on just one
-        // '#'.
-        if line.chars().filter(|&c| c == '#').count() == 1 {
+        if let Some(heading) = line.strip_prefix("# ") {
             if in_section {
                 break;
             }
-            if line.contains(release_name) {
+            if heading.trim() == release_name {
                 in_section = true;
-                continue;
             }
         } else if in_section {
             section.push_str(line);
@@ -567,4 +568,39 @@ pub fn deploy(tag_str: &str) -> Result<()> {
         .enable_all()
         .build()?;
     rt.block_on(deploy_async(tag_str))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_changelog_section;
+
+    #[test]
+    fn changelog_keeps_pr_references_and_subsections() {
+        let content = "# rom-2.2.0rc1\n\n\
+            ## Release Notes\n\n\
+            ### Features\n\n\
+            - Dual entropy (#4448).\n\n\
+            ### Fixes\n\n\
+            - Cleanup [#4475](https://github.com/chipsalliance/caliptra-sw/pull/4475).\n\n\
+            # fw-2.2.0\n\nFirmware notes.\n";
+
+        assert_eq!(
+            extract_changelog_section(content, "rom-2.2.0rc1").unwrap(),
+            "## Release Notes\n\n\
+            ### Features\n\n\
+            - Dual entropy (#4448).\n\n\
+            ### Fixes\n\n\
+            - Cleanup [#4475](https://github.com/chipsalliance/caliptra-sw/pull/4475)."
+        );
+    }
+
+    #[test]
+    fn changelog_requires_an_exact_nonempty_release_section() {
+        let content = "# rom-2.2.0rc11\n\nOther candidate.\n\n\
+            # rom-2.2.0\n\nFinal release.\n";
+        assert!(extract_changelog_section(content, "rom-2.2.0rc1").is_err());
+
+        let empty = "# rom-2.2.0rc1\n\n# fw-2.2.0\n\nFirmware notes.\n";
+        assert!(extract_changelog_section(empty, "rom-2.2.0rc1").is_err());
+    }
 }
