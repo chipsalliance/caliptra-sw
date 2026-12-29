@@ -2649,6 +2649,10 @@ impl HwModel for ModelFpgaSubsystem {
         &mut self.output
     }
 
+    fn hw_cycle_count(&mut self) -> Option<u64> {
+        Some(self.cycle_count())
+    }
+
     fn ready_for_fw(&self) -> bool {
         true
     }

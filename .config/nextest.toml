@@ -22,6 +22,7 @@ default-filter = """
     - test(test_reallocate_dpe_context_limits)
     - test(test_invoke_dpe::test_export_cdi_destroyed_root_context)
     - test(test_fe_programming::test_fe_programming_cmd)
+    - test(test_boot_perf::)
     - test(test_set_auth_manifest::test_set_auth_manifest_cmd_external)) |
 (package(caliptra-rom)
     - test(test_debug_unlock::)
@@ -147,6 +148,10 @@ filter = 'test(test_binaries_are_identical)'
 slow-timeout = { period = "30s", terminate-after = 30 }
 
 [[profile.fpga-core.overrides]]
+filter = 'test(test_boot_perf::)'
+slow-timeout = { period = "30s", terminate-after = 12 }
+
+[[profile.fpga-core.overrides]]
 filter = 'test(test_stress_update)'
 slow-timeout = { period = "30s", terminate-after = 100 }
 
@@ -171,6 +176,10 @@ slow-timeout = { period = "30s", terminate-after = 180 }
 [[profile.nightly.overrides]]
 filter = 'test(test_binaries_are_identical)'
 slow-timeout = { period = "30s", terminate-after = 30 }
+
+[[profile.nightly.overrides]]
+filter = 'test(test_boot_perf::)'
+slow-timeout = { period = "30s", terminate-after = 12 }
 
 [[profile.nightly.overrides]]
 filter = 'test(test_stress_update)'
@@ -215,6 +224,11 @@ slow-timeout = { period = "30m", terminate-after = 32 }
 filter = 'test(test_sha1)'
 # Fail after 16 hours
 slow-timeout = { period = "30m", terminate-after = 32 }
+
+[[profile.verilator.overrides]]
+filter = 'test(test_boot_perf::)'
+# Fail after 24 hours
+slow-timeout = { period = "30m", terminate-after = 48 }
 
 [profile.verilator.junit]
 path = "/tmp/junit.xml"

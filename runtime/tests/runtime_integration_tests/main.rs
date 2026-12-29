@@ -5,6 +5,7 @@ mod test_activate_firmware;
 mod test_attested_csr;
 mod test_authorize_and_stash;
 mod test_boot;
+mod test_boot_perf;
 mod test_cap_warmreset;
 mod test_capabilities;
 mod test_certify_key_chunks;
