@@ -193,6 +193,21 @@ impl ModelEmulated {
     pub fn key_vault_snapshot(&self) -> caliptra_emu_periph::KeyVaultSnapshot {
         self.cpu.bus.inner().bus.key_vault.snapshot()
     }
+
+    /// Prevent firmware from clearing this PCR without changing its stored measurement.
+    pub fn set_pcr_lock(&mut self, index: usize) {
+        use caliptra_registers::pv::{regs::PvctrlWriteVal, PvReg};
+
+        // This address belongs to the emulated CPU, not the host process.
+        let address = unsafe { PvReg::new() }.regs().pcr_ctrl().at(index).ptr as RvAddr;
+        let lock = PvctrlWriteVal::from(0).lock(true);
+        self.cpu
+            .bus
+            .inner_mut()
+            .bus
+            .write(RvSize::Word, address, lock.into())
+            .unwrap();
+    }
 }
 
 fn hash_slice(slice: &[u8]) -> u64 {
