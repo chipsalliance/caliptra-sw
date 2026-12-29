@@ -18,7 +18,7 @@ use std::{
     ptr,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, RwLock,
     },
 };
 
@@ -158,18 +158,19 @@ impl Clock {
     /// actions fired.
     #[inline]
     pub fn increment(&self, delta: u64) -> HashSet<TimerAction> {
-        self.clock.increment(delta)
+        self.clock.increment(delta).unwrap_or_default()
     }
 
     /// Increments the clock by `delta`, and polls the bus if any scheduled
-    /// timer actions fired.
+    /// timer actions fired. Returns the actions, or `None` if none fired, which
+    /// is the case on most cycles.
     #[inline]
     pub fn increment_and_process_timer_actions(
         &self,
         delta: u64,
         bus: &mut impl Bus,
-    ) -> HashSet<TimerAction> {
-        let fired_actions = self.increment(delta);
+    ) -> Option<HashSet<TimerAction>> {
+        let fired_actions = self.clock.increment(delta)?;
         for action in fired_actions.iter() {
             match action {
                 TimerAction::Poll => bus.poll(),
@@ -193,7 +194,7 @@ impl Clock {
                 | TimerAction::Halt => {}
             }
         }
-        fired_actions
+        Some(fired_actions)
     }
 }
 
@@ -304,7 +305,11 @@ impl TimerAction {
 
 struct ClockImpl {
     now: AtomicU64,
-    next_action_time: Mutex<Option<u64>>,
+    /// When to look at `action_handles` next: the time of the next action, or
+    /// as far ahead as `has_fired` allows if there is none. Read on every
+    /// cycle, so this is an atomic rather than a mutex. Written only with
+    /// `action_handles` locked for writing.
+    next_action_time: AtomicU64,
     next_action_id: AtomicU64,
     action_handles: Arc<RwLock<BTreeSet<ActionHandleImpl>>>,
 }
@@ -312,7 +317,7 @@ impl ClockImpl {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             now: AtomicU64::new(0),
-            next_action_time: Mutex::new(None),
+            next_action_time: AtomicU64::new(1 << 63),
             next_action_id: AtomicU64::new(0),
             action_handles: Arc::new(RwLock::new(BTreeSet::new())),
         })
@@ -324,22 +329,18 @@ impl ClockImpl {
     }
 
     #[inline]
-    fn increment(&self, delta: u64) -> HashSet<TimerAction> {
-        let mut fired_actions: HashSet<TimerAction> = HashSet::new();
+    fn increment(&self, delta: u64) -> Option<HashSet<TimerAction>> {
         assert!(
             delta < (u64::MAX >> 1),
             "Cannot increment the current time by more than {} clock cycles.",
             (u64::MAX >> 1)
         );
         self.now.fetch_add(delta, Ordering::Relaxed);
-        let next_action_time = *self.next_action_time.lock().unwrap();
-        if let Some(next_action_time) = next_action_time {
-            if self.has_fired(next_action_time) {
-                self.remove_fired_actions(&mut fired_actions);
-                return fired_actions;
-            }
-        };
-        fired_actions
+        let next_action_time = self.next_action_time.load(Ordering::Acquire);
+        if self.has_fired(next_action_time) {
+            return Some(self.remove_fired_actions());
+        }
+        None
     }
 
     fn schedule_action_at(self: &Arc<Self>, time: u64, action: TimerAction) -> ActionHandle {
@@ -380,8 +381,10 @@ impl ClockImpl {
         self.now().wrapping_sub(action_time) < (u64::MAX >> 1)
     }
     fn recompute_next_action_time(&self, future_actions: &BTreeSet<ActionHandleImpl>) {
-        *self.next_action_time.lock().unwrap() =
-            self.find_next_action(future_actions).map(|a| a.time);
+        let time = self
+            .find_next_action(future_actions)
+            .map_or(self.now().wrapping_add(1 << 63), |a| a.time);
+        self.next_action_time.store(time, Ordering::Release);
     }
     fn find_next_action<'a>(
         &self,
@@ -400,7 +403,8 @@ impl ClockImpl {
     }
 
     #[cold]
-    fn remove_fired_actions(&self, fired_actions: &mut HashSet<TimerAction>) {
+    fn remove_fired_actions(&self) -> HashSet<TimerAction> {
+        let mut fired_actions = HashSet::new();
         let mut future_actions = self.action_handles.write().unwrap();
         while let Some(action) = self.find_next_action(&future_actions) {
             if !self.has_fired(action.time) {
@@ -411,6 +415,7 @@ impl ClockImpl {
             fired_actions.insert(action.action);
         }
         self.recompute_next_action_time(&future_actions);
+        fired_actions
     }
 }
 

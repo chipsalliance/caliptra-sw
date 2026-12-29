@@ -91,13 +91,22 @@ impl<TBus: Bus> Cpu<TBus> {
     /// * `RvException` - Exception with cause `RvExceptionCause::InstrAccessFault`
     ///   or `RvExceptionCause::InstrAddrMisaligned`
     fn fetch(&mut self) -> Result<Instr, RvException> {
-        let instr = self.read_instr(RvSize::HalfWord, self.read_pc())?;
-        match instr & 0b11 {
-            0..=2 => Ok(Instr::Compressed(instr as u16)),
-            _ => Ok(Instr::General(
-                self.read_instr(RvSize::Word, self.read_pc())?,
-            )),
+        let pc = self.read_pc();
+        // The bus read is a whole word, so a word-aligned fetch needs only one.
+        let aligned = pc & 0b11 == 0;
+        let size = if aligned {
+            RvSize::Word
+        } else {
+            RvSize::HalfWord
+        };
+        let mut instr = self.read_instr(size, pc)?;
+        if instr & 0b11 != 0b11 {
+            return Ok(Instr::Compressed(instr as u16));
         }
+        if !aligned {
+            instr |= self.read_instr(RvSize::HalfWord, pc.wrapping_add(2))? << 16;
+        }
+        Ok(Instr::General(instr))
     }
 
     /// Execute a single 16-bit instruction `instr`, tracing instructions to
