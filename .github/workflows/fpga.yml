@@ -27,6 +27,13 @@ on:
       rom-version:
         default: "latest"
         type: string
+      browser-bundle:
+        description: >-
+          The name on the commit's browser test site (see browser-tests.yml)
+          of the emulator build of these tests: what the sw-emulator job with
+          the closest inputs gave fw-test-emu.yml.
+        default: "main"
+        type: string
       workflow_call:
         description: 'Set true for workflow_call'
         default: true
@@ -372,3 +379,18 @@ jobs:
           for xml in /tmp/junit/junit-*.xml; do
             /tmp/test-printer/bin/test-printer --xml-path "$xml" >> $GITHUB_STEP_SUMMARY
           done
+
+      # A link runs the test in the emulator, in the build of the same commit.
+      - name: List the test reports
+        id: junit
+        if: vars.TEST_SITE_URL != '' && github.event_name != 'merge_group'
+        run: echo "files=$(echo /tmp/junit/junit-*.xml)" >> "$GITHUB_OUTPUT"
+
+      - name: Link failed tests to the browser
+        if: vars.TEST_SITE_URL != '' && github.event_name != 'merge_group'
+        uses: swenson/caliptra-wasm/actions/link-failed-tests@b24f996cbb6e80ee6f4cda66dae86a51c7b0185a
+        with:
+          junit: ${{ steps.junit.outputs.files }}
+          url: ${{ vars.TEST_SITE_URL }}
+          name: ${{ inputs.browser-bundle || 'main' }}
+          title: FPGA

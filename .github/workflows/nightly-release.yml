@@ -68,6 +68,8 @@ jobs:
     if: needs.find-latest-release-2-x.outputs.create_release
     permissions:
       contents: read
+      # For the browser test site.
+      id-token: write
     uses: ./.github/workflows/fw-test-emu.yml
     strategy:
       fail-fast: false
@@ -90,6 +92,7 @@ jobs:
       rom-logging: ${{ matrix.log.rom_logging }}
       rom-version: ${{ matrix.config.rom }}
       hw-revision: "2.1"
+      browser-bundle: ${{ matrix.config.suffix }}-${{ matrix.rng.name }}-${{ matrix.log.name }}
 
   # FPGA workflows already pin builds and bitstream manifests to HW 2.1.
   fpga:
@@ -123,6 +126,7 @@ jobs:
       fpga-itrng: ${{ matrix.rng.fpga_itrng }}
       ocp-lock: ${{ matrix.ocp_lock.ocp_lock }}
       rom-version: ${{ matrix.hw_config.rom }}
+      browser-bundle: ${{ matrix.hw_config.name }}-${{ matrix.rng.name }}-${{ matrix.log.name }}
 
   fpga-subsystem:
     name: FPGA Subsystem Suite (${{ matrix.hw_config.name }}, ${{ matrix.rng.name }}, ${{ matrix.log.name }}, ${{ matrix.ocp_lock.name }}), ${{ matrix.flash_boot.name }})
@@ -157,6 +161,7 @@ jobs:
       fpga-itrng: ${{ matrix.rng.fpga_itrng }}
       ocp-lock: ${{ matrix.ocp_lock.ocp_lock }}
       rom-version: ${{ matrix.hw_config.rom }}
+      browser-bundle: ${{ matrix.hw_config.name }}-${{ matrix.rng.name }}-${{ matrix.log.name }}
       flash-boot: ${{ matrix.flash_boot.flash_boot }}
       branch: "main"
 

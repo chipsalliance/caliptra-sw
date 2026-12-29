@@ -19,9 +19,18 @@ on:
       hw-revision:
         default: "latest"
         type: string
+      browser-bundle:
+        description: >-
+          The name that this job's tests get on the commit's browser test
+          site (see browser-tests.yml). Jobs that differ in the inputs above
+          need different names.
+        default: "main"
+        type: string
 
 permissions:
   contents: read
+  # To sign in to Google Cloud as this workflow, for the browser test site.
+  id-token: write
 
 jobs:
   build_and_test:
@@ -60,28 +69,33 @@ jobs:
           mkdir /tmp/caliptra-test-firmware
           cargo run -p caliptra-builder -- --all_elfs /tmp/caliptra-test-firmware
 
-      - name: Run tests
+      # For the tests, and for the build of the same tests for the browser.
+      - name: Set the tests' ROM variables
         run: |
-          export CALIPTRA_PREBUILT_FW_DIR=/tmp/caliptra-test-firmware
           if [ "${{ inputs.rom-version }}" != "latest" ]; then
-            export CPTRA_CI_ROM_VERSION="${{ inputs.rom-version }}"
+            echo 'CPTRA_CI_ROM_VERSION=${{ inputs.rom-version }}' >> "$GITHUB_ENV"
             # Map rom-version to the expected FIPS test ROM version
             case "${{ inputs.rom-version }}" in
-              "2.1.0") export FIPS_TEST_ROM_EXP_VERSION="2_1_0" ;;
-              "2.1.1") export FIPS_TEST_ROM_EXP_VERSION="2_1_1" ;;
-              "2.1.2") export FIPS_TEST_ROM_EXP_VERSION="2_1_2" ;;
+              "2.1.0") echo "FIPS_TEST_ROM_EXP_VERSION=2_1_0" >> "$GITHUB_ENV" ;;
+              "2.1.1") echo "FIPS_TEST_ROM_EXP_VERSION=2_1_1" >> "$GITHUB_ENV" ;;
+              "2.1.2") echo "FIPS_TEST_ROM_EXP_VERSION=2_1_2" >> "$GITHUB_ENV" ;;
               *) echo "Unknown rom-version ${{ inputs.rom-version }} for FIPS_TEST_ROM_EXP_VERSION"; exit 1 ;;
             esac
           fi
 
           if [ "${{ inputs.rom-logging }}" == "true" ] || [ -z "${{ inputs.rom-logging }}" ]; then
-            export CPTRA_ROM_TYPE=ROM_WITH_UART
+            echo "CPTRA_ROM_TYPE=ROM_WITH_UART" >> "$GITHUB_ENV"
           elif [ "${{ inputs.rom-logging }}" == false ]; then
-            export CPTRA_ROM_TYPE=ROM_WITHOUT_UART
+            echo "CPTRA_ROM_TYPE=ROM_WITHOUT_UART" >> "$GITHUB_ENV"
           else
             echo "Unexpected inputs.rom-logging: ${{ inputs.rom-logging }}"
             exit 1
           fi
+
+      - name: Run tests
+        id: tests
+        run: |
+          export CALIPTRA_PREBUILT_FW_DIR=/tmp/caliptra-test-firmware
 
           cargo-nextest nextest list \
             --features="${{ inputs.extra-features }}" \
@@ -102,3 +116,24 @@ jobs:
             /tmp/junit.xml
             /tmp/nextest-list.json
 
+      # The same tests, built for the browser and added to the commit's site
+      # (see browser-tests.yml). A failure here is a warning.
+      - name: Build the tests for the browser
+        if: (success() || failure()) && steps.tests.outcome != 'skipped' && vars.TEST_SITE_GCS != ''
+        uses: swenson/caliptra-wasm/actions/build-test-site@b24f996cbb6e80ee6f4cda66dae86a51c7b0185a
+        with:
+          name: ${{ inputs.browser-bundle }}
+          features: ${{ inputs.extra-features }}
+          firmware: /tmp/caliptra-test-firmware
+          gcs: ${{ vars.TEST_SITE_GCS }}
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          artifact: ''
+
+      - name: Link failed tests to the browser
+        if: (success() || failure()) && steps.tests.outcome != 'skipped' && vars.TEST_SITE_URL != ''
+        uses: swenson/caliptra-wasm/actions/link-failed-tests@b24f996cbb6e80ee6f4cda66dae86a51c7b0185a
+        with:
+          junit: /tmp/junit.xml
+          url: ${{ vars.TEST_SITE_URL }}
+          name: ${{ inputs.browser-bundle }}
+          title: sw-emulator

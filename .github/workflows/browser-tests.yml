@@ -1,0 +1,53 @@
+# Builds the integration tests for the browser and publishes them as a
+# static site, so that any test of a commit can be rerun on a page:
+# https://github.com/swenson/caliptra-wasm#integration-tests
+#
+# The site is an extra to the tests. A site that cannot be built or
+# published is a warning, and the job passes.
+#
+# Repository variables:
+#   TEST_SITE_GCS                   gs://<bucket>/caliptra-sw. Unset turns
+#                                   this workflow off.
+#   TEST_SITE_URL                   https://<bucket>.storage.googleapis.com/caliptra-sw
+#   GCP_WORKLOAD_IDENTITY_PROVIDER  The provider that lets this repository's
+#                                   workflows write to the bucket.
+
+name: Browser tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the tests for the browser
+    if: vars.TEST_SITE_GCS != ''
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      # To sign in to Google Cloud as this workflow.
+      id-token: write
+      deployments: write
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 #v5
+
+      # The site goes to <commit>, or to pr/<head commit> for a pull request.
+      # A pull request from a fork cannot sign in: its site is kept as an
+      # artifact, and browser-tests-publish.yml publishes that.
+      - name: Build and publish the tests
+        uses: swenson/caliptra-wasm/actions/build-test-site@b24f996cbb6e80ee6f4cda66dae86a51c7b0185a
+        with:
+          gcs: ${{ vars.TEST_SITE_GCS }}
+          workload-identity-provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          environment: browser-tests
