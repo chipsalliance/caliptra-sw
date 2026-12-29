@@ -9,12 +9,23 @@ pub fn handle_fatal_error(code: u32) -> ! {
     cprintln!("Fatal Error: 0x{:08X}", code);
 
     unsafe {
-        // Zeroize the crypto blocks.
-        Aes::zeroize();
-        Ecc384::zeroize();
-        Hmac::zeroize();
-        Mldsa87::zeroize_no_wait();
-        MlKem1024::zeroize_no_wait();
+        // Serialize monitored clears. An unmasked hardware fatal requests the RTL-wide clear.
+        'monitored: {
+            if !Aes::zeroize_and_wait() {
+                break 'monitored;
+            }
+
+            if !Ecc384::zeroize_and_wait() {
+                break 'monitored;
+            }
+
+            if !Hmac::zeroize_and_wait() {
+                break 'monitored;
+            }
+
+            Mldsa87::zeroize_no_wait();
+            MlKem1024::zeroize_no_wait();
+        }
         Sha256::zeroize();
         Sha2_512_384::zeroize();
         Sha2_512_384Acc::zeroize();

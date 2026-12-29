@@ -15,11 +15,14 @@ Abstract:
 use crate::kv_access::{KvAccess, KvAccessErr};
 use crate::{
     array_concat3, okmutref, wait, Array4x12, Array4xN, CaliptraError, CaliptraResult, KeyReadArgs,
-    KeyWriteArgs, PcrDigestLive, Trng,
+    KeyWriteArgs, PcrDigestLive, SocIfc, Trng,
 };
 #[cfg(feature = "cfi")]
 use caliptra_cfi_derive::cfi_impl_fn;
-use caliptra_registers::ecc::{EccReg, RegisterBlock};
+use caliptra_registers::{
+    ecc::{EccReg, RegisterBlock},
+    soc_ifc::SocIfcReg,
+};
 use core::cmp::Ordering;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 use zeroize::Zeroize;
@@ -901,6 +904,39 @@ impl Ecc384 {
     pub unsafe fn zeroize() {
         let mut ecc = EccReg::new();
         ecc.regs_mut().ctrl().write(|w| w.zeroize(true));
+    }
+
+    /// Zeroize the hardware registers, then wait until the engine and its
+    /// key vault read and write interfaces are idle again.
+    ///
+    /// Return a boolean where a `false` indicates that a fatal hardware error
+    /// was raised.
+    ///
+    /// # Safety
+    ///
+    /// The caller must be certain that the results of any pending cryptographic
+    /// operations will not be used after this function is called.
+    ///
+    /// This function is safe to call from a trap handler.
+    pub unsafe fn zeroize_and_wait() -> bool {
+        let soc_ifc = SocIfc::new(SocIfcReg::new());
+        if soc_ifc.unmasked_hw_fatal() {
+            return false;
+        }
+
+        Self::zeroize();
+
+        let ecc = EccReg::new();
+        let ecc = ecc.regs();
+        wait::until(|| {
+            soc_ifc.unmasked_hw_fatal()
+                || (ecc.status().read().ready()
+                    && ecc.kv_rd_pkey_status().read().ready()
+                    && ecc.kv_rd_seed_status().read().ready()
+                    && ecc.kv_wr_pkey_status().read().ready())
+        });
+
+        !soc_ifc.unmasked_hw_fatal()
     }
 }
 

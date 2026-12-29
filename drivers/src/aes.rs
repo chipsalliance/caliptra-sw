@@ -20,13 +20,13 @@ Abstract:
 
 use crate::{
     kv_access::{KvAccess, KvAccessErr},
-    CaliptraError, CaliptraResult, KeyId, KeyReadArgs, KeyUsage, KeyWriteArgs, LEArray4x16,
-    LEArray4x3, LEArray4x4, LEArray4x8, Trng,
+    wait, CaliptraError, CaliptraResult, KeyId, KeyReadArgs, KeyUsage, KeyWriteArgs, LEArray4x16,
+    LEArray4x3, LEArray4x4, LEArray4x8, SocIfc, Trng,
 };
 use caliptra_api::mailbox::CmAesMode;
 #[cfg(feature = "cfi")]
 use caliptra_cfi_derive::cfi_impl_fn;
-use caliptra_registers::{aes::AesReg, aes_clp::AesClpReg};
+use caliptra_registers::{aes::AesReg, aes_clp::AesClpReg, soc_ifc::SocIfcReg};
 use core::cmp::Ordering;
 use zerocopy::{transmute, FromBytes, Immutable, IntoBytes, KnownLayout};
 
@@ -1456,6 +1456,40 @@ impl Aes {
         let aes = AesReg::new();
         let aes_clp = AesClpReg::new();
         Aes::new_gcm(aes, aes_clp).zeroize_internal();
+    }
+
+    /// Zeroize the hardware registers, then wait until the engine and its
+    /// key vault read and write interfaces are idle again.
+    ///
+    /// Return a boolean where a `false` indicates that a fatal hardware error
+    /// was raised.
+    ///
+    /// # Safety
+    ///
+    /// The caller must be certain that the results of any pending cryptographic
+    /// operations will not be used after this function is called.
+    ///
+    /// This function is safe to call from a trap handler.
+    pub unsafe fn zeroize_and_wait() -> bool {
+        let soc_ifc = SocIfc::new(SocIfcReg::new());
+        if soc_ifc.unmasked_hw_fatal() {
+            return false;
+        }
+
+        Self::zeroize();
+
+        let aes = AesReg::new();
+        let aes = aes.regs();
+        let aes_clp = AesClpReg::new();
+        let aes_clp = aes_clp.regs();
+        wait::until(|| {
+            soc_ifc.unmasked_hw_fatal()
+                || (aes.status().read().idle()
+                    && aes_clp.aes_kv_rd_key_status().read().ready()
+                    && aes_clp.aes_kv_wr_status().read().ready())
+        });
+
+        !soc_ifc.unmasked_hw_fatal()
     }
 }
 
