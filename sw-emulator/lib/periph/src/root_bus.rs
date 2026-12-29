@@ -553,13 +553,20 @@ impl CaliptraRootBus {
             _ => CsrngSlot::new(Csrng::new(itrng_nibbles.unwrap())),
         };
 
+        let hmac = match hw_version {
+            CaliptraHwVersion::V2_2 | CaliptraHwVersion::Latest => {
+                HmacSha::new_2_2(clock, key_vault.clone())
+            }
+            _ => HmacSha::new(clock, key_vault.clone()),
+        };
+
         Self {
             rom,
             aes,
             aes_clp: AesClp::new(clock, key_vault.clone(), aes_key, aes_destination),
             doe: Doe::new(clock, key_vault.clone(), soc_reg.clone()),
             ecc384: AsymEcc384::new(clock, key_vault.clone(), sha512.clone()),
-            hmac: HmacSha::new(clock, key_vault.clone()),
+            hmac,
             key_vault: key_vault.clone(),
             sha512,
             sha256: HashSha256::new(clock),

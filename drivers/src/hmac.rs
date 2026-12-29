@@ -12,9 +12,10 @@ Abstract:
 
 --*/
 
+use crate::hmac_core::{HmacBlock, HmacCore};
 use crate::kv_access::{KvAccess, KvAccessErr};
 use crate::{
-    array::Array4x32, wait, Array4x12, Array4x16, CaliptraError, CaliptraResult, KeyReadArgs,
+    array::Array4x32, Array4x12, Array4x16, CaliptraError, CaliptraResult, KeyReadArgs,
     KeyWriteArgs, Trng,
 };
 
@@ -407,7 +408,14 @@ impl Hmac {
                     // the panic.
                     if let Some(slice) = buf.get(offset..offset + HMAC_BLOCK_SIZE_BYTES) {
                         let block = <&[u8; HMAC_BLOCK_SIZE_BYTES]>::try_from(slice).unwrap();
-                        self.hmac_block(block, first, key, dest_key, hmac_mode, csr_mode)?;
+                        self.hmac_block(
+                            block,
+                            HmacBlock { first, last: false },
+                            key,
+                            dest_key,
+                            hmac_mode,
+                            csr_mode,
+                        )?;
                         bytes_remaining -= HMAC_BLOCK_SIZE_BYTES;
                         first = false;
                     } else {
@@ -445,7 +453,16 @@ impl Hmac {
         )
         .map_err(|err| err.into_read_data_err())?;
 
-        self.hmac_op(true, key, dest_key, hmac_mode, false)
+        self.hmac_op(
+            HmacBlock {
+                first: true,
+                last: true,
+            },
+            key,
+            dest_key,
+            hmac_mode,
+            false,
+        )
     }
 
     fn hmac_partial_block(&mut self, params: HmacParams) -> CaliptraResult<()> {
@@ -474,7 +491,10 @@ impl Hmac {
         // Calculate the digest of the op
         self.hmac_block(
             &block,
-            params.first,
+            HmacBlock {
+                first: params.first,
+                last: slice.len() < HMAC_BLOCK_LEN_OFFSET,
+            },
             params.key,
             params.dest_key,
             params.hmac_mode,
@@ -487,7 +507,10 @@ impl Hmac {
             set_block_len(params.buf_size, &mut block);
             self.hmac_block(
                 &block,
-                false,
+                HmacBlock {
+                    first: false,
+                    last: true,
+                },
                 params.key,
                 params.dest_key,
                 params.hmac_mode,
@@ -503,8 +526,8 @@ impl Hmac {
     ///
     /// # Arguments
     ///
-    /// * `block`: Block to calculate the digest
-    /// * `first` - Flag indicating if this is the first block
+    /// * `data` - Block to calculate the digest
+    /// * `block` - Position of the block in the message
     /// * `key` - Key vault slot to use for the hmac key
     /// * `dest_key` - Destination key vault slot to store the hmac tag
     /// * `hmac_mode` - Hmac mode to use
@@ -514,16 +537,16 @@ impl Hmac {
     /// * `CaliptraResult<()>` - Result of the operation
     fn hmac_block(
         &mut self,
-        block: &[u8; HMAC_BLOCK_SIZE_BYTES],
-        first: bool,
+        data: &[u8; HMAC_BLOCK_SIZE_BYTES],
+        block: HmacBlock,
         key: Option<KeyReadArgs>,
         dest_key: Option<KeyWriteArgs>,
         hmac_mode: HmacMode,
         csr_mode: bool,
     ) -> CaliptraResult<()> {
         let hmac = self.hmac.regs_mut();
-        Array4x32::from(block).write_to_reg(hmac.hmac512_block());
-        self.hmac_op(first, key, dest_key, hmac_mode, csr_mode)
+        Array4x32::from(data).write_to_reg(hmac.hmac512_block());
+        self.hmac_op(block, key, dest_key, hmac_mode, csr_mode)
     }
 
     ///
@@ -531,7 +554,7 @@ impl Hmac {
     ///
     /// # Arguments
     ///
-    /// * `first` - Flag indicating if this is the first block
+    /// * `block` - Position of the block in the message
     /// * `key` - Key vault slot to use for the hmac key
     /// * `dest_key` - Destination key vault slot to store the hmac tag
     /// * `hmac_mode` - Hmac mode to use
@@ -541,12 +564,14 @@ impl Hmac {
     /// * `CaliptraResult<()>` - Result of the operation
     fn hmac_op(
         &mut self,
-        first: bool,
+        block: HmacBlock,
         key: Option<KeyReadArgs>,
         dest_key: Option<KeyWriteArgs>,
         hmac_mode: HmacMode,
         csr_mode: bool,
     ) -> CaliptraResult<()> {
+        self.hmac.wait_for_key_load();
+
         let hmac = self.hmac.regs_mut();
 
         if let Some(key) = key {
@@ -558,45 +583,31 @@ impl Hmac {
             .map_err(|err| err.into_read_key_err())?
         };
         if let Some(dest_key) = dest_key {
-            KvAccess::begin_copy_to_kv(
-                hmac.hmac512_kv_wr_status(),
-                hmac.hmac512_kv_wr_ctrl(),
-                dest_key,
-            )?;
+            if HmacReg::outputs_tag(block) {
+                KvAccess::begin_copy_to_kv(
+                    hmac.hmac512_kv_wr_status(),
+                    hmac.hmac512_kv_wr_ctrl(),
+                    dest_key,
+                )?;
+            } else {
+                // Keep the inner digest out of the key vault.
+                KvAccess::begin_copy_to_arr(
+                    hmac.hmac512_kv_wr_status(),
+                    hmac.hmac512_kv_wr_ctrl(),
+                )?;
+            }
         }
 
-        // Wait for the hardware to be ready
-        wait::until(|| hmac.hmac512_status().read().ready());
+        self.hmac.hash_block(block, hmac_mode, csr_mode);
 
-        if first {
-            // Submit the first block
-            hmac.hmac512_ctrl().write(|w| {
-                w.init(true)
-                    .next(false)
-                    .mode(hmac_mode == HmacMode::Hmac512)
-                    .csr_mode(csr_mode)
-            });
-        } else {
-            // Submit next block in existing hashing chain
-            hmac.hmac512_ctrl().write(|w| {
-                w.init(false)
-                    .next(true)
-                    .mode(hmac_mode == HmacMode::Hmac512)
-                    .csr_mode(csr_mode)
-            });
-        }
-
-        // Wait for the hmac operation to finish
-        wait::until(|| {
-            hmac.hmac512_status().read().valid() || hmac.hmac512_status().read().ready()
-        });
+        let hmac = self.hmac.regs_mut();
 
         // check for a hardware error
         if !hmac.hmac512_status().read().valid() {
             return Err(CaliptraError::DRIVER_HMAC_INVALID_STATE);
         }
 
-        if let Some(dest_key) = dest_key {
+        if let Some(dest_key) = dest_key.filter(|_| HmacReg::outputs_tag(block)) {
             KvAccess::end_copy_to_kv(hmac.hmac512_kv_wr_status(), dest_key)
                 .map_err(|err| err.into_write_tag_err())?;
         }
@@ -681,7 +692,10 @@ impl HmacOp<'_> {
             if self.buf_idx == self.buf.len() {
                 self.hmac_engine.hmac_block(
                     &self.buf,
-                    self.is_first(),
+                    HmacBlock {
+                        first: self.is_first(),
+                        last: false,
+                    },
                     self.key,
                     self.dest_key(),
                     self.hmac_mode,

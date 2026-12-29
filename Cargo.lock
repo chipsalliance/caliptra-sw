@@ -660,6 +660,8 @@ dependencies = [
  "caliptra-lms-types",
  "caliptra-okref",
  "caliptra-registers",
+ "caliptra-registers-latest",
+ "caliptra-registers-rev-2-1",
  "caliptra-test",
  "caliptra-ureg",
  "cfg-if",

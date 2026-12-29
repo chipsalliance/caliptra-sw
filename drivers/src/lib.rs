@@ -53,6 +53,7 @@ pub mod fuse_log;
 pub mod hand_off;
 mod hkdf;
 mod hmac;
+mod hmac_core;
 mod hmac_kdf;
 pub mod hpke;
 pub mod kats;

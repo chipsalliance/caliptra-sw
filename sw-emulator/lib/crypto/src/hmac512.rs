@@ -44,6 +44,9 @@ pub trait Hmac512Interface {
     ///
     /// * `tag` - Buffer to copy the tag to
     fn tag(&self, tag: &mut [u8]);
+
+    /// Retrieve the inner SHA digest without the outer HMAC hash.
+    fn inner_tag(&self, tag: &mut [u8]);
 }
 
 /// HMAC-512 Mode
@@ -199,6 +202,10 @@ impl<const KEY_SIZE: usize> Hmac512Interface for Hmac512<KEY_SIZE> {
     /// * `tag` - Buffer to copy the tag to
     fn tag(&self, tag: &mut [u8]) {
         self.hash2.copy_hash(tag);
+    }
+
+    fn inner_tag(&self, tag: &mut [u8]) {
+        self.hash1.copy_hash(tag);
     }
 }
 
