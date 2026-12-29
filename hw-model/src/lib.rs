@@ -44,7 +44,7 @@ mod model_emulated;
 // openocd uses Linux-specific syscalls (prctl PR_SET_PDEATHSIG via rustix) to
 // spawn the server process, so gate it to Linux rather than all unix.
 pub mod openocd;
-pub mod otp_digest;
+pub use caliptra_emu_crypto::otp_digest;
 pub mod otp_provision;
 pub use otp_provision::LifecycleControllerState;
 mod recovery;

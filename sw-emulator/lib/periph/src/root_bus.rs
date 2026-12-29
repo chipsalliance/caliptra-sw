@@ -15,7 +15,10 @@ Abstract:
 use crate::{
     abr::Abr,
     aes_clp::AesKeyReleaseOp,
-    dma::Dma,
+    dma::{
+        otp_fc::{DefaultFuseMap, FuseController, OtpPartition},
+        Dma,
+    },
     helpers::words_from_bytes_be,
     iccm::Iccm,
     mci::Mci,
@@ -391,6 +394,11 @@ pub struct CaliptraRootBusArgs<'a> {
     // If true, the recovery interface in the MCU will be used,
     // otherwise, the local recovery interface is used.
     pub use_mcu_recovery_interface: bool,
+
+    /// Partitions of the fuse controller. A subsystem emulator should pass its
+    /// whole fuse map, and share the fuse controller with the MCU through
+    /// `CaliptraRootBus::fuse_controller`.
+    pub fuse_partitions: Vec<OtpPartition>,
 }
 impl Default for CaliptraRootBusArgs<'_> {
     fn default() -> Self {
@@ -416,6 +424,7 @@ impl Default for CaliptraRootBusArgs<'_> {
             etrng_responses: Box::new(RandomEtrngResponses::new_from_stdrng()),
             test_sram: None,
             use_mcu_recovery_interface: false,
+            fuse_partitions: DefaultFuseMap::partitions(),
         }
     }
 }
@@ -511,6 +520,7 @@ impl CaliptraRootBus {
         let itrng_nibbles = args.itrng_nibbles.take();
         let test_sram = std::mem::take(&mut args.test_sram);
         let use_mcu_recovery_interface = args.use_mcu_recovery_interface;
+        let fuse_partitions = std::mem::take(&mut args.fuse_partitions);
         let mci = Mci::new(prod_dbg_unlock_keypairs);
         let soc_reg = SocRegistersInternal::new(mailbox.clone(), iccm.clone(), mci.clone(), args);
         if !soc_reg.is_debug_locked() {
@@ -526,7 +536,7 @@ impl CaliptraRootBus {
         let dma = Dma::new(
             clock,
             mailbox_ram.clone(),
-            soc_reg.clone(),
+            FuseController::new(clock, soc_reg.clone(), hw_version, fuse_partitions),
             sha512_acc.clone(),
             mci.clone(),
             aes.clone(),
@@ -591,6 +601,11 @@ impl CaliptraRootBus {
         self.mci.clone()
     }
 
+    /// Handle to the fuse controller, which the MCU shares with Caliptra.
+    pub fn fuse_controller(&self) -> FuseController {
+        self.dma.axi.otp_fc.clone()
+    }
+
     fn incoming_event(&mut self, event: Rc<Event>) {
         // #[derive(Bus)] already forwards incoming_event to all #[peripheral] fields.
         self.mci.incoming_event(event);
@@ -613,9 +628,34 @@ pub struct SocToCaliptraBus {
 
 #[cfg(test)]
 mod tests {
-    use crate::KeyUsage;
+    use crate::{dma::axi_root_bus::AxiRootBus, KeyUsage};
+    use caliptra_emu_types::RvSize;
 
     use super::*;
+
+    #[test]
+    fn test_fuse_controller_is_shared_with_dma() {
+        const REGWEN_OFFSET: u32 = 0x7c;
+        let regwen_axi_addr = AxiRootBus::OTC_FC_OFFSET + u64::from(REGWEN_OFFSET);
+        let mut root_bus = CaliptraRootBus::new(CaliptraRootBusArgs::default());
+        let mut otp = root_bus.fuse_controller();
+        assert_eq!(otp.read(RvSize::Word, REGWEN_OFFSET), Ok(1));
+
+        // The MCU sees a lock set by Caliptra.
+        root_bus
+            .dma
+            .axi
+            .write(RvSize::Word, regwen_axi_addr, 0)
+            .unwrap();
+        assert_eq!(otp.read(RvSize::Word, REGWEN_OFFSET), Ok(0));
+
+        root_bus.warm_reset();
+        assert_eq!(otp.read(RvSize::Word, REGWEN_OFFSET), Ok(1));
+
+        // Caliptra sees a lock set by the MCU.
+        otp.write(RvSize::Word, REGWEN_OFFSET, 0).unwrap();
+        assert_eq!(root_bus.dma.axi.read(RvSize::Word, regwen_axi_addr), Ok(0));
+    }
 
     #[test]
     fn test_keyvault_init_val_in_debug_unlocked_mode() {

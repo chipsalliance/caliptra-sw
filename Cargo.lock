@@ -846,6 +846,7 @@ dependencies = [
  "caliptra-coverage",
  "caliptra-emu-bus",
  "caliptra-emu-cpu",
+ "caliptra-emu-crypto",
  "caliptra-emu-periph",
  "caliptra-emu-types",
  "caliptra-hw-model-types",

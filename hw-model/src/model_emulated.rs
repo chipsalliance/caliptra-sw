@@ -20,6 +20,7 @@ use caliptra_emu_bus::{Bus, BusMmio, MracBus};
 use caliptra_emu_cpu::CoverageBitmaps;
 use caliptra_emu_cpu::{Cpu, CpuArgs, InstrTracer, Pic};
 use caliptra_emu_periph::dma::axi_root_bus::AxiRootBus;
+use caliptra_emu_periph::dma::otp_fc::{DefaultFuseMap, FuseController};
 use caliptra_emu_periph::dma::recovery::RecoveryControl;
 use caliptra_emu_periph::ActionCb;
 use caliptra_emu_periph::MailboxExternal;
@@ -202,48 +203,39 @@ fn hash_slice(slice: &[u8]) -> u64 {
 }
 
 impl ModelEmulated {
+    fn fuse_controller(&self) -> FuseController {
+        self.cpu.bus.inner().bus.fuse_controller()
+    }
+
     pub fn set_otp_error_injection(&mut self, enable: bool) {
-        self.cpu
-            .bus
-            .inner_mut()
-            .bus
-            .dma
-            .axi
-            .otp_fc
-            .set_error_injection(enable);
+        self.fuse_controller().set_error_injection(enable);
     }
 
     /// Read the emulated UDS/FE fuse bank, including digests and zeroization markers.
-    pub fn otp_fuse_bank(&self) -> &[u32] {
-        self.cpu.bus.inner().bus.dma.axi.otp_fc.fuse_bank()
+    pub fn otp_fuse_bank(&self) -> Vec<u32> {
+        self.fuse_controller().fuses().borrow()[DefaultFuseMap::UDS_OFFSET..]
+            .chunks_exact(4)
+            .map(|word| u32::from_le_bytes(word.try_into().unwrap()))
+            .collect()
     }
 
-    pub fn otp_fuse_bank_mut(&mut self) -> &mut [u32] {
-        self.cpu.bus.inner_mut().bus.dma.axi.otp_fc.fuse_bank_mut()
+    /// Overwrite words of the UDS/FE fuse bank.
+    pub fn write_otp_fuse_bank(&mut self, word_offset: usize, words: &[u32]) {
+        let start = DefaultFuseMap::UDS_OFFSET + word_offset * 4;
+        for (fuse, word) in self.fuse_controller().fuses().borrow_mut()[start..]
+            .chunks_exact_mut(4)
+            .zip(words)
+        {
+            fuse.copy_from_slice(&word.to_le_bytes());
+        }
     }
 
     pub fn lock_otp_dai(&mut self) {
-        self.cpu
-            .bus
-            .inner_mut()
-            .bus
-            .dma
-            .axi
-            .otp_fc
-            .write_regwen(caliptra_emu_types::RvSize::Word, 0)
-            .unwrap();
+        self.fuse_controller().lock_dai();
     }
 
     pub fn lock_otp_secret_digests(&mut self) {
-        self.cpu
-            .bus
-            .inner_mut()
-            .bus
-            .dma
-            .axi
-            .otp_fc
-            .write_secret_digest_lock(caliptra_emu_types::RvSize::Word, 1)
-            .unwrap();
+        self.fuse_controller().lock_secret_digests();
     }
 }
 

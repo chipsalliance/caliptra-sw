@@ -15,7 +15,6 @@ Abstract:
 use crate::dma::encryption_engine::EncryptionEngine;
 use crate::dma::recovery::RecoveryRegisterInterface;
 use crate::helpers::words_from_bytes_le_vec;
-use crate::SocRegistersInternal;
 use crate::{dma::otp_fc::FuseController, mci::Mci, Sha512Accelerator};
 use caliptra_emu_bus::{
     Bus,
@@ -109,7 +108,7 @@ impl AxiRootBus {
     pub const ENCRYPTION_ENGINE_END: AxiAddr = Self::ENCRYPTION_ENGINE_OFFSET + 0x84;
 
     pub fn new(
-        soc_reg: SocRegistersInternal,
+        otp_fc: FuseController,
         sha512_acc: Sha512Accelerator,
         mci: Mci,
         test_sram_content: Option<&[u8]>,
@@ -131,7 +130,7 @@ impl AxiRootBus {
         Self {
             reg: 0xaabbccdd,
             recovery: RecoveryRegisterInterface::new(),
-            otp_fc: FuseController::new(soc_reg),
+            otp_fc,
             mci,
             sha512_acc,
             event_sender: None,

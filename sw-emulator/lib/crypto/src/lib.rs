@@ -18,6 +18,7 @@ mod aes256gcm;
 mod ecc384;
 mod helpers;
 mod hmac512;
+pub mod otp_digest;
 mod sha256;
 mod sha3;
 mod sha512;
