@@ -31,10 +31,33 @@ const MAX_MAILBOX_CAPACITY_WORDS: usize = (256 << 10) >> 2;
 /// Maximum mailbox capacity in bytes.
 const MAX_MAILBOX_CAPACITY_BYTES: usize = MAX_MAILBOX_CAPACITY_WORDS * RvSize::Word as usize;
 
-/// The number of CPU clock cycles it takes to perform sha operation.
-const SHA_ACC_OP_TICKS: u64 = 1000;
-
 const SHA512_BLOCK_SIZE: usize = 128;
+
+/// The number of CPU clock cycles it takes to hash each block after the first.
+const NEXT_BLOCK_TICKS: u64 = 83;
+
+/// The number of CPU clock cycles it takes to hash `dlen` bytes of the mailbox.
+///
+/// The accelerator reads one word per cycle. It reads the first block before it
+/// starts to hash, and each later block while it hashes the one before.
+fn mbox_ticks(dlen: usize) -> u64 {
+    let first_block_words = dlen.min(SHA512_BLOCK_SIZE).div_ceil(4);
+    let blocks_after_first = (dlen + 16) / SHA512_BLOCK_SIZE;
+    87 + first_block_words as u64 + NEXT_BLOCK_TICKS * blocks_after_first as u64
+}
+
+/// The number of CPU clock cycles it takes to pad and hash the end of a stream
+/// of `dlen` bytes.
+///
+/// The padding needs a block of its own when it does not fit after the data.
+fn stream_finish_ticks(dlen: usize) -> u64 {
+    if dlen % SHA512_BLOCK_SIZE + 16 >= SHA512_BLOCK_SIZE {
+        85 + NEXT_BLOCK_TICKS
+    } else {
+        85
+    }
+}
+
 const SHA512_HASH_SIZE: usize = 64;
 
 #[cfg(test)]
@@ -367,17 +390,20 @@ impl Sha512AcceleratorRegs {
 
         if self.execute.reg.read(Execute::EXECUTE) == 1 {
             let mode = self.mode.reg.read(ShaMode::MODE);
+            let dlen = self.dlen.reg.get() as usize;
             if mode == ShaMode::MODE::SHA512_ACC_MODE_MBOX_384.value
                 || mode == ShaMode::MODE::SHA512_ACC_MODE_MBOX_512.value
             {
                 self.compute_mbox_hash();
 
                 // Schedule a future call to poll() complete the operation.
-                self.op_complete_action = Some(self.timer.schedule_poll_in(SHA_ACC_OP_TICKS));
+                self.op_complete_action = Some(self.timer.schedule_poll_in(mbox_ticks(dlen)));
             } else if mode == ShaMode::MODE::SHA512_ACC_MODE_SHA_STREAM_384.value
                 || mode == ShaMode::MODE::SHA512_ACC_MODE_SHA_STREAM_512.value
             {
                 self.finalize_stream_hash();
+                self.op_complete_action =
+                    Some(self.timer.schedule_poll_in(stream_finish_ticks(dlen)));
             } else {
                 return Err(BusError::StoreAccessFault);
             }
@@ -499,8 +525,6 @@ impl Sha512AcceleratorRegs {
         self.hash_upper
             .data_mut()
             .copy_from_slice(&hash[SHA512_HASH_HALF_SIZE..]);
-
-        self.op_complete();
     }
 
     /// Called by Bus::poll() to indicate that time has passed
@@ -1308,5 +1332,35 @@ mod tests {
 
         hash.to_little_endian();
         assert_eq!(&hash, &EXPECTED);
+    }
+
+    /// Checks the latencies against the RTL, as measured in Verilator.
+    #[test]
+    fn test_ticks() {
+        for (dlen, ticks) in [
+            (1, 88),
+            (5, 89),
+            (64, 103),
+            (111, 115),
+            (112, 198),
+            (128, 202),
+            (239, 202),
+            (240, 285),
+            (1024, 783),
+            (1140, 866),
+            (4096, 2775),
+        ] {
+            assert_eq!(mbox_ticks(dlen), ticks, "mailbox, {dlen} bytes");
+        }
+        for (dlen, ticks) in [
+            (1, 85),
+            (111, 85),
+            (112, 168),
+            (127, 168),
+            (239, 85),
+            (240, 168),
+        ] {
+            assert_eq!(stream_finish_ticks(dlen), ticks, "stream, {dlen} bytes");
+        }
     }
 }
