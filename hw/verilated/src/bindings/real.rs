@@ -113,6 +113,9 @@ extern "C" {
     pub fn caliptra_verilated_destroy(model: *mut caliptra_verilated);
 }
 extern "C" {
+    pub fn caliptra_verilated_trace_supported() -> bool;
+}
+extern "C" {
     pub fn caliptra_verilated_trace(
         model: *mut caliptra_verilated,
         vcd_out_path: *const ::std::os::raw::c_char,

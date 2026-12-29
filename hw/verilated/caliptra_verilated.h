@@ -116,6 +116,11 @@ struct caliptra_verilated* caliptra_verilated_new(
 // Destroys the model.
 void caliptra_verilated_destroy(struct caliptra_verilated* model);
 
+// Returns true if the library was built with VCD trace support
+// (CALIPTRA_VERILATOR_TRACE=1). If it returns false, caliptra_verilated_trace
+// does nothing.
+bool caliptra_verilated_trace_supported(void);
+
 // If `vcd_out_path` is not-null, the model will start tracing all signals less
 // than `depth` to a VCD file at `vcd_out_path`. If vcd_out_path is null, the
 // model will stop any tracing previously started.

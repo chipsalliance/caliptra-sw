@@ -274,11 +274,16 @@ that can run in seconds:
 cargo test --features=verilator -p caliptra-drivers test_pcrbank
 ```
 
-To get a VCD dump of ALL waveforms while running the test:
+To get a VCD dump of ALL waveforms while running the test, build with trace
+support (`CALIPTRA_VERILATOR_TRACE=1`; this roughly doubles the build time):
 
 ```shell
-CPTRA_TRACE_PATH=/tmp/trace.vcd cargo test --features=verilator -p caliptra-drivers test_pcrbank
+CALIPTRA_VERILATOR_TRACE=1 CPTRA_TRACE_PATH=/tmp/trace.vcd cargo test --features=verilator -p caliptra-drivers test_pcrbank
 ```
+
+To evaluate the model with several threads, set `CALIPTRA_VERILATOR_THREADS`
+(default 1) when building. This makes one simulation faster, but uses more
+cores per test.
 
 You can open the vcd file with a tool like
 [GTKWave](https://gtkwave.sourceforge.net/) to debug the hardware/firmware.

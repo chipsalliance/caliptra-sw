@@ -298,7 +298,9 @@ impl HwModel for ModelVerilated {
             if enable {
                 if let Some(trace_path) = &self.trace_path {
                     if trace_path.extension() == Some(OsStr::new("vcd")) {
-                        self.v.start_tracing(trace_path.to_str().unwrap(), 99).ok();
+                        if let Err(e) = self.v.start_tracing(trace_path.to_str().unwrap(), 99) {
+                            eprintln!("Unable to trace to {trace_path:?}: {e}");
+                        }
                     } else {
                         self.log.borrow_mut().log = match LogFile::open(Path::new(&trace_path)) {
                             Ok(file) => Some(file),

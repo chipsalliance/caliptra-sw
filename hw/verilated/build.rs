@@ -84,6 +84,9 @@ fn main() {
     for p in DEP_FILES {
         println!("cargo:rerun-if-changed={}", manifest_dir.join(p).display());
     }
+    // Read by the Makefile.
+    println!("cargo:rerun-if-env-changed=CALIPTRA_VERILATOR_TRACE");
+    println!("cargo:rerun-if-env-changed=CALIPTRA_VERILATOR_THREADS");
     for p in files {
         println!("cargo:rerun-if-changed={}", manifest_dir.join(p).display());
     }
