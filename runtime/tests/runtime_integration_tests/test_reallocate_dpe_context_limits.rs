@@ -1,6 +1,7 @@
 // Licensed under the Apache-2.0 license.
 
 use crate::common::{execute_dpe_cmd, run_rt_test, DpeResult, RuntimeTestArgs};
+use crate::test_info::get_fwinfo;
 use caliptra_api::mailbox::{
     CommandId, ReallocateDpeContextLimitsReq, ReallocateDpeContextLimitsResp,
 };
@@ -13,7 +14,7 @@ use caliptra_dpe::commands::{Command, DeriveContextCmd, DeriveContextFlags};
 use caliptra_drivers::CaliptraError;
 use caliptra_hw_model::{DefaultHwModel, HwModel, ModelError};
 use caliptra_image_types::FwVerificationPqcKeyType;
-use caliptra_runtime::CaliptraDpeProfile;
+use caliptra_runtime::{CaliptraDpeProfile, PL0_DPE_ACTIVE_CONTEXT_DEFAULT_THRESHOLD};
 use zerocopy::FromBytes;
 
 fn fill_max_dpe_contexts(model: &mut DefaultHwModel, pl0_limit: u32, pl1_limit: u32) {
@@ -254,6 +255,54 @@ fn test_pl0_pl1_reallocation_pl1_less_than_used() {
             CaliptraError::RUNTIME_REALLOCATE_DPE_CONTEXTS_PL1_LESS_THAN_USED.into()
         )
     );
+}
+
+#[test]
+fn test_pl0_contexts_at_limit_keep_attestation_after_update_reset() {
+    let image_options = ImageOptions {
+        pqc_key_type: FwVerificationPqcKeyType::LMS,
+        ..Default::default()
+    };
+    let mut model = run_rt_test(RuntimeTestArgs {
+        test_image_options: Some(image_options.clone()),
+        ..Default::default()
+    });
+
+    let derive_context_cmd = DeriveContextCmd {
+        flags: DeriveContextFlags::MAKE_DEFAULT,
+        ..Default::default()
+    };
+
+    // Use every PL0 context that the default limit allows. See `fill_max_dpe_contexts`
+    // for the contexts Caliptra creates itself.
+    let caliptra_contexts = if model.subsystem_mode() { 6 } else { 2 };
+    for _ in 0..PL0_DPE_ACTIVE_CONTEXT_DEFAULT_THRESHOLD - caliptra_contexts {
+        let _ = execute_dpe_cmd(
+            &mut model,
+            CaliptraDpeProfile::Ecc384,
+            &mut Command::DeriveContext(&derive_context_cmd),
+            DpeResult::Success,
+        );
+    }
+    let _ = execute_dpe_cmd(
+        &mut model,
+        CaliptraDpeProfile::Ecc384,
+        &mut Command::DeriveContext(&derive_context_cmd),
+        DpeResult::MboxCmdFailure(CaliptraError::RUNTIME_PL0_USED_DPE_CONTEXT_THRESHOLD_REACHED),
+    );
+
+    let image =
+        caliptra_builder::build_and_sign_image(&FMC_WITH_UART, &APP_WITH_UART, image_options)
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+    model
+        .mailbox_execute(u32::from(CommandId::FIRMWARE_LOAD), &image)
+        .unwrap();
+
+    // Being at the limit is valid, so attestation must still be enabled.
+    // `get_fwinfo` asserts attestation_disabled == 0.
+    get_fwinfo(&mut model);
 }
 
 #[test]

@@ -396,6 +396,9 @@ impl HwModel for ModelEmulated {
         std::hash::Hash::hash_slice(params.rom, &mut hasher);
         let image_tag = hasher.finish();
         let mci_regs = cpu.bus.inner().bus.mci_external_regs();
+        if params.subsystem_mode {
+            mci_regs.provision_mcu_sram_for_core_model();
+        }
 
         let mut m = ModelEmulated {
             output,
