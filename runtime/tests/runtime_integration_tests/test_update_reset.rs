@@ -9,8 +9,8 @@ use caliptra_api::mailbox::ExternalMailboxCmdReq;
 pub use caliptra_api::SocManager;
 use caliptra_builder::{
     firmware::{
-        runtime_tests::{MBOX, MBOX_FPGA, MBOX_WITHOUT_UART, MBOX_WITHOUT_UART_FPGA},
-        APP_WITH_UART, APP_WITH_UART_FPGA, FMC_FAKE_WITH_UART, FMC_WITH_UART,
+        runtime_tests::{MBOX, MBOX_WITHOUT_UART},
+        APP_WITH_UART, FMC_FAKE_WITH_UART, FMC_WITH_UART,
     },
     get_ci_rom_version, CiRomVersion, FwId, ImageOptions,
 };
@@ -64,27 +64,15 @@ fn external_fw_load_req(staging_offset: usize, image_size: usize) -> MailboxReq 
 }
 
 pub fn mbox_test_image() -> &'static FwId<'static> {
-    if cfg!(any(feature = "fpga_realtime", feature = "fpga_subsystem")) {
-        &MBOX_FPGA
-    } else {
-        &MBOX
-    }
+    &MBOX
 }
 
 pub fn mbox_test_image_without_uart() -> &'static FwId<'static> {
-    if cfg!(any(feature = "fpga_realtime", feature = "fpga_subsystem")) {
-        &MBOX_WITHOUT_UART_FPGA
-    } else {
-        &MBOX_WITHOUT_UART
-    }
+    &MBOX_WITHOUT_UART
 }
 
 fn app_test_image() -> &'static FwId<'static> {
-    if cfg!(any(feature = "fpga_realtime", feature = "fpga_subsystem")) {
-        &APP_WITH_UART_FPGA
-    } else {
-        &APP_WITH_UART
-    }
+    &APP_WITH_UART
 }
 
 const OPCODE_INVALIDATE_DPE_INDEX_CACHE: u32 = 0x6000_0004;
@@ -473,11 +461,7 @@ fn test_context_tags_validation() {
         .unwrap();
 
     // trigger update reset
-    let fw_id = if cfg!(all(feature = "fpga_realtime", feature = "fpga_subsystem")) {
-        &MBOX_WITHOUT_UART
-    } else {
-        &MBOX_WITHOUT_UART_FPGA
-    };
+    let fw_id = &MBOX_WITHOUT_UART;
     update_fw(&mut model, fw_id, image_options);
 
     model.step_until(|m| {
@@ -1036,14 +1020,7 @@ fn test_key_ladder_stable_across_fw_updates() {
     // Update both FMC and app FW, and ensure the key ladder is still identical.
 
     let (fmc_a, app_a) = (&FMC_WITH_UART, mbox_test_image());
-    let (fmc_b, app_b) = (
-        &FMC_FAKE_WITH_UART,
-        if cfg!(feature = "fpga_subsystem") {
-            &MBOX_WITHOUT_UART_FPGA
-        } else {
-            &MBOX_WITHOUT_UART
-        },
-    );
+    let (fmc_b, app_b) = (&FMC_FAKE_WITH_UART, &MBOX_WITHOUT_UART);
 
     let ladder_a = {
         let mut model =

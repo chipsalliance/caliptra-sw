@@ -6,7 +6,7 @@ use caliptra_api::mailbox::{
     OcpLockGenerateMekResp, OcpLockInitializeMekSecretReq, OcpLockLoadMekReq, OcpLockLoadMekResp,
     WrappedKey,
 };
-use caliptra_builder::{firmware::APP_WITH_UART_OCP_LOCK_FPGA, ImageOptions};
+use caliptra_builder::{firmware::APP_WITH_UART_OCP_LOCK, ImageOptions};
 use caliptra_error::CaliptraError;
 use caliptra_hw_model::{DefaultHwModel, HwModel, ModelError};
 use caliptra_image_types::FwVerificationPqcKeyType;
@@ -92,7 +92,7 @@ fn validate_success_response(
 fn update_reset(model: &mut DefaultHwModel) {
     update_fw(
         model,
-        &APP_WITH_UART_OCP_LOCK_FPGA,
+        &APP_WITH_UART_OCP_LOCK,
         ImageOptions {
             pqc_key_type: FwVerificationPqcKeyType::LMS,
             ..Default::default()

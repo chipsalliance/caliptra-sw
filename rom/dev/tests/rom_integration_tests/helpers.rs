@@ -60,10 +60,7 @@ pub fn assert_fatal_fw_load(
 }
 
 pub fn rom_from_env() -> &'static FwId<'static> {
-    firmware::rom_from_env_fpga(cfg!(any(
-        feature = "fpga_subsystem",
-        feature = "fpga_realtime"
-    )))
+    firmware::rom_from_env()
 }
 
 // Start a firmware load via mailbox (non-blocking), used in tests that
@@ -102,10 +99,7 @@ pub fn build_hw_model(fuses: Fuses) -> DefaultHwModel {
 }
 
 pub fn build_hw_model_with_mfg_flags(fuses: Fuses, mfg_flags: MfgFlags) -> DefaultHwModel {
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let image_info = vec![
         ImageInfo::new(
             StackRange::new(ROM_STACK_ORG + ROM_STACK_SIZE, ROM_STACK_ORG),
@@ -145,11 +139,7 @@ pub fn build_hw_model_with_mfg_flags(fuses: Fuses, mfg_flags: MfgFlags) -> Defau
 pub fn build_image_bundle(image_options: ImageOptions) -> ImageBundle {
     caliptra_builder::build_and_sign_image(
         &firmware::FMC_WITH_UART,
-        if cfg!(feature = "fpga_subsystem") {
-            &firmware::APP_WITH_UART_FPGA
-        } else {
-            &firmware::APP_WITH_UART
-        },
+        &firmware::APP_WITH_UART,
         image_options,
     )
     .unwrap()

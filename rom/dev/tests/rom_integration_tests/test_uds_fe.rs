@@ -31,10 +31,7 @@ fn test_uds_programming_no_active_mode() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
     let dbg_manuf_service = *DbgManufServiceRegReq::default().set_uds_program_req(true);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -63,10 +60,7 @@ fn test_uds_programming_debug_intent_set() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
     let dbg_manuf_service = *DbgManufServiceRegReq::default().set_uds_program_req(true);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -96,10 +90,7 @@ fn test_uds_programming_granularity_64bit() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
     let dbg_manuf_service = *DbgManufServiceRegReq::default().set_uds_program_req(true);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -130,10 +121,7 @@ fn test_uds_programming_configurable_status_reg_offset() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
     let dbg_manuf_service = *DbgManufServiceRegReq::default().set_uds_program_req(true);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new_unbooted(caliptra_hw_model::InitParams {
         rom: &rom,
         security_state,
@@ -162,10 +150,7 @@ fn test_uds_programming_granularity_32bit() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
     let dbg_manuf_service = *DbgManufServiceRegReq::default().set_uds_program_req(true);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -196,10 +181,7 @@ fn test_uds_programming_granularity_32bit() {
 fn test_uds_zeroization_64bit() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -244,10 +226,7 @@ fn test_uds_zeroization_64bit() {
 fn test_uds_zeroization_32bit() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -292,10 +271,7 @@ fn test_uds_zeroization_32bit() {
 fn test_zeroize_fe_partitions_one_at_a_time_64bit() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
 
     // FE partition flags in order: FE0, FE1, FE2, FE3
     let fe_flags = [
@@ -352,10 +328,7 @@ fn test_zeroize_fe_partitions_one_at_a_time_64bit() {
 fn test_zeroize_fe_partitions_one_at_a_time_32bit() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
 
     // FE partition flags in order: FE0, FE1, FE2, FE3
     let fe_flags = [
@@ -412,10 +385,7 @@ fn test_zeroize_fe_partitions_one_at_a_time_32bit() {
 fn test_zeroize_all_partitions_single_shot() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -472,10 +442,7 @@ fn test_zeroize_all_partitions_single_shot() {
 fn test_zeroize_failure_propagation() {
     let security_state =
         *SecurityState::default().set_device_lifecycle(DeviceLifecycle::Manufacturing);
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
 
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {

@@ -6,7 +6,7 @@ use caliptra_api::{
 };
 #[allow(unused_imports)]
 use caliptra_builder::{
-    firmware::{self, APP_WITH_UART, APP_WITH_UART_FPGA, FMC_WITH_UART},
+    firmware::{self, APP_WITH_UART, FMC_WITH_UART},
     version, ImageOptions,
 };
 use caliptra_common::{fips::FipsVersionCmd, mailbox_api::CommandId, RomBootStatus::*};
@@ -27,18 +27,11 @@ fn test_warm_reset_success() {
         .set_debug_locked(true)
         .set_device_lifecycle(DeviceLifecycle::Production);
 
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let fw_svn = 9;
     let image = caliptra_builder::build_and_sign_image(
         &FMC_WITH_UART,
-        if cfg!(feature = "fpga_subsystem") {
-            &firmware::APP_WITH_UART_FPGA
-        } else {
-            &firmware::APP_WITH_UART
-        },
+        &firmware::APP_WITH_UART,
         ImageOptions {
             fw_svn,
             ..Default::default()
@@ -300,17 +293,10 @@ fn test_warm_reset_version() {
     let fmc_version = 3;
     let app_version = 5;
 
-    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env_fpga(cfg!(
-        feature = "fpga_subsystem"
-    )))
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(firmware::rom_from_env()).unwrap();
     let image = caliptra_builder::build_and_sign_image(
         &FMC_WITH_UART,
-        if cfg!(feature = "fpga_subsystem") {
-            &firmware::APP_WITH_UART_FPGA
-        } else {
-            &firmware::APP_WITH_UART
-        },
+        &firmware::APP_WITH_UART,
         ImageOptions {
             fmc_version,
             app_version,

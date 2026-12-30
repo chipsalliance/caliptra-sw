@@ -63,11 +63,7 @@ const TEST_AUX: [u8; OCP_LOCK_ENCRYPTION_ENGINE_AUX_SIZE] =
 #[cfg_attr(feature = "fpga_realtime", ignore)]
 #[test]
 fn test_hek_metadata_never_reported() {
-    let fw_id = if cfg!(feature = "fpga_subsystem") {
-        &runtime_tests::MBOX_FPGA
-    } else {
-        &runtime_tests::MBOX
-    };
+    let fw_id = &runtime_tests::MBOX;
     let mut model = boot_ocp_lock_runtime(OcpLockBootParams {
         // This test assumes OCP LOCK is always enabled.
         force_ocp_lock_en: true,
@@ -84,11 +80,7 @@ fn test_hek_metadata_never_reported() {
 #[cfg_attr(feature = "fpga_realtime", ignore)]
 #[test]
 fn test_hek_available() {
-    let fw_id = if cfg!(feature = "fpga_subsystem") {
-        &runtime_tests::MBOX_FPGA
-    } else {
-        &runtime_tests::MBOX
-    };
+    let fw_id = &runtime_tests::MBOX;
     let mut model = boot_ocp_lock_runtime(OcpLockBootParams {
         hek_available: true,
         force_ocp_lock_en: true,

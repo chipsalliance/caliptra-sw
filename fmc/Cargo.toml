@@ -40,8 +40,8 @@ openssl.workspace = true
 default = ["std", "cfi"]
 emu = ["caliptra-common/emu", "caliptra-drivers/emu"]
 fake-fmc = []
-fpga_realtime = ["caliptra-drivers/fpga_realtime", "caliptra-hw-model/fpga_realtime"]
-fpga_subsystem = ["caliptra-drivers/fpga_subsystem", "caliptra-hw-model/fpga_subsystem"]
+fpga_realtime = ["caliptra-hw-model/fpga_realtime"]
+fpga_subsystem = ["caliptra-hw-model/fpga_subsystem"]
 itrng = ["caliptra-hw-model/itrng"]
 cfi = [
     "caliptra-drivers/cfi",

@@ -4,7 +4,7 @@ use caliptra_api::mailbox::{
     MailboxReq, OcpLockReportHekMetadataReq, OcpLockReportHekMetadataResp,
     OcpLockReportHekMetadataRespFlags,
 };
-use caliptra_builder::firmware::ROM_FPGA_WITH_UART;
+use caliptra_builder::firmware::ROM_WITH_UART;
 use caliptra_common::mailbox_api::{CommandId, MailboxReqHeader};
 use caliptra_drivers::HekSeedState;
 use caliptra_hw_model::{DeviceLifecycle, Fuses, HwModel, SecurityState};
@@ -66,7 +66,7 @@ fn test_hek_seed_states() {
 
 #[test]
 fn test_invalid_hek_seed_state() {
-    let rom = caliptra_builder::build_firmware_rom(&ROM_FPGA_WITH_UART).unwrap();
+    let rom = caliptra_builder::build_firmware_rom(&ROM_WITH_UART).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,
@@ -120,7 +120,7 @@ fn hek_seed_state_helper(
     expects_hek_available: bool,
     hek_seed: [u32; 8],
 ) {
-    let rom = caliptra_builder::build_firmware_rom(&ROM_FPGA_WITH_UART).unwrap();
+    let rom = caliptra_builder::build_firmware_rom(&ROM_WITH_UART).unwrap();
     let mut hw = caliptra_hw_model::new(
         caliptra_hw_model::InitParams {
             rom: &rom,

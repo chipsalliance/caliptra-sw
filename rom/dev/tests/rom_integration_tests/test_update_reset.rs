@@ -9,7 +9,7 @@ use caliptra_builder::{
             FAKE_TEST_FMC_INTERACTIVE, FAKE_TEST_FMC_WITH_UART, TEST_FMC_INTERACTIVE,
             TEST_FMC_WITH_UART, TEST_RT_WITH_UART,
         },
-        APP_WITH_UART_FPGA,
+        APP_WITH_UART,
     },
     FwId, ImageOptions,
 };
@@ -97,7 +97,7 @@ fn test_update_reset_success() {
             let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_INTERACTIVE,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -150,7 +150,7 @@ fn test_update_reset_axi_source_bounds() {
         let rom = caliptra_builder::build_firmware_rom(helpers::rom_from_env()).unwrap();
         let image_bundle = caliptra_builder::build_and_sign_image(
             &TEST_FMC_INTERACTIVE,
-            &APP_WITH_UART_FPGA,
+            &APP_WITH_UART,
             ImageOptions {
                 pqc_key_type,
                 ..Default::default()
@@ -228,7 +228,7 @@ fn test_update_reset_runtime_gap() {
             let rom = caliptra_builder::build_firmware_rom(helpers::rom_from_env()).unwrap();
             let mut image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_INTERACTIVE,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 ImageOptions {
                     pqc_key_type,
                     ..Default::default()
@@ -301,7 +301,7 @@ fn test_update_reset_no_mailbox_cmd() {
             let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_WITH_UART,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -365,7 +365,7 @@ fn test_update_reset_non_fw_load_cmd() {
             let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_WITH_UART,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -427,7 +427,7 @@ fn test_update_reset_verify_image_failure() {
             let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_WITH_UART,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -510,7 +510,7 @@ fn test_update_reset_boot_status() {
             let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_INTERACTIVE,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -583,7 +583,7 @@ fn test_update_reset_post_load_digest_mismatch_is_fatal() {
     let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
     let image_bundle = caliptra_builder::build_and_sign_image(
         &TEST_FMC_INTERACTIVE,
-        &APP_WITH_UART_FPGA,
+        &APP_WITH_UART,
         image_options,
     )
     .unwrap();
@@ -662,7 +662,7 @@ fn test_update_reset_vendor_ecc_pub_key_idx_dv_mismatch() {
             };
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_INTERACTIVE,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -695,7 +695,7 @@ fn test_update_reset_vendor_ecc_pub_key_idx_dv_mismatch() {
 
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_WITH_UART,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -745,7 +745,7 @@ fn test_update_reset_vendor_lms_pub_key_idx_dv_mismatch() {
         };
         let image_bundle = caliptra_builder::build_and_sign_image(
             &TEST_FMC_INTERACTIVE,
-            &APP_WITH_UART_FPGA,
+            &APP_WITH_UART,
             image_options,
         )
         .unwrap();
@@ -761,7 +761,7 @@ fn test_update_reset_vendor_lms_pub_key_idx_dv_mismatch() {
         };
         let image_bundle2 = caliptra_builder::build_and_sign_image(
             &TEST_FMC_INTERACTIVE,
-            &APP_WITH_UART_FPGA,
+            &APP_WITH_UART,
             image_options,
         )
         .unwrap();
@@ -826,7 +826,7 @@ fn test_check_rom_update_reset_status_reg() {
             let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_INTERACTIVE,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options,
             )
             .unwrap();
@@ -938,7 +938,7 @@ fn test_update_reset_max_fw_image() {
             let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
             let image_bundle = caliptra_builder::build_and_sign_image(
                 &TEST_FMC_INTERACTIVE,
-                &APP_WITH_UART_FPGA,
+                &APP_WITH_UART,
                 image_options.clone(),
             )
             .unwrap();
@@ -1027,7 +1027,7 @@ fn test_update_reset_fmc_load_addr_mismatch() {
         let rom = caliptra_builder::build_firmware_rom(crate::helpers::rom_from_env()).unwrap();
         let image_bundle = caliptra_builder::build_and_sign_image(
             &TEST_FMC_INTERACTIVE,
-            &APP_WITH_UART_FPGA,
+            &APP_WITH_UART,
             ImageOptions::default(),
         )
         .unwrap();

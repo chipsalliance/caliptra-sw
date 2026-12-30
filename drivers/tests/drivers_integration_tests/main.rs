@@ -393,13 +393,7 @@ fn test_hmac() {
 
 #[test]
 fn test_keyvault() {
-    run_driver_test(
-        if cfg!(any(feature = "fpga_realtime", feature = "fpga_subsystem")) {
-            &firmware::driver_tests::KEYVAULT_FPGA
-        } else {
-            &firmware::driver_tests::KEYVAULT
-        },
-    );
+    run_driver_test(&firmware::driver_tests::KEYVAULT);
 }
 
 #[test]
@@ -1463,8 +1457,6 @@ fn test_dma_checked_word_recovers_from_busy_error() {
 fn test_dma_sha384() {
     if cfg!(feature = "fpga_realtime") {
         // not supported
-    } else if cfg!(feature = "fpga_subsystem") {
-        run_driver_test(&firmware::driver_tests::DMA_SHA384_FPGA);
     } else {
         run_driver_test(&firmware::driver_tests::DMA_SHA384);
     }

@@ -2,11 +2,7 @@
 use caliptra_api::soc_mgr::SocManager;
 use caliptra_auth_man_gen::default_test_manifest::DEFAULT_MCU_FW;
 use caliptra_builder::{
-    firmware::{
-        self,
-        runtime_tests::{MOCK_RT_INTERACTIVE, MOCK_RT_INTERACTIVE_FPGA},
-        APP_WITH_UART, FMC_WITH_UART,
-    },
+    firmware::{self, runtime_tests::MOCK_RT_INTERACTIVE, APP_WITH_UART, FMC_WITH_UART},
     ImageOptions,
 };
 use caliptra_common::RomBootStatus::*;
@@ -52,9 +48,7 @@ fn test_boot_status_reporting() {
             pqc_key_type: *pqc_key_type,
             ..Default::default()
         };
-        let rom =
-            caliptra_builder::rom_for_fw_integration_tests_fpga(cfg!(feature = "fpga_subsystem"))
-                .unwrap();
+        let rom = caliptra_builder::rom_for_fw_integration_tests().unwrap();
 
         let image = caliptra_builder::build_and_sign_image(
             &firmware::FMC_WITH_UART,
@@ -99,16 +93,10 @@ fn test_fht_info() {
             pqc_key_type,
             ..Default::default()
         };
-        let rom =
-            caliptra_builder::rom_for_fw_integration_tests_fpga(cfg!(feature = "fpga_subsystem"))
-                .unwrap();
+        let rom = caliptra_builder::rom_for_fw_integration_tests().unwrap();
         let image = caliptra_builder::build_and_sign_image(
             &FMC_WITH_UART,
-            &if cfg!(feature = "fpga_subsystem") {
-                MOCK_RT_INTERACTIVE_FPGA
-            } else {
-                MOCK_RT_INTERACTIVE
-            },
+            &MOCK_RT_INTERACTIVE,
             image_options,
         )
         .unwrap();
@@ -145,16 +133,10 @@ fn test_pcr_log() {
             fuse_pqc_key_type: pqc_key_type as u32,
             ..Default::default()
         };
-        let rom =
-            caliptra_builder::rom_for_fw_integration_tests_fpga(cfg!(feature = "fpga_subsystem"))
-                .unwrap();
+        let rom = caliptra_builder::rom_for_fw_integration_tests().unwrap();
         let image1 = caliptra_builder::build_and_sign_image(
             &FMC_WITH_UART,
-            &if cfg!(feature = "fpga_subsystem") {
-                MOCK_RT_INTERACTIVE_FPGA
-            } else {
-                MOCK_RT_INTERACTIVE
-            },
+            &MOCK_RT_INTERACTIVE,
             ImageOptions {
                 pqc_key_type,
                 ..Default::default()

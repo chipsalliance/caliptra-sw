@@ -4,7 +4,7 @@
 use crate::common;
 
 use caliptra_auth_man_gen::default_test_manifest::{default_test_soc_manifest, DEFAULT_MCU_FW};
-use caliptra_builder::firmware::{ROM_WITH_FIPS_TEST_HOOKS, ROM_WITH_FIPS_TEST_HOOKS_FPGA};
+use caliptra_builder::firmware::ROM_WITH_FIPS_TEST_HOOKS;
 use caliptra_common::mailbox_api::*;
 use caliptra_drivers::{CaliptraError, FipsTestHook};
 use caliptra_hw_model::{BootParams, DeviceLifecycle, HwModel, InitParams, SecurityState};
@@ -164,12 +164,7 @@ pub fn attempt_ssp_access_rom() {
 #[test]
 #[cfg(not(feature = "test_env_immutable_rom"))]
 pub fn attempt_ssp_access_fw_load() {
-    let rom = caliptra_builder::build_firmware_rom(&if cfg!(feature = "fpga_subsystem") {
-        ROM_WITH_FIPS_TEST_HOOKS_FPGA
-    } else {
-        ROM_WITH_FIPS_TEST_HOOKS
-    })
-    .unwrap();
+    let rom = caliptra_builder::build_firmware_rom(&ROM_WITH_FIPS_TEST_HOOKS).unwrap();
 
     let fw_image = fips_fw_image();
     let (manifest, _) = ImageManifest::read_from_prefix(&fw_image).unwrap();
