@@ -1,6 +1,6 @@
 // Licensed under the Apache-2.0 license
 
-use crate::hmac::{KeyReadControl, KeyReadStatus, KEY_RW_TICKS};
+use crate::hmac::{KeyReadControl, KeyReadStatus};
 use crate::{KeyUsage, KeyVault};
 use caliptra_emu_bus::{
     ActionHandle, BusError, Clock, Event, ReadOnlyRegister, ReadWriteRegister, Timer,
@@ -95,7 +95,8 @@ impl AesClp {
                     + KeyReadStatus::ERROR::CLEAR,
             );
 
-            self.op_key_read_complete_action = Some(self.timer.schedule_poll_in(KEY_RW_TICKS));
+            self.op_key_read_complete_action =
+                Some(self.timer.schedule_poll_in(KeyVault::read_ticks(8)));
         }
 
         Ok(())
