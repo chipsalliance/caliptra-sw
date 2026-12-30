@@ -5,7 +5,7 @@ use crate::PROJECT_ROOT;
 use anyhow::{bail, Result};
 use caliptra_auth_man_gen::default_test_manifest::{default_test_soc_manifest, DEFAULT_MCU_FW};
 use caliptra_builder::{
-    firmware::{APP_WITH_UART_FPGA, FMC_FPGA_WITH_UART},
+    firmware::{APP_WITH_UART, FMC_WITH_UART},
     ImageOptions,
 };
 use caliptra_image_crypto::OsslCrypto as Crypto;
@@ -130,7 +130,7 @@ pub fn build_ocp_recovery_images(
         ..Default::default()
     };
     let image_bundle =
-        caliptra_builder::build_and_sign_image(&FMC_FPGA_WITH_UART, &APP_WITH_UART_FPGA, opts)?;
+        caliptra_builder::build_and_sign_image(&FMC_WITH_UART, &APP_WITH_UART, opts)?;
     let bundle_bytes = image_bundle
         .to_bytes()
         .map_err(|e| anyhow::anyhow!("Failed to serialize image bundle: {e}"))?;

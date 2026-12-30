@@ -10,7 +10,7 @@ use crate::common::{
     RuntimeTestArgs, TEST_LABEL,
 };
 use caliptra_api::SocManager;
-use caliptra_builder::firmware::{APP_WITH_UART, APP_WITH_UART_FPGA, FMC_WITH_UART};
+use caliptra_builder::firmware::{APP_WITH_UART, FMC_WITH_UART};
 use caliptra_builder::ImageOptions;
 use caliptra_common::mailbox_api::{
     CommandId, GetIdevCertResp, GetIdevEcc384CertReq, GetIdevEcc384InfoResp, GetIdevMldsa87CertReq,
@@ -596,18 +596,11 @@ pub fn test_all_measurement_apis() {
         let measurement = TciMeasurement(measurement);
         let tci_type: [u8; 4] = [101, 102, 103, 104];
         let rom = crate::common::rom_for_fw_integration_tests().unwrap();
-        let fw_image = caliptra_builder::build_and_sign_image(
-            &FMC_WITH_UART,
-            &if cfg!(feature = "fpga_subsystem") {
-                APP_WITH_UART_FPGA
-            } else {
-                APP_WITH_UART
-            },
-            image_options,
-        )
-        .unwrap()
-        .to_bytes()
-        .unwrap();
+        let fw_image =
+            caliptra_builder::build_and_sign_image(&FMC_WITH_UART, &APP_WITH_UART, image_options)
+                .unwrap()
+                .to_bytes()
+                .unwrap();
 
         //
         // 1. ROM STASH MEASUREMENT

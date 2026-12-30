@@ -15,42 +15,10 @@ pub fn rom_from_env() -> &'static FwId<'static> {
     }
 }
 
-pub fn rom_from_env_fpga(fpga: bool) -> &'static FwId<'static> {
-    match (
-        std::env::var("CPTRA_ROM_TYPE").as_ref().map(|s| s.as_str()),
-        fpga,
-    ) {
-        (Ok("ROM"), _) => &ROM,
-        (Ok("ROM_WITHOUT_UART"), true) => &ROM_FPGA,
-        (Ok("ROM_WITHOUT_UART"), false) => &ROM,
-        (Ok("ROM_WITH_UART"), true) => &ROM_FPGA_WITH_UART,
-        (Ok("ROM_WITH_UART"), false) => &ROM_WITH_UART,
-        (Ok(s), _) => panic!("unexpected CPRTA_TEST_ROM env-var value: {s:?}"),
-        (Err(_), true) => &ROM_FPGA_WITH_UART,
-        (Err(_), false) => &ROM_WITH_UART,
-    }
-}
-
-pub fn fake_rom(fpga: bool) -> &'static FwId<'static> {
-    if fpga {
-        &ROM_FAKE_WITH_UART_FPGA
-    } else {
-        &ROM_FAKE_WITH_UART
-    }
-}
-
 pub const ROM: FwId = FwId {
     crate_name: "caliptra-rom",
     bin_name: "caliptra-rom",
     fw_type: FirmwareType::Source { features: &["cfi"] },
-};
-
-pub const ROM_FPGA: FwId = FwId {
-    crate_name: "caliptra-rom",
-    bin_name: "caliptra-rom",
-    fw_type: FirmwareType::Source {
-        features: &["fpga_realtime", "cfi"],
-    },
 };
 
 pub const ROM_WITH_UART: FwId = FwId {
@@ -66,14 +34,6 @@ pub const ROM_FAKE_WITH_UART: FwId = FwId {
     bin_name: "caliptra-rom",
     fw_type: FirmwareType::Source {
         features: &["emu", "fake-rom", "cfi"],
-    },
-};
-
-pub const ROM_FAKE_WITH_UART_FPGA: FwId = FwId {
-    crate_name: "caliptra-rom",
-    bin_name: "caliptra-rom",
-    fw_type: FirmwareType::Source {
-        features: &["emu", "fake-rom", "fpga_realtime", "cfi"],
     },
 };
 
@@ -119,23 +79,6 @@ pub const ROM_2_1_3_RELEASE: FwId = FwId {
     },
 };
 
-pub const ROM_WITH_FIPS_TEST_HOOKS_FPGA: FwId = FwId {
-    crate_name: "caliptra-rom",
-    bin_name: "caliptra-rom",
-    fw_type: FirmwareType::Source {
-        features: &["fips-test-hooks", "fpga_realtime", "cfi"],
-    },
-};
-
-// TODO: delete this when AXI DMA is fixed in the FPGA
-pub const ROM_FPGA_WITH_UART: FwId = FwId {
-    crate_name: "caliptra-rom",
-    bin_name: "caliptra-rom",
-    fw_type: FirmwareType::Source {
-        features: &["emu", "fpga_realtime", "cfi"],
-    },
-};
-
 pub const FMC_WITH_UART: FwId = FwId {
     crate_name: "caliptra-fmc",
     bin_name: "caliptra-fmc",
@@ -149,15 +92,6 @@ pub const FMC_FAKE_WITH_UART: FwId = FwId {
     bin_name: "caliptra-fmc",
     fw_type: FirmwareType::Source {
         features: &["emu", "fake-fmc", "cfi"],
-    },
-};
-
-// TODO: delete this when AXI DMA is fixed in the FPGA
-pub const FMC_FPGA_WITH_UART: FwId = FwId {
-    crate_name: "caliptra-fmc",
-    bin_name: "caliptra-fmc",
-    fw_type: FirmwareType::Source {
-        features: &["emu", "fpga_realtime", "cfi"],
     },
 };
 
@@ -190,36 +124,6 @@ pub const APP_WITH_UART_FIPS_TEST_HOOKS: FwId = FwId {
     bin_name: "caliptra-runtime",
     fw_type: FirmwareType::Source {
         features: &["emu", "fips_self_test", "fips-test-hooks", "cfi"],
-    },
-};
-
-pub const APP_WITH_UART_FIPS_TEST_HOOKS_FPGA: FwId = FwId {
-    crate_name: "caliptra-runtime",
-    bin_name: "caliptra-runtime",
-    fw_type: FirmwareType::Source {
-        features: &[
-            "emu",
-            "fips_self_test",
-            "fips-test-hooks",
-            "fpga_subsystem",
-            "cfi",
-        ],
-    },
-};
-
-pub const APP_WITH_UART_FPGA: FwId = FwId {
-    crate_name: "caliptra-runtime",
-    bin_name: "caliptra-runtime",
-    fw_type: FirmwareType::Source {
-        features: &["emu", "fips_self_test", "fpga_realtime", "cfi"],
-    },
-};
-
-pub const APP_WITH_UART_OCP_LOCK_FPGA: FwId = FwId {
-    crate_name: "caliptra-runtime",
-    bin_name: "caliptra-runtime",
-    fw_type: FirmwareType::Source {
-        features: &["emu", "fips_self_test", "fpga_realtime", "ocp-lock", "cfi"],
     },
 };
 
@@ -361,14 +265,6 @@ pub mod driver_tests {
 
     pub const KEYVAULT: FwId = FwId {
         bin_name: "keyvault",
-        ..BASE_FWID
-    };
-
-    pub const KEYVAULT_FPGA: FwId = FwId {
-        bin_name: "keyvault",
-        fw_type: FirmwareType::Source {
-            features: &["emu", "fpga_realtime"],
-        },
         ..BASE_FWID
     };
 
@@ -567,52 +463,30 @@ pub mod driver_tests {
         ..BASE_FWID
     };
 
-    // TODO: delete this when AXI DMA is fixed in the FPGA
-    pub const DMA_SHA384_FPGA: FwId = FwId {
-        bin_name: "dma_sha384",
-        fw_type: FirmwareType::Source {
-            features: &["emu", "fpga_subsystem", "dma-sha384"],
-        },
-        ..BASE_FWID
-    };
-
     pub const OCP_LOCK: FwId = FwId {
         bin_name: "ocp_lock",
-        fw_type: FirmwareType::Source {
-            features: &["fpga_realtime"],
-        },
+        fw_type: FirmwareType::Source { features: &[] },
         ..BASE_FWID
     };
 
     pub const OCP_LOCK_WARM_RESET: FwId = FwId {
         bin_name: "ocp_lock_warm_reset",
-        fw_type: FirmwareType::Source {
-            features: &["fpga_realtime"],
-        },
+        fw_type: FirmwareType::Source { features: &[] },
         ..BASE_FWID
     };
 
     pub const DMA_AES: FwId = FwId {
         bin_name: "dma_aes",
-        fw_type: FirmwareType::Source {
-            features: &["emu", "fpga_subsystem"],
-        },
         ..BASE_FWID
     };
 
     pub const AXI_BYPASS: FwId = FwId {
         bin_name: "axi_bypass",
-        fw_type: FirmwareType::Source {
-            features: &["emu", "fpga_subsystem"],
-        },
         ..BASE_FWID
     };
 
     pub const HPKE: FwId = FwId {
         bin_name: "hpke",
-        fw_type: FirmwareType::Source {
-            features: &["emu", "fpga_subsystem"],
-        },
         ..BASE_FWID
     };
 }
@@ -709,27 +583,11 @@ pub mod runtime_tests {
         ..RUNTIME_TEST_FWID_BASE
     };
 
-    pub const MBOX_FPGA: FwId = FwId {
-        bin_name: "mbox",
-        fw_type: FirmwareType::Source {
-            features: &["emu", "riscv", "runtime", "fpga_realtime", "cfi"],
-        },
-        ..RUNTIME_TEST_FWID_BASE
-    };
-
     // Used to test updates between RT FW images.
     pub const MBOX_WITHOUT_UART: FwId = FwId {
         bin_name: "mbox",
         fw_type: FirmwareType::Source {
             features: &["riscv", "runtime", "cfi"],
-        },
-        ..RUNTIME_TEST_FWID_BASE
-    };
-
-    pub const MBOX_WITHOUT_UART_FPGA: FwId = FwId {
-        bin_name: "mbox",
-        fw_type: FirmwareType::Source {
-            features: &["riscv", "runtime", "fpga_realtime", "cfi"],
         },
         ..RUNTIME_TEST_FWID_BASE
     };
@@ -741,14 +599,6 @@ pub mod runtime_tests {
 
     pub const MOCK_RT_INTERACTIVE: FwId = FwId {
         bin_name: "mock_rt_interact",
-        ..RUNTIME_TEST_FWID_BASE
-    };
-
-    pub const MOCK_RT_INTERACTIVE_FPGA: FwId = FwId {
-        bin_name: "mock_rt_interact",
-        fw_type: FirmwareType::Source {
-            features: &["emu", "riscv", "runtime", "fpga_realtime", "cfi"],
-        },
         ..RUNTIME_TEST_FWID_BASE
     };
 }
@@ -772,23 +622,15 @@ pub const PREBUILT_FW: &[&FwId] = &[&ROM_2_0_1_RELEASE, &FW_2_0_1_RELEASE, &ROM_
 
 pub const REGISTERED_FW: &[&FwId] = &[
     &ROM,
-    &ROM_FPGA,
     &ROM_WITH_UART,
     &ROM_FAKE_WITH_UART,
-    &ROM_FAKE_WITH_UART_FPGA,
     &ROM_WITH_FIPS_TEST_HOOKS,
-    &ROM_WITH_FIPS_TEST_HOOKS_FPGA,
-    &ROM_FPGA_WITH_UART,
     &FMC_WITH_UART,
     &FMC_FAKE_WITH_UART,
-    &FMC_FPGA_WITH_UART,
     &APP,
     &APP_WITH_UART,
     &APP_WITH_UART_OCP_LOCK,
     &APP_WITH_UART_FIPS_TEST_HOOKS,
-    &APP_WITH_UART_FIPS_TEST_HOOKS_FPGA,
-    &APP_WITH_UART_OCP_LOCK_FPGA,
-    &APP_WITH_UART_FPGA,
     &APP_ZEROS,
     &FMC_ZEROS,
     &caliptra_builder_tests::FWID,
@@ -812,7 +654,6 @@ pub const REGISTERED_FW: &[&FwId] = &[
     &driver_tests::ERROR_REPORTER,
     &driver_tests::HMAC,
     &driver_tests::KEYVAULT,
-    &driver_tests::KEYVAULT_FPGA,
     &driver_tests::MAILBOX_DRIVER_RESPONDER,
     &driver_tests::MAILBOX_DRIVER_SENDER,
     &driver_tests::MAILBOX_DRIVER_NEGATIVE_TESTS,
@@ -850,7 +691,6 @@ pub const REGISTERED_FW: &[&FwId] = &[
     &driver_tests::PERSISTENT,
     &driver_tests::DMA_CHECKED,
     &driver_tests::DMA_SHA384,
-    &driver_tests::DMA_SHA384_FPGA,
     &driver_tests::OCP_LOCK,
     &driver_tests::OCP_LOCK_WARM_RESET,
     &driver_tests::DMA_AES,
@@ -866,11 +706,8 @@ pub const REGISTERED_FW: &[&FwId] = &[
     &rom_tests::ROM_WITH_STASH_MEASUREMENT_FEATURE,
     &runtime_tests::BOOT,
     &runtime_tests::MBOX,
-    &runtime_tests::MBOX_FPGA,
     &runtime_tests::MBOX_WITHOUT_UART,
-    &runtime_tests::MBOX_WITHOUT_UART_FPGA,
     &runtime_tests::PERSISTENT_RT,
     &runtime_tests::MOCK_RT_INTERACTIVE,
-    &runtime_tests::MOCK_RT_INTERACTIVE_FPGA,
     &api_tests::MAILBOX,
 ];

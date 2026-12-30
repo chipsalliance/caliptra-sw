@@ -13,7 +13,7 @@ use caliptra_auth_man_types::{
     AuthManifestFlags, AuthManifestImageMetadata, AuthorizationManifest, ImageMetadataFlags,
 };
 use caliptra_builder::{
-    firmware::{APP_WITH_UART_OCP_LOCK, APP_WITH_UART_OCP_LOCK_FPGA, FMC_WITH_UART},
+    firmware::{APP_WITH_UART_OCP_LOCK, FMC_WITH_UART},
     FwId, ImageOptions,
 };
 use caliptra_common::{
@@ -300,7 +300,7 @@ pub const fn svn_to_bitmap(svn: u32) -> [u32; 4] {
 }
 
 pub fn rom_for_fw_integration_tests() -> io::Result<Cow<'static, [u8]>> {
-    caliptra_builder::rom_for_fw_integration_tests_fpga(cfg!(feature = "fpga_subsystem"))
+    caliptra_builder::rom_for_fw_integration_tests()
 }
 
 pub fn start_rt_test_pqc_model(
@@ -316,13 +316,8 @@ pub fn start_rt_test_pqc_model(
         }
     }
 
-    let fpga = cfg!(any(feature = "fpga_realtime", feature = "fpga_subsystem"));
     let ocp_lock = args.ocp_lock_en || cfg!(feature = "ocp-lock");
-    let default_rt_fwid = if fpga {
-        &APP_WITH_UART_OCP_LOCK_FPGA
-    } else {
-        &APP_WITH_UART_OCP_LOCK
-    };
+    let default_rt_fwid = &APP_WITH_UART_OCP_LOCK;
 
     let runtime_fwid = args.test_fwid.unwrap_or(default_rt_fwid);
     let fmc_fwid = args.test_fmc_fwid.unwrap_or(&FMC_WITH_UART);

@@ -8,8 +8,7 @@ use caliptra_api::SocManager;
 
 use caliptra_auth_man_gen::default_test_manifest::{default_test_soc_manifest, DEFAULT_MCU_FW};
 use caliptra_builder::firmware::{
-    APP_WITH_UART_FIPS_TEST_HOOKS, APP_WITH_UART_FIPS_TEST_HOOKS_FPGA, FMC_WITH_UART,
-    ROM_WITH_FIPS_TEST_HOOKS, ROM_WITH_FIPS_TEST_HOOKS_FPGA, ROM_WITH_UART,
+    APP_WITH_UART_FIPS_TEST_HOOKS, FMC_WITH_UART, ROM_WITH_FIPS_TEST_HOOKS, ROM_WITH_UART,
 };
 use caliptra_builder::{FwId, ImageOptions};
 use caliptra_common::mailbox_api::*;
@@ -22,11 +21,7 @@ use common::*;
 use zerocopy::{FromBytes, IntoBytes};
 
 fn rom_with_fips_test() -> &'static FwId<'static> {
-    if cfg!(feature = "fpga_subsystem") {
-        &ROM_WITH_FIPS_TEST_HOOKS_FPGA
-    } else {
-        &ROM_WITH_FIPS_TEST_HOOKS
-    }
+    &ROM_WITH_FIPS_TEST_HOOKS
 }
 
 // Helper function to upload firmware with subsystem mode support
@@ -241,11 +236,7 @@ fn self_test_failure_flow_rt_inner(
     // Build FW with test hooks and init to runtime
     let fw_image = caliptra_builder::build_and_sign_image(
         &FMC_WITH_UART,
-        &if cfg!(feature = "fpga_subsystem") {
-            APP_WITH_UART_FIPS_TEST_HOOKS_FPGA
-        } else {
-            APP_WITH_UART_FIPS_TEST_HOOKS
-        },
+        &APP_WITH_UART_FIPS_TEST_HOOKS,
         ImageOptions::default(),
     )
     .unwrap()
@@ -826,11 +817,7 @@ const MLKEM_PCT_TEST_SEEDS: [u8; 64] = [0x5a; 64];
 fn mlkem_pct_test_init() -> caliptra_hw_model::DefaultHwModel {
     let fw_image = caliptra_builder::build_and_sign_image(
         &FMC_WITH_UART,
-        &if cfg!(feature = "fpga_subsystem") {
-            APP_WITH_UART_FIPS_TEST_HOOKS_FPGA
-        } else {
-            APP_WITH_UART_FIPS_TEST_HOOKS
-        },
+        &APP_WITH_UART_FIPS_TEST_HOOKS,
         ImageOptions::default(),
     )
     .unwrap()

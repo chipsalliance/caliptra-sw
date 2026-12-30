@@ -7,7 +7,7 @@ use crate::common::{default_soc_manifest_bytes, run_rt_test, RuntimeTestArgs};
 use crate::common::{DEFAULT_MCU_FW, PQC_KEY_TYPE};
 use caliptra_api::SocManager;
 use caliptra_builder::{
-    firmware::{APP_WITH_UART, APP_WITH_UART_FPGA, FMC_WITH_UART},
+    firmware::{APP_WITH_UART, FMC_WITH_UART},
     ImageOptions,
 };
 use caliptra_common::{
@@ -265,11 +265,7 @@ fn test_fw_info_fe_redacted_digests() {
 #[cfg(feature = "slow_tests")]
 fn test_fw_info() {
     let fpga = cfg!(feature = "fpga_subsystem");
-    let app = if fpga {
-        &APP_WITH_UART_FPGA
-    } else {
-        &APP_WITH_UART
-    };
+    let app = &APP_WITH_UART;
     let mcu_fw_image: Option<&[u8]> = if fpga {
         Some(&DEFAULT_MCU_FW[..])
     } else {
