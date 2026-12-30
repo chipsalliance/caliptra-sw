@@ -3,8 +3,6 @@
 use caliptra_error::{CaliptraError, CaliptraResult};
 use caliptra_registers::soc_ifc_trng::SocIfcTrngReg;
 
-use crate::Array4x12;
-
 pub struct TrngExt {
     soc_ifc_trng: SocIfcTrngReg,
 }
@@ -14,7 +12,7 @@ impl TrngExt {
         Self { soc_ifc_trng }
     }
 
-    pub fn generate(&mut self) -> CaliptraResult<Array4x12> {
+    pub(crate) fn generate12_into(&mut self, out: &mut [u32; 12]) -> CaliptraResult<()> {
         const MAX_CYCLES_TO_WAIT: u32 = 250000;
 
         let regs = self.soc_ifc_trng.regs_mut();
@@ -26,9 +24,12 @@ impl TrngExt {
                 return Err(CaliptraError::DRIVER_TRNG_EXT_TIMEOUT);
             }
         }
-        let result = Array4x12::read_from_reg(regs.cptra_trng_data());
+        let data = regs.cptra_trng_data();
+        for (index, word) in out.iter_mut().enumerate() {
+            *word = data.at(index).read();
+        }
         regs.cptra_trng_status().write(|w| w.data_req(false));
-        Ok(result)
+        Ok(())
     }
 
     pub fn generate4(&mut self) -> CaliptraResult<(u32, u32, u32, u32)> {

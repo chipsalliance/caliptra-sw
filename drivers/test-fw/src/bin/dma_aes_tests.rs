@@ -201,8 +201,8 @@ fn dma_aes(dma: &mut Dma, aes: &mut Aes, trng: &mut Trng, src: u64, dst: u64, ma
         aes_mode: true,
         aes_gcm: true,
         block_mode: caliptra_drivers::dma::BlockMode::Other,
-    });
-    dma.wait_for_dma_complete();
+    })
+    .wait_or_halt();
 }
 
 fn run_dma_aes_test(
@@ -218,7 +218,7 @@ fn run_dma_aes_test(
 
     dma.flush();
     let len = max_len.div_ceil(4).min(output.len());
-    dma.setup_dma_read(DmaReadTransaction {
+    let transfer = dma.setup_dma_read(DmaReadTransaction {
         read_addr: dst.into(), // MCU SRAM, which should be encrypted output
         fixed_addr: false,
         length: (len * 4) as u32,
@@ -227,8 +227,8 @@ fn run_dma_aes_test(
         aes_gcm: false,
         block_mode: caliptra_drivers::dma::BlockMode::Other,
     });
-    dma.dma_read_fifo(&mut output[..len]);
-    dma.wait_for_dma_complete();
+    transfer.read_fifo(&mut output[..len]);
+    transfer.wait_or_halt();
 
     let output: &[u8] = output.as_bytes();
     assert_eq!(&output[..len * 4], &EXPECTED_CIPHERTEXT[..len * 4]);

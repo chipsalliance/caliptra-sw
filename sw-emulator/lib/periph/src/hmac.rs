@@ -37,7 +37,8 @@ register_bitfields! [
             HMAC512 = 1,
         ],
         CSR_MODE OFFSET(4) NUMBITS(1) [],
-        RSVD OFFSET(4) NUMBITS(28) [],
+        LAST OFFSET(5) NUMBITS(1) [],
+        RSVD OFFSET(6) NUMBITS(26) [],
     ],
 
     /// Status Register Fields
@@ -112,6 +113,14 @@ const INIT_TICKS: u64 = 280;
 
 /// The number of CPU clock cycles it takes to perform the hash update action.
 const UPDATE_TICKS: u64 = 188;
+
+/// Like `INIT_TICKS` and `UPDATE_TICKS`, for the HMAC core of Caliptra 2.2.
+const INIT_TICKS_2_2: u64 = 279;
+const UPDATE_TICKS_2_2: u64 = 95;
+
+/// The number of CPU clock cycles that LAST adds to either action on Caliptra
+/// 2.2, to make the tag from the inner digest.
+const LAST_TICKS_2_2: u64 = 185;
 
 /// LSFR Seed Size.
 const HMAC_LFSR_SEED_SIZE: usize = 48;
@@ -223,6 +232,10 @@ pub struct HmacSha {
 
     /// CSR Key
     csr_key: [u32; HMAC_KEY_SIZE_DWORD_512],
+
+    /// True if the core makes a tag only for blocks submitted with LAST, as in
+    /// Caliptra 2.2. Otherwise it makes a tag after every block.
+    tag_needs_last: bool,
 }
 
 impl HmacSha {
@@ -277,6 +290,34 @@ impl HmacSha {
             op_block_read_complete_action: None,
             op_tag_write_complete_action: None,
             csr_key: DEFAULT_CSR_HMAC_KEY,
+            tag_needs_last: false,
+        }
+    }
+
+    /// Create a new instance of the Caliptra 2.2 engine, which makes a tag only
+    /// for blocks submitted with LAST.
+    pub fn new_2_2(clock: &Clock, key_vault: KeyVault) -> Self {
+        Self {
+            tag_needs_last: true,
+            ..Self::new(clock, key_vault)
+        }
+    }
+
+    /// Returns the duration of the action in the control register.
+    fn op_ticks(&self) -> u64 {
+        let init = self.control.reg.is_set(Control::INIT);
+        if !self.tag_needs_last {
+            return if init { INIT_TICKS } else { UPDATE_TICKS };
+        }
+        let ticks = if init {
+            INIT_TICKS_2_2
+        } else {
+            UPDATE_TICKS_2_2
+        };
+        if self.control.reg.is_set(Control::LAST) {
+            ticks + LAST_TICKS_2_2
+        } else {
+            ticks
         }
     }
 
@@ -381,13 +422,13 @@ impl HmacSha {
                 }
 
                 // Schedule a future call to poll() complete the operation.
-                self.op_complete_action = Some(self.timer.schedule_poll_in(INIT_TICKS));
+                self.op_complete_action = Some(self.timer.schedule_poll_in(self.op_ticks()));
             } else if self.control.reg.is_set(Control::NEXT) {
                 // Update a HMAC engine with a new block
                 self.hmac.update(&bytes_from_words_le(&self.block));
 
                 // Schedule a future call to poll() complete the operation.
-                self.op_complete_action = Some(self.timer.schedule_poll_in(UPDATE_TICKS));
+                self.op_complete_action = Some(self.timer.schedule_poll_in(self.op_ticks()));
             }
         }
 
@@ -560,7 +601,12 @@ impl HmacSha {
             return;
         }
 
-        self.hmac.tag(self.tag[..key_len].as_mut_bytes());
+        if self.tag_needs_last && !self.control.reg.is_set(Control::LAST) {
+            // The 2.2 core sets VALID with the inner digest between commands.
+            self.hmac.inner_tag(self.tag[..key_len].as_mut_bytes());
+        } else {
+            self.hmac.tag(self.tag[..key_len].as_mut_bytes());
+        }
         // Don't reveal the tag to the CPU if the inputs came from the
         // key-vault.
         self.hide_tag_from_cpu = self.block_from_kv || self.key_from_kv;
@@ -576,6 +622,11 @@ impl HmacSha {
                     + TagWriteStatus::VALID::CLEAR
                     + TagWriteStatus::ERROR::CLEAR,
             );
+
+            // The hardware clears the enable when the write starts.
+            self.tag_write_ctrl
+                .reg
+                .modify(TagWriteControl::KEY_WRITE_EN::CLEAR);
 
             self.op_tag_write_complete_action = Some(
                 self.timer
@@ -717,6 +768,16 @@ impl HmacSha {
         self.key.fill(0);
         self.block.fill(0);
         self.tag.fill(0);
+
+        // Only the 2.2 core also resets the key vault write state.
+        if self.tag_needs_last {
+            self.tag_write_ctrl
+                .reg
+                .modify(TagWriteControl::KEY_WRITE_EN::CLEAR);
+            self.tag_write_status
+                .reg
+                .modify(TagWriteStatus::VALID::CLEAR);
+        }
     }
 }
 
@@ -1762,5 +1823,49 @@ mod tests {
     fn test_hmac_on_zero_key_invalid() {
         let key = [0; 64];
         check_invalid(&key);
+    }
+
+    #[test]
+    fn test_2_2_tag_needs_last() {
+        fn hash_block(mut hmac: HmacSha, clock: &Clock, last: bool) -> [u32; 12] {
+            for i in 0..12 {
+                hmac.write(RvSize::Word, OFFSET_KEY + i * 4, 0x0b0b_0b0b)
+                    .unwrap();
+            }
+            hmac.write(RvSize::Word, OFFSET_BLOCK, 0x8000_0000).unwrap();
+            hmac.write(RvSize::Word, OFFSET_BLOCK + 31 * 4, 1024)
+                .unwrap();
+            hmac.write(
+                RvSize::Word,
+                OFFSET_CONTROL,
+                (Control::INIT::SET + Control::LAST.val(last.into())).into(),
+            )
+            .unwrap();
+            while hmac.read(RvSize::Word, OFFSET_STATUS).unwrap() & Status::READY::SET.value == 0 {
+                clock.increment_and_process_timer_actions(1, &mut hmac);
+            }
+            std::array::from_fn(|i| {
+                hmac.read(RvSize::Word, OFFSET_TAG + i as RvAddr * 4)
+                    .unwrap()
+            })
+        }
+
+        let clock = Clock::new();
+        // HMAC-SHA384 of an empty message. The 2.1 core ignores LAST.
+        let tag = hash_block(HmacSha::new(&clock, KeyVault::new()), &clock, false);
+        assert_eq!(tag[0], 0xb93a3e87);
+        assert_eq!(
+            hash_block(HmacSha::new(&clock, KeyVault::new()), &clock, true),
+            tag
+        );
+
+        assert_eq!(
+            hash_block(HmacSha::new_2_2(&clock, KeyVault::new()), &clock, true),
+            tag
+        );
+        assert_ne!(
+            hash_block(HmacSha::new_2_2(&clock, KeyVault::new()), &clock, false),
+            tag
+        );
     }
 }

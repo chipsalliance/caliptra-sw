@@ -17,7 +17,7 @@ use caliptra_common::mailbox_api::{CommandId, ExternalMailboxCmdReq, MailboxReq}
 use caliptra_common::RomBootStatus::*;
 use caliptra_drivers::DataVault;
 use caliptra_error::CaliptraError;
-use caliptra_hw_model::{BootParams, Fuses, HwModel, InitParams};
+use caliptra_hw_model::{BootParams, DefaultHwModel, Fuses, HwModel, InitParams, ModelError};
 use caliptra_image_crypto::OsslCrypto as Crypto;
 use caliptra_image_elf::ElfExecutable;
 use caliptra_image_fake_keys::VENDOR_CONFIG_KEY_0;
@@ -612,10 +612,8 @@ fn test_update_reset_post_load_digest_mismatch_is_fatal() {
     hw.step_until_boot_status(UpdateResetStarted.into(), false);
     hw.step_until_boot_status(UpdateResetLoadManifestComplete.into(), false);
     hw.step_until_boot_status(UpdateResetImageVerificationComplete.into(), false);
-    hw.step_until_boot_status(UpdateResetPopulateDataVaultComplete.into(), false);
-    hw.step_until_boot_status(UpdateResetExtendKeyLadderComplete.into(), false);
-    hw.step_until_boot_status(UpdateResetExtendPcrComplete.into(), false);
 
+    // Tamper with the staged runtime after authentication but before ROM copies it into ICCM.
     let runtime_offset =
         image_bundle.manifest.as_bytes().len() + image_bundle.manifest.fmc.size as usize;
     let tamper_offset = runtime_offset + image_bundle.manifest.runtime.size as usize - 4;
@@ -636,9 +634,11 @@ fn test_update_reset_post_load_digest_mismatch_is_fatal() {
         hw.soc_ifc().cptra_fw_error_non_fatal().read(),
         expected_error
     );
+    // The loaded-image check fails before DataVault population, key-ladder extension or
+    // PCR extension, so no later update-reset boot status is reported.
     assert_eq!(
         hw.soc_ifc().cptra_boot_status().read(),
-        u32::from(UpdateResetExtendPcrComplete)
+        u32::from(UpdateResetImageVerificationComplete)
     );
 }
 
@@ -1031,6 +1031,7 @@ fn test_update_reset_fmc_load_addr_mismatch() {
             ImageOptions::default(),
         )
         .unwrap();
+        let image_bytes = image_bundle.to_bytes().unwrap();
 
         let mut hw = caliptra_hw_model::new(
             InitParams {
@@ -1039,16 +1040,26 @@ fn test_update_reset_fmc_load_addr_mismatch() {
                 ..Default::default()
             },
             BootParams {
-                fw_image: Some(&image_bundle.to_bytes().unwrap()),
+                fw_image: Some(&image_bytes),
                 ..Default::default()
             },
         )
         .unwrap();
 
-        hw.step_until_boot_status(ColdResetComplete.into(), true);
+        wait_for_fmc(&mut hw);
+
+        assert_eq!(
+            update_reset_cmd(&mut hw, CommandId::FIRMWARE_LOAD, &image_bytes),
+            Ok(None)
+        );
+        let data_vault_before = read_data_vault(&mut hw);
+        assert_eq!(
+            data_vault_before.rom_update_reset_status(),
+            u32::from(UpdateResetComplete)
+        );
 
         // FMC bytes are identical so the digest check passes, but the shifted
-        // load_addr must be rejected by the placement check.
+        // load_addr must be rejected by the placement check before state changes.
         let mut tampered = ImageBundle {
             manifest: image_bundle.manifest,
             fmc: image_bundle.fmc.clone(),
@@ -1059,13 +1070,51 @@ fn test_update_reset_fmc_load_addr_mismatch() {
         let tampered_bytes = rebuild_image_after_toc_change(&mut tampered);
 
         assert_eq!(
-            hw.mailbox_execute(u32::from(CommandId::FIRMWARE_LOAD), &tampered_bytes,),
-            Err(caliptra_hw_model::ModelError::MailboxCmdFailed(
+            update_reset_cmd(&mut hw, CommandId::FIRMWARE_LOAD, &tampered_bytes),
+            Err(ModelError::MailboxCmdFailed(
                 CaliptraError::IMAGE_VERIFIER_ERR_UPDATE_RESET_FMC_LOAD_ADDR_MISMATCH.into()
             ))
         );
 
+        let data_vault_after = read_data_vault(&mut hw);
+        assert_eq!(
+            data_vault_after.rom_update_reset_status(),
+            u32::from(UpdateResetComplete)
+        );
+        assert_eq!(data_vault_after.as_bytes(), data_vault_before.as_bytes());
+
+        // The prior update-reset status is retained, so a warm reset is not rejected.
+        warm_reset_and_wait_for_fmc(&mut hw);
         hw.mailbox_execute(0x1000_000C, &[]).unwrap();
         hw.step_until_exit_success().unwrap();
     }
+}
+
+fn read_data_vault(hw: &mut DefaultHwModel) -> DataVault {
+    let dv_bytes = hw.mailbox_execute(0x1000_0005, &[]).unwrap().unwrap();
+    DataVault::read_from_bytes(&dv_bytes).unwrap()
+}
+
+fn wait_for_fmc(hw: &mut DefaultHwModel) {
+    hw.step_until_or_timeout("Running Caliptra FMC", 30_000_000, |m| {
+        assert_eq!(m.soc_ifc().cptra_fw_error_fatal().read(), 0);
+        m.output().peek().contains("Running Caliptra FMC")
+    });
+}
+
+fn update_reset_cmd(
+    hw: &mut DefaultHwModel,
+    cmd: CommandId,
+    payload: &[u8],
+) -> Result<Option<Vec<u8>>, ModelError> {
+    hw.output().take(usize::MAX);
+    let res = hw.mailbox_execute(cmd.into(), payload);
+    wait_for_fmc(hw);
+    res
+}
+
+fn warm_reset_and_wait_for_fmc(hw: &mut DefaultHwModel) {
+    hw.output().take(usize::MAX);
+    hw.warm_reset_flow().unwrap();
+    wait_for_fmc(hw);
 }

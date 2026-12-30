@@ -797,10 +797,6 @@ fn command_wdt_timeout(configured_cycles: u64) -> caliptra_common::WdtTimeout {
 
 /// Handles mailbox commands when the command is ready
 pub fn handle_mailbox_commands(drivers: &mut Drivers) -> CaliptraResult<()> {
-    // Indicator to SOC that RT firmware is ready
-    drivers.soc_ifc.assert_ready_for_runtime();
-    caliptra_drivers::report_boot_status(RtBootStatus::RtReadyForCommands.into());
-
     // Disable attestation if in the middle of executing an mbox cmd during warm reset
     let command_was_running = drivers
         .persistent_data
@@ -826,9 +822,14 @@ pub fn handle_mailbox_commands(drivers: &mut Drivers) -> CaliptraResult<()> {
                 }
             }
         }
+        drivers.persistent_data.get_mut().fw.dpe.runtime_cmd_active = U8Bool::new(false);
     } else {
         cfi_assert!(!command_was_running);
     }
+
+    // Indicator to SOC that RT firmware is ready
+    drivers.soc_ifc.assert_ready_for_runtime();
+    caliptra_drivers::report_boot_status(RtBootStatus::RtReadyForCommands.into());
     #[cfg(feature = "riscv")]
     setup_mailbox_wfi(drivers);
     caliptra_common::wdt::stop_wdt(&mut drivers.soc_ifc);

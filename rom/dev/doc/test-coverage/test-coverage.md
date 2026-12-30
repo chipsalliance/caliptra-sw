@@ -170,7 +170,8 @@ behavior or checks state/data without expecting a ROM error code.
 | Verify update-reset boot status reporting | `test_update_reset_boot_status` | N/A |
 | Reject update reset when the vendor ECC key index does not match datavault state | `test_update_reset_vendor_ecc_pub_key_idx_dv_mismatch` | `IMAGE_VERIFIER_ERR_UPDATE_RESET_VENDOR_ECC_PUB_KEY_IDX_MISMATCH` |
 | Reject update reset when the vendor LMS/PQC key index does not match datavault state | `test_update_reset_vendor_lms_pub_key_idx_dv_mismatch` | `IMAGE_VERIFIER_ERR_UPDATE_RESET_VENDOR_PQC_PUB_KEY_IDX_MISMATCH` |
-| Reject update reset when the FMC load address does not match cold-reset state | `test_update_reset_fmc_load_addr_mismatch` | `IMAGE_VERIFIER_ERR_UPDATE_RESET_FMC_LOAD_ADDR_MISMATCH` |
+| Reject update reset when the FMC load address does not match cold-reset state; preserve the prior DataVault and recover through warm reset | `test_update_reset_fmc_load_addr_mismatch` | `IMAGE_VERIFIER_ERR_UPDATE_RESET_FMC_LOAD_ADDR_MISMATCH` |
+| Fail fatally, before datavault/PCR updates, when the loaded runtime digest mismatches | `test_update_reset_post_load_digest_mismatch_is_fatal` | `IMAGE_VERIFIER_ERR_RUNTIME_DIGEST_MISMATCH` |
 | Verify the ROM update-reset status datavault register | `test_check_rom_update_reset_status_reg` | N/A |
 | Verify the FMC image size expectation used by update reset | `test_fmc_is_16k` | N/A |
 | Update reset with a maximum-sized firmware image | `test_update_reset_max_fw_image` | N/A |

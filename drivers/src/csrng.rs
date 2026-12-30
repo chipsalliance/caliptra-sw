@@ -208,16 +208,21 @@ impl Csrng {
     /// }
     /// ```
     pub fn generate12(&mut self) -> CaliptraResult<[u32; 12]> {
-        let token = self.manage_entropy_src_and_reseed()?;
-        let result = self.do_generate::<12>(token, 12 / WORDS_PER_BLOCK)?;
-        #[cfg(feature = "fips-test-hooks")]
-        let result = unsafe {
-            crate::FipsTestHook::corrupt_data_if_hook_set(
-                crate::FipsTestHook::CSRNG_CORRUPT_OUTPUT,
-                &result,
-            )
-        };
+        let mut result = [0; 12];
+        self.generate12_into(&mut result)?;
         Ok(result)
+    }
+
+    pub(crate) fn generate12_into(&mut self, out: &mut [u32; 12]) -> CaliptraResult<()> {
+        let token = self.manage_entropy_src_and_reseed()?;
+        self.do_generate_slice(token, out, 12 / WORDS_PER_BLOCK)?;
+        #[cfg(feature = "fips-test-hooks")]
+        if unsafe {
+            crate::FipsTestHook::hook_cmd_is_set(crate::FipsTestHook::CSRNG_CORRUPT_OUTPUT)
+        } {
+            out[0] ^= u32::from_ne_bytes([0xff, 0, 0, 0]);
+        }
+        Ok(())
     }
 
     /// Number of Generate calls before the reseed interval at which entropy_src
@@ -273,20 +278,29 @@ impl Csrng {
 
     fn do_generate<const N: usize>(
         &mut self,
-        _token: GenerateToken,
+        token: GenerateToken,
         num_128_bit_blocks: usize,
     ) -> CaliptraResult<[u32; N]> {
+        let mut result = [0u32; N];
+        self.do_generate_slice(token, &mut result, num_128_bit_blocks)?;
+        Ok(result)
+    }
+
+    fn do_generate_slice(
+        &mut self,
+        _token: GenerateToken,
+        out: &mut [u32],
+        num_128_bit_blocks: usize,
+    ) -> CaliptraResult<()> {
         self.send_command(Command::Generate { num_128_bit_blocks })?;
 
-        let mut result = [0u32; N];
-        for block in result.chunks_mut(WORDS_PER_BLOCK) {
+        for block in out.chunks_mut(WORDS_PER_BLOCK) {
             wait::until(|| self.csrng.regs().genbits_vld().read().genbits_vld());
             for word in block.iter_mut() {
                 *word = self.csrng.regs().genbits().read();
             }
         }
-        self.wait_for_csrng_idle(CaliptraError::DRIVER_CSRNG_GENERATE)?;
-        Ok(result)
+        self.wait_for_csrng_idle(CaliptraError::DRIVER_CSRNG_GENERATE)
     }
 
     /// Return 16 randomly generated [`u32`]s (512 bits = four 128-bit GENBITS
