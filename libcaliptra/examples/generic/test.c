@@ -901,6 +901,36 @@ int rt_test_all_commands(const test_info *info)
         printf("DPE Command: OK\n");
     }
 
+    // INVOKE_DPE_MLDSA87 SIGN with a raw message
+    struct caliptra_invoke_dpe_mldsa87_req dpe_mldsa87_req = {};
+    const char raw_msg[] = "libcaliptra raw ML-DSA-87 message";
+
+    dpe_mldsa87_req.data_size = sizeof(struct dpe_sign_mldsa87_raw_cmd);
+    dpe_mldsa87_req.sign_raw_cmd.cmd_hdr.magic = DPE_MAGIC;
+    dpe_mldsa87_req.sign_raw_cmd.cmd_hdr.cmd_id = DPE_SIGN;
+    dpe_mldsa87_req.sign_raw_cmd.cmd_hdr.profile = DPE_PROFILE_MLDSA87;
+    dpe_mldsa87_req.sign_raw_cmd.flags = DPE_SIGN_FLAG_IS_RAW;
+    dpe_mldsa87_req.sign_raw_cmd.size = sizeof(raw_msg);
+    memcpy(dpe_mldsa87_req.sign_raw_cmd.raw_data, raw_msg, sizeof(raw_msg));
+
+    status = caliptra_invoke_dpe_mldsa87_command(&dpe_mldsa87_req, &dpe_resp, false);
+
+    if (status)
+    {
+        printf("DPE MLDSA87 Sign (raw) failed: 0x%x\n", status);
+        dump_caliptra_error_codes();
+        failure = 1;
+    }
+    else if (dpe_resp.sign_mldsa87_resp.resp_hdr.status != DPE_NO_ERROR)
+    {
+        printf("DPE MLDSA87 Sign (raw) DPE status: 0x%x\n", dpe_resp.sign_mldsa87_resp.resp_hdr.status);
+        failure = 1;
+    }
+    else
+    {
+        printf("DPE MLDSA87 Sign (raw): OK\n");
+    }
+
     // FW_INFO
     struct caliptra_fw_info_resp fw_info_resp;
 
